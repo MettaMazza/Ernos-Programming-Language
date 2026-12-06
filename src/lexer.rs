@@ -14,6 +14,7 @@ enum RawToken {
     StringVal(String),
     InterpString(Vec<(String, String)>), // (literal_part, expression_source)
     Symbol(char),
+    Possessive,
     Spaces(usize),
     Newline,
     Comment,
@@ -396,7 +397,21 @@ impl<'a> Lexer<'a> {
                 } else {
                     raw_tokens.push((RawToken::StringVal(s), span));
                 }
-            } else if c == ':' || c == '(' || c == ')' || c == '[' || c == ']' || c == ',' || c == '+' || c == '-' || c == '*' || c == '/'
+            } else if c == '\'' {
+                // Possessive `'s` (e.g., `pastry's stock`)
+                if self.chars.get(self.pos + 1).is_some_and(|&ch| ch == 's' || ch == 'S')
+                    && !self.chars.get(self.pos + 2).is_some_and(|ch| ch.is_alphanumeric() || *ch == '_')
+                {
+                    self.advance(); // consume '\''
+                    self.advance(); // consume 's'
+                    raw_tokens.push((RawToken::Possessive, span));
+                } else {
+                    return Err(LexError {
+                        message: "Unexpected apostrophe (use `'s` for possessives or double quotes for text)".to_string(),
+                        span,
+                    });
+                }
+            } else if c == ':' || c == '(' || c == ')' || c == '[' || c == ']' || c == ',' || c == ';' || c == '+' || c == '-' || c == '*' || c == '/'
                    || c == '<' || c == '>' || c == '&' || c == '|' || c == '=' || c == '!' || c == '.' || c == '%' {
                 self.advance();
                 raw_tokens.push((RawToken::Symbol(c), span));
@@ -419,6 +434,7 @@ impl<'a> Lexer<'a> {
         
         let mut i = 0;
         let mut at_line_start = true;
+        let mut saw_comment_on_line = false;
 
         // We process line-by-line, handling indentation at the start of each line
         while i < raw.len() {
@@ -486,6 +502,7 @@ impl<'a> Lexer<'a> {
             
             match raw_tok {
                 RawToken::Comment => {
+                    saw_comment_on_line = true;
                     i += 1;
                 }
                 RawToken::DocComment(s) => {
@@ -493,14 +510,23 @@ impl<'a> Lexer<'a> {
                     i += 1;
                 }
                 RawToken::Newline => {
-                    // Only push newline if the last token wasn't already a newline
-                    // (and ignore newlines at the start of the file)
+                    // Emit BlankLine when a genuinely empty line follows a Newline
+                    // (used to terminate Inform 7–style flat prose paragraphs).
                     if let Some((Token::Newline, _)) = tokens.last() {
-                        // skip duplicate
+                        if !saw_comment_on_line {
+                            tokens.push((Token::BlankLine, span.clone()));
+                        }
+                    } else if let Some((Token::BlankLine, _)) = tokens.last() {
+                        // skip extra blank lines
                     } else if !tokens.is_empty() {
                         tokens.push((Token::Newline, span.clone()));
                     }
+                    saw_comment_on_line = false;
                     at_line_start = true;
+                    i += 1;
+                }
+                RawToken::Possessive => {
+                    tokens.push((Token::Possessive, span.clone()));
                     i += 1;
                 }
                 RawToken::Spaces(_) => {
@@ -568,13 +594,23 @@ impl<'a> Lexer<'a> {
                             '[' => Token::LeftBracket,
                             ']' => Token::RightBracket,
                             ',' => Token::Comma,
+                            ';' => Token::Semicolon,
                             '+' => Token::Plus,
                             '-' => Token::Minus,
                             '*' => Token::Multiply,
                             '/' => Token::Divide,
                             '<' => Token::LessThan,
                             '>' => Token::GreaterThan,
-                            '.' => Token::Dot,
+                            '.' => {
+                                // Sentence-ending Period when followed by whitespace, newline, comment, or EOF;
+                                // member-access Dot when immediately followed by an identifier (e.g. `obj.field`).
+                                let is_period = i + 1 >= raw.len()
+                                    || matches!(
+                                        raw[i + 1].0,
+                                        RawToken::Spaces(_) | RawToken::Newline | RawToken::Comment
+                                    );
+                                if is_period { Token::Period } else { Token::Dot }
+                            }
                             '%' => Token::Modulo,
                             _ => {
                                 return Err(LexError {
@@ -613,20 +649,63 @@ impl<'a> Lexer<'a> {
                         Some(next_idx)
                     };
 
-                    // Case-sensitive identifiers: words starting with uppercase are
-                    // user/type/variant names (per spec/ernos-spec.md and ep_lexer.ep).
-                    if word.chars().next().is_some_and(|ch| ch.is_ascii_uppercase()) {
-                        tokens.push((Token::Identifier(word.clone()), span.clone()));
-                        i += 1;
-                        continue;
-                    }
-
-                    let w_lower = word.as_str();
                     let is_stmt_start = tokens.is_empty()
                         || matches!(
                             tokens.last(),
-                            Some((Token::Newline | Token::Indent | Token::Dedent | Token::Colon, _))
+                            Some((
+                                Token::Newline
+                                    | Token::BlankLine
+                                    | Token::Indent
+                                    | Token::Dedent
+                                    | Token::Colon
+                                    | Token::Period
+                                    | Token::Semicolon,
+                                _
+                            ))
                         );
+
+                    // Helper: check next non-space raw token
+                    let next_non_space = {
+                        let mut k = i + 1;
+                        if k < raw.len() && matches!(raw[k].0, RawToken::Spaces(_)) {
+                            k += 1;
+                        }
+                        if k < raw.len() { Some(&raw[k].0) } else { None }
+                    };
+
+                    // Case-sensitive identifiers: words starting with uppercase stay
+                    // identifiers everywhere EXCEPT unambiguous sentence-starter keywords
+                    // at statement start (not followed by '(') so prose sentences like
+                    // `Let count be 0.` or `If x is 5, say "ok".` work naturally while
+                    // PascalCase types/variants (`Color`, `Red`, `Set`, `Choice`) never clash.
+                    let w_owned: String;
+                    let w_lower: &str = if word.chars().next().is_some_and(|ch| ch.is_ascii_uppercase()) {
+                        let followed_by_lparen = matches!(next_non_space, Some(RawToken::Symbol('(')));
+                        if is_stmt_start && !followed_by_lparen {
+                            w_owned = word.to_ascii_lowercase();
+                            let is_title_kw = matches!(
+                                w_owned.as_str(),
+                                "define" | "describe" | "set" | "let" | "if" | "else"
+                                | "return" | "give" | "display" | "show" | "print"
+                                | "repeat" | "loop" | "while" | "for" | "import"
+                                | "spawn" | "send" | "check" | "break" | "stop"
+                                | "continue" | "skip" | "implement" | "external" | "async"
+                            );
+                            if is_title_kw {
+                                w_owned.as_str()
+                            } else {
+                                tokens.push((Token::Identifier(word.clone()), span.clone()));
+                                i += 1;
+                                continue;
+                            }
+                        } else {
+                            tokens.push((Token::Identifier(word.clone()), span.clone()));
+                            i += 1;
+                            continue;
+                        }
+                    } else {
+                        word.as_str()
+                    };
                     
                     if w_lower == "multiplied" {
                         if let Some(next_idx) = match_phrase(i + 1, &["by"]) {
@@ -796,7 +875,20 @@ impl<'a> Lexer<'a> {
                         "await" => Token::Await,
                         "plus" => Token::Plus,
                         "minus" => Token::Minus,
-                        "times" => Token::Multiply,
+                        "times" => {
+                            // `Repeat 5 times, ...` / `Repeat 5 times.` / `Repeat 5 times:`
+                            // uses `times` as a loop delimiter, not multiplication.
+                            let is_loop_delim = matches!(
+                                next_non_space,
+                                None | Some(RawToken::Newline | RawToken::Comment)
+                                    | Some(RawToken::Symbol(',' | '.' | ':' | ';'))
+                            );
+                            if is_loop_delim {
+                                Token::Identifier(word.clone())
+                            } else {
+                                Token::Multiply
+                            }
+                        }
                         "equals" => Token::Equals,
                         _ => Token::Identifier(word.clone()),
                     };

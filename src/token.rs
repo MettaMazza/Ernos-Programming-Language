@@ -94,11 +94,15 @@ pub enum Token {
     LeftBracket,
     RightBracket,
     Comma,
+    Period,
+    Semicolon,
+    Possessive,
 
     // Indentation & Layout
     Indent,
     Dedent,
     Newline,
+    BlankLine,
 
     // End of file
     EOF,

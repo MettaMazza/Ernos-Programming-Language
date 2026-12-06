@@ -19,17 +19,258 @@ enum Precedence {
     FieldAccess = 7,
 }
 
+enum LValue {
+    Var(String),
+    Field(Expr, String),
+}
+
+enum ProseTopDef {
+    Func(Function),
+    Method(MethodDef),
+}
+
 pub struct Parser {
     tokens: Vec<(Token, Span)>,
     pos: usize,
     in_condition: bool,
     call_depth: usize,
+    synth_counter: usize,
     errors: Vec<ParseError>,
 }
 
 impl Parser {
     pub fn new(tokens: Vec<(Token, Span)>) -> Self {
-        Self { tokens, pos: 0, in_condition: false, call_depth: 0, errors: Vec::new() }
+        Self { tokens, pos: 0, in_condition: false, call_depth: 0, synth_counter: 0, errors: Vec::new() }
+    }
+
+    fn fresh_temp(&mut self, prefix: &str) -> String {
+        let id = self.synth_counter;
+        self.synth_counter += 1;
+        format!("_ep_{}_{}", prefix, id)
+    }
+
+    fn peek_at(&self, offset: usize) -> &Token {
+        let idx = self.pos + offset;
+        if idx < self.tokens.len() {
+            &self.tokens[idx].0
+        } else {
+            &Token::EOF
+        }
+    }
+
+    fn token_word(tok: &Token) -> Option<&str> {
+        match tok {
+            Token::Identifier(s) => Some(s.as_str()),
+            Token::To => Some("to"),
+            Token::From => Some("from"),
+            Token::In => Some("in"),
+            Token::Of => Some("of"),
+            Token::With => Some("with"),
+            Token::And => Some("and"),
+            Token::As => Some("as"),
+            Token::Is => Some("is"),
+            Token::Not => Some("not"),
+            Token::For => Some("for"),
+            Token::Each => Some("each"),
+            Token::While => Some("while"),
+            Token::Else => Some("else"),
+            Token::If => Some("if"),
+            Token::Return => Some("return"),
+            Token::Set => Some("set"),
+            Token::Display => Some("display"),
+            Token::Repeat => Some("repeat"),
+            Token::Check => Some("check"),
+            Token::Break => Some("break"),
+            Token::Continue => Some("continue"),
+            Token::On => Some("on"),
+            Token::Returning => Some("returning"),
+            Token::Create => Some("create"),
+            Token::Define => Some("define"),
+            Token::Structure => Some("structure"),
+            Token::Choice => Some("choice"),
+            Token::Variant => Some("variant"),
+            Token::Field => Some("field"),
+            Token::Import => Some("import"),
+            _ => None,
+        }
+    }
+
+    fn is_word(&self, expected: &str) -> bool {
+        Self::token_word(self.peek()).is_some_and(|w| w.eq_ignore_ascii_case(expected))
+    }
+
+    fn is_word_at(&self, offset: usize, expected: &str) -> bool {
+        Self::token_word(self.peek_at(offset)).is_some_and(|w| w.eq_ignore_ascii_case(expected))
+    }
+
+    fn is_ident_word(&self, expected: &str) -> bool {
+        matches!(self.peek(), Token::Identifier(w) if w.eq_ignore_ascii_case(expected))
+    }
+
+    fn is_ident_word_at(&self, offset: usize, expected: &str) -> bool {
+        matches!(self.peek_at(offset), Token::Identifier(w) if w.eq_ignore_ascii_case(expected))
+    }
+
+    fn skip_newlines(&mut self) {
+        while matches!(self.peek(), Token::Newline | Token::BlankLine) {
+            self.advance();
+        }
+    }
+
+    fn skip_single_newlines(&mut self) {
+        while self.peek() == &Token::Newline {
+            self.advance();
+        }
+    }
+
+    fn consume_stmt_end(&mut self, inline_mode: bool) {
+        if inline_mode {
+            return;
+        }
+        if self.peek() == &Token::Period {
+            self.advance();
+        }
+        if self.peek() == &Token::Newline {
+            self.advance();
+        }
+    }
+
+    fn is_prose_closer(&self) -> bool {
+        if self.peek_at(1) == &Token::LeftParen {
+            return false;
+        }
+        if self.is_ident_word("done") {
+            return matches!(
+                self.peek_at(1),
+                Token::Period | Token::Newline | Token::BlankLine | Token::EOF | Token::Dedent
+            );
+        }
+        if self.is_ident_word("end") {
+            if matches!(
+                self.peek_at(1),
+                Token::Period | Token::Newline | Token::BlankLine | Token::EOF | Token::Dedent
+            ) {
+                return true;
+            }
+            return self.is_word_at(1, "if")
+                || self.is_word_at(1, "while")
+                || self.is_ident_word_at(1, "until")
+                || self.is_word_at(1, "repeat")
+                || self.is_ident_word_at(1, "loop")
+                || self.is_word_at(1, "for")
+                || self.is_word_at(1, "check")
+                || self.is_ident_word_at(1, "when")
+                || self.is_ident_word_at(1, "unless")
+                || self.is_ident_word_at(1, "function")
+                || self.is_ident_word_at(1, "procedure")
+                || self.is_ident_word_at(1, "method");
+        }
+        if self.is_ident_word("that") && self.is_word_at(1, "is") && self.is_ident_word_at(2, "all") {
+            return true;
+        }
+        false
+    }
+
+    fn consume_prose_closer(&mut self) {
+        if self.is_ident_word("done") {
+            self.advance();
+        } else if self.is_ident_word("end") {
+            self.advance();
+            if !matches!(
+                self.peek(),
+                Token::Period | Token::Newline | Token::BlankLine | Token::EOF | Token::Dedent
+            ) {
+                self.advance();
+            }
+        } else if self.is_ident_word("that") && self.is_word_at(1, "is") && self.is_ident_word_at(2, "all") {
+            self.advance();
+            self.advance();
+            self.advance();
+        }
+        if self.peek() == &Token::Period {
+            self.advance();
+        }
+        if self.peek() == &Token::Newline {
+            self.advance();
+        }
+    }
+
+    fn lvalue_to_expr(lv: &LValue, span: Span) -> Expr {
+        match lv {
+            LValue::Var(name) => Expr::with_span(ExprNode::Identifier(name.clone()), span),
+            LValue::Field(obj, field) => Expr::with_span(
+                ExprNode::FieldAccess(Box::new(obj.clone()), field.clone()),
+                span,
+            ),
+        }
+    }
+
+    fn lvalue_assign(lv: LValue, expr: Expr, type_ann: Option<TypeAnnotation>) -> Stmt {
+        match lv {
+            LValue::Var(name) => Stmt::new(StmtNode::Set(name, expr, type_ann)),
+            LValue::Field(obj, field) => Stmt::new(StmtNode::FieldSet(Box::new(obj), field, expr)),
+        }
+    }
+
+    /// Parse an assignable target: `[the] var`, `var.f1.f2`, `[the] var's f1['s f2]`, or `the field of obj`.
+    fn parse_lvalue(&mut self) -> Result<LValue, ParseError> {
+        // Optional leading article "the" when followed by an identifier/field
+        let had_the = if self.is_ident_word("the") && self.peek_at(1) != &Token::To && self.peek_at(1) != &Token::Dot && self.peek_at(1) != &Token::Possessive {
+            self.advance();
+            true
+        } else {
+            false
+        };
+
+        let (first_name, first_span) = self.expect_identifier()?;
+
+        // `the <field> of <obj>`
+        if had_the && self.peek() == &Token::Of {
+            self.advance(); // consume "of"
+            let obj = self.parse_expr(Precedence::Call)?;
+            return Ok(LValue::Field(obj, first_name));
+        }
+
+        // Chained `.field` or `'s field`
+        if matches!(self.peek(), Token::Dot | Token::Possessive) {
+            let mut obj_expr = Expr::with_span(ExprNode::Identifier(first_name), first_span);
+            self.advance(); // consume '.' or "'s"
+            let (mut last_field, _) = self.expect_identifier()?;
+            while matches!(self.peek(), Token::Dot | Token::Possessive) {
+                self.advance();
+                obj_expr = Expr::with_span(ExprNode::FieldAccess(Box::new(obj_expr), last_field), first_span);
+                let (nf, _) = self.expect_identifier()?;
+                last_field = nf;
+            }
+            return Ok(LValue::Field(obj_expr, last_field));
+        }
+
+        Ok(LValue::Var(first_name))
+    }
+
+    fn can_start_prose_stmt(&self) -> bool {
+        match self.peek() {
+            Token::Set | Token::If | Token::Repeat | Token::While | Token::For
+            | Token::Return | Token::Display | Token::Check | Token::Break
+            | Token::Continue | Token::Spawn | Token::Send => true,
+            Token::Identifier(w) => {
+                if self.peek_at(1) == &Token::LeftParen
+                    || self.peek_at(1) == &Token::Dot
+                    || self.peek_at(1) == &Token::Possessive
+                {
+                    return true;
+                }
+                matches!(
+                    w.to_ascii_lowercase().as_str(),
+                    "say" | "show" | "print" | "let" | "remember" | "change" | "put"
+                    | "add" | "increase" | "subtract" | "decrease" | "multiply" | "divide"
+                    | "append" | "push" | "insert" | "remove" | "write" | "save"
+                    | "call" | "run" | "ask" | "unless" | "until" | "when" | "give"
+                    | "stop" | "skip" | "loop"
+                )
+            }
+            _ => false,
+        }
     }
 
     /// Skip tokens until we find one that can start a new statement.
@@ -40,9 +281,9 @@ impl Parser {
                 Token::For | Token::Return | Token::Display | Token::Define |
                 Token::Check | Token::Break | Token::Continue | Token::Dedent |
                 Token::EOF => break,
-                Token::Newline => {
+                Token::Newline | Token::BlankLine | Token::Period => {
                     self.advance();
-                    // After newline, if the next token can start a statement, stop
+                    // After newline/period, if the next token can start a statement, stop
                     match self.peek() {
                         Token::Set | Token::If | Token::Repeat | Token::While |
                         Token::For | Token::Return | Token::Display | Token::Define |
@@ -102,9 +343,9 @@ impl Parser {
                     docs.push(s.clone());
                     self.advance();
                 }
-                Token::Newline => {
+                Token::Newline | Token::BlankLine => {
                     if self.pos + 1 < self.tokens.len() && matches!(self.tokens[self.pos + 1].0, Token::DocComment(_)) {
-                        self.advance(); // consume Newline
+                        self.advance(); // consume Newline/BlankLine
                     } else {
                         break;
                     }
@@ -163,14 +404,22 @@ impl Parser {
     fn token_precedence(&self, tok: &Token) -> Precedence {
         match tok {
             Token::LogicalOr => Precedence::LogicalOr,
+            Token::Identifier(w) if w.eq_ignore_ascii_case("or") && self.in_condition && self.call_depth == 0 => {
+                Precedence::LogicalOr
+            }
             Token::LogicalAnd => Precedence::LogicalAnd,
             // Context-aware 'and': treat as logical AND in conditions when not inside a function call
             Token::And if self.in_condition && self.call_depth == 0 => Precedence::LogicalAnd,
-            Token::LessThan | Token::GreaterThan | Token::LessEqual | Token::GreaterEqual | Token::Equals | Token::NotEquals => Precedence::Comparison,
+            Token::LessThan | Token::GreaterThan | Token::LessEqual | Token::GreaterEqual
+            | Token::Equals | Token::NotEquals | Token::Is => Precedence::Comparison,
+            Token::Identifier(w) if w.eq_ignore_ascii_case("contains") => Precedence::Comparison,
             Token::Plus | Token::Minus => Precedence::Sum,
+            Token::Identifier(w) if w.eq_ignore_ascii_case("joined") && self.peek_at(1) == &Token::With => {
+                Precedence::Sum
+            }
             Token::Multiply | Token::Divide | Token::Modulo => Precedence::Product,
             Token::LeftParen => Precedence::Call,
-            Token::Dot => Precedence::FieldAccess,
+            Token::Dot | Token::Possessive => Precedence::FieldAccess,
             _ => Precedence::Lowest,
         }
     }
@@ -180,12 +429,20 @@ impl Parser {
         match tok {
             Token::Identifier(name) => {
                 match name.as_str() {
-                    "Int" => Ok(TypeAnnotation::Int),
-                    "Float" => Ok(TypeAnnotation::Float),
-                    "Bool" => Ok(TypeAnnotation::Bool),
-                    "Str" => Ok(TypeAnnotation::Str),
+                    "Int" | "Number" | "Whole" | "Integer" => Ok(TypeAnnotation::Int),
+                    "Float" | "Decimal" | "Real" => Ok(TypeAnnotation::Float),
+                    "Bool" | "Flag" | "Boolean" | "Truth" => Ok(TypeAnnotation::Bool),
+                    "Str" | "Text" | "String" => Ok(TypeAnnotation::Str),
                     "DynStr" => Ok(TypeAnnotation::DynStr),
-                    "List" => Ok(TypeAnnotation::List),
+                    "List" => {
+                        // Allow natural `List of Text`, `List of Number`, etc.
+                        if self.peek() == &Token::Of {
+                            self.advance();
+                            let _elem = self.parse_type_annotation()?;
+                        }
+                        Ok(TypeAnnotation::List)
+                    }
+                    "Map" | "Table" | "Dictionary" => Ok(TypeAnnotation::Int),
                     _ => {
                         // Check for generic: Name of T and U
                         if self.peek() == &Token::Of {
@@ -204,7 +461,7 @@ impl Parser {
                 }
             }
             _ => Err(ParseError {
-                message: format!("Expected type name (Int, Str, DynStr, List, or a structure name), found {:?}", tok),
+                message: format!("Expected type name (Number/Int, Decimal/Float, Text/Str, Flag/Bool, List, or a structure name), found {:?}", tok),
                 span,
             }),
         }
@@ -220,22 +477,28 @@ impl Parser {
         let mut trait_defs = Vec::new();
         let mut trait_impls = Vec::new();
         let mut top_level_constants = Vec::new();
+        let mut script_stmts = Vec::new();
+        let mut saw_top_level_exec = false;
 
         while self.peek() != &Token::EOF {
-            // Skip leading newlines
-            if self.peek() == &Token::Newline {
+            // Skip leading newlines and blank lines
+            if matches!(self.peek(), Token::Newline | Token::BlankLine | Token::Period) {
                 self.advance();
                 continue;
             }
 
             let doc_comment = self.parse_doc_comments();
-            if self.peek() == &Token::Newline {
-                self.advance();
+            self.skip_newlines();
+            if self.peek() == &Token::EOF {
+                break;
             }
 
             let err = 'item: {
-                if self.peek() == &Token::Import {
-                    self.advance(); // consume "import"
+                if self.peek() == &Token::Import
+                    || ((self.is_ident_word("use") || self.is_ident_word("include"))
+                        && matches!(self.peek_at(1), Token::StringLiteral(_)))
+                {
+                    self.advance(); // consume "import" / "use" / "include"
                     if let (Token::StringLiteral(path), _) = self.advance() {
                         let alias = if self.peek() == &Token::As {
                             self.advance();
@@ -247,9 +510,10 @@ impl Parser {
                             None
                         };
                         imports.push((path, alias));
-                        if self.peek() == &Token::Newline {
+                        if self.peek() == &Token::Period {
                             self.advance();
                         }
+                        self.skip_newlines();
                     } else {
                         break 'item Some(ParseError {
                             message: "Expected string literal after 'import'".to_string(),
@@ -263,8 +527,40 @@ impl Parser {
                     }
                 } else if self.peek() == &Token::Async {
                     self.advance();
-                    match self.parse_function(true, doc_comment) {
-                        Ok(func) => functions.push(func),
+                    if self.is_word("to") {
+                        match self.parse_prose_to_def(true, doc_comment) {
+                            Ok(ProseTopDef::Func(func)) => functions.push(func),
+                            Ok(ProseTopDef::Method(md)) => method_defs.push(md),
+                            Err(e) => break 'item Some(e),
+                        }
+                    } else {
+                        match self.parse_function(true, doc_comment) {
+                            Ok(func) => functions.push(func),
+                            Err(e) => break 'item Some(e),
+                        }
+                    }
+                } else if (self.is_ident_word("a") || self.is_ident_word("an"))
+                    && matches!(self.peek_at(1), Token::Identifier(_))
+                    && self.is_ident_word_at(2, "has")
+                {
+                    match self.parse_prose_struct_def(doc_comment) {
+                        Ok(sd) => struct_defs.push(sd),
+                        Err(e) => break 'item Some(e),
+                    }
+                } else if (self.is_ident_word("a") || self.is_ident_word("an"))
+                    && matches!(self.peek_at(1), Token::Identifier(_))
+                    && self.is_ident_word_at(2, "can")
+                    && self.is_word_at(3, "to")
+                {
+                    // `A Payment can be Cash, or Card with digits (Number).` ("be" lexes as Token::To)
+                    match self.parse_prose_enum_def(doc_comment) {
+                        Ok(ed) => enum_defs.push(ed),
+                        Err(e) => break 'item Some(e),
+                    }
+                } else if self.is_word("to") && self.peek_at(1) != &Token::LeftParen {
+                    match self.parse_prose_to_def(false, doc_comment) {
+                        Ok(ProseTopDef::Func(func)) => functions.push(func),
+                        Ok(ProseTopDef::Method(md)) => method_defs.push(md),
                         Err(e) => break 'item Some(e),
                     }
                 } else if self.peek() == &Token::Define {
@@ -322,9 +618,25 @@ impl Parser {
                         Ok(ti) => trait_impls.push(ti),
                         Err(e) => break 'item Some(e),
                     }
-                } else if self.peek() == &Token::Set {
-                    match self.parse_statement() {
-                        Ok(stmt) => top_level_constants.push(stmt),
+                } else if self.peek() == &Token::Set && !saw_top_level_exec {
+                    let mut stmts = Vec::new();
+                    match self.parse_statement_into(&mut stmts, false) {
+                        Ok(()) => {
+                            for stmt in stmts {
+                                if matches!(stmt.node, StmtNode::Set(_, _, _)) {
+                                    top_level_constants.push(stmt);
+                                } else {
+                                    saw_top_level_exec = true;
+                                    script_stmts.push(stmt);
+                                }
+                            }
+                        }
+                        Err(e) => break 'item Some(e),
+                    }
+                } else if self.can_start_prose_stmt() {
+                    saw_top_level_exec = true;
+                    match self.parse_statement_into(&mut script_stmts, false) {
+                        Ok(()) => {}
                         Err(e) => break 'item Some(e),
                     }
                 } else {
@@ -346,7 +658,235 @@ impl Parser {
             return Err(std::mem::take(&mut self.errors));
         }
 
+        // Implicit top-level script: synthesize `main` when executable prose statements
+        // appear at top level and no explicit `main` / `To start` was declared.
+        if !script_stmts.is_empty() && !functions.iter().any(|f| f.name == "main") {
+            let ends_with_return = script_stmts.last().is_some_and(|s| matches!(s.node, StmtNode::Return(_)));
+            if !ends_with_return {
+                script_stmts.push(Stmt::new(StmtNode::Return(Expr::new(ExprNode::Integer(0)))));
+            }
+            functions.push(Function {
+                name: "main".to_string(),
+                params: Vec::new(),
+                return_type: None,
+                body: script_stmts,
+                is_async: false,
+                doc_comment: None,
+            });
+        }
+
         Ok(Program { imports, externals, functions, struct_defs, enum_defs, method_defs, trait_defs, trait_impls, top_level_constants })
+    }
+
+    /// Parse `A Pastry has a name (Text), a price (Number), and a stock (Number).`
+    fn parse_prose_struct_def(&mut self, doc_comment: Option<String>) -> Result<StructDef, ParseError> {
+        self.advance(); // consume "A" / "An"
+        let (name, _) = self.expect_identifier()?;
+        self.advance(); // consume "has"
+        let mut fields = Vec::new();
+        loop {
+            if (self.is_ident_word("a") || self.is_ident_word("an") || self.is_ident_word("the"))
+                && matches!(self.peek_at(1), Token::Identifier(_))
+            {
+                self.advance();
+            }
+            let (field_name, _) = self.expect_identifier()?;
+            let field_type = if self.peek() == &Token::LeftParen {
+                self.advance(); // '('
+                let ty = self.parse_type_annotation()?;
+                self.expect(Token::RightParen)?;
+                ty
+            } else if self.peek() == &Token::As {
+                self.advance();
+                self.parse_type_annotation()?
+            } else {
+                TypeAnnotation::Int
+            };
+            let default_val = if self.peek() == &Token::Is || self.is_ident_word("default") {
+                self.advance();
+                Some(self.parse_expr(Precedence::Lowest)?)
+            } else {
+                None
+            };
+            fields.push((field_name, field_type, default_val));
+            if self.peek() == &Token::Comma {
+                self.advance();
+                if self.peek() == &Token::And {
+                    self.advance();
+                }
+            } else if self.peek() == &Token::And {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        if self.peek() == &Token::Period {
+            self.advance();
+        }
+        self.skip_newlines();
+        Ok(StructDef { name, type_params: Vec::new(), fields, doc_comment })
+    }
+
+    /// Parse `A Payment can be Cash, or Card with digits (Number).`
+    fn parse_prose_enum_def(&mut self, doc_comment: Option<String>) -> Result<EnumDef, ParseError> {
+        self.advance(); // consume "A" / "An"
+        let (name, _) = self.expect_identifier()?;
+        self.advance(); // consume "can"
+        self.advance(); // consume "be" (Token::To)
+        let mut variants = Vec::new();
+        loop {
+            if (self.is_ident_word("a") || self.is_ident_word("an"))
+                && matches!(self.peek_at(1), Token::Identifier(_))
+            {
+                self.advance();
+            }
+            let (variant_name, _) = self.expect_identifier()?;
+            let mut fields = Vec::new();
+            if self.peek() == &Token::With {
+                self.advance();
+                loop {
+                    if (self.is_ident_word("a") || self.is_ident_word("an") || self.is_ident_word("the"))
+                        && matches!(self.peek_at(1), Token::Identifier(_))
+                    {
+                        self.advance();
+                    }
+                    let (fname, _) = self.expect_identifier()?;
+                    let ftype = if self.peek() == &Token::LeftParen {
+                        self.advance();
+                        let ty = self.parse_type_annotation()?;
+                        self.expect(Token::RightParen)?;
+                        ty
+                    } else if self.peek() == &Token::As {
+                        self.advance();
+                        self.parse_type_annotation()?
+                    } else {
+                        TypeAnnotation::Int
+                    };
+                    fields.push((fname, ftype));
+                    if self.peek() == &Token::And {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            variants.push((variant_name, fields));
+            if self.peek() == &Token::Comma {
+                self.advance();
+                if self.is_ident_word("or") {
+                    self.advance();
+                }
+            } else if self.is_ident_word("or") {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        if self.peek() == &Token::Period {
+            self.advance();
+        }
+        self.skip_newlines();
+        Ok(EnumDef { name, type_params: Vec::new(), variants, doc_comment })
+    }
+
+    /// Parse `To start...`, `To <method> on [a] <Struct>...`, or `To <fn> [with|of|for] <params> [returning <Type>][, | . | :] ...`
+    fn parse_prose_to_def(&mut self, is_async: bool, doc_comment: Option<String>) -> Result<ProseTopDef, ParseError> {
+        self.advance(); // consume "To"
+        let (raw_name, _) = self.expect_identifier()?;
+
+        // Check for method: `To restock on [a|an|the] Pastry ...`
+        let method_struct = if self.peek() == &Token::On {
+            self.advance(); // consume "on"
+            if (self.is_ident_word("a") || self.is_ident_word("an") || self.is_ident_word("the"))
+                && matches!(self.peek_at(1), Token::Identifier(_))
+            {
+                self.advance();
+            }
+            let (sname, _) = self.expect_identifier()?;
+            Some(sname)
+        } else {
+            None
+        };
+
+        let name = if method_struct.is_none() && raw_name.eq_ignore_ascii_case("start") {
+            "main".to_string()
+        } else {
+            raw_name
+        };
+
+        let mut params = Vec::new();
+        // Optional lead-in preposition: `with`, `of`, `for` (or bare parameter right after fn name)
+        let has_prep = matches!(self.peek(), Token::With | Token::Of | Token::For);
+        if has_prep {
+            self.advance();
+        }
+        let has_param = has_prep
+            || (!matches!(
+                self.peek(),
+                Token::Returning | Token::Colon | Token::Comma | Token::Period | Token::Newline | Token::BlankLine | Token::EOF
+            ) && !self.is_ident_word("giving"));
+        if has_param {
+            loop {
+                if (self.is_ident_word("a") || self.is_ident_word("an") || self.is_ident_word("the"))
+                    && matches!(self.peek_at(1), Token::Identifier(_) | Token::Borrow)
+                {
+                    self.advance();
+                }
+                let mut is_borrow = false;
+                if self.peek() == &Token::Borrow {
+                    self.advance();
+                    is_borrow = true;
+                }
+                let (pname, _) = self.expect_identifier()?;
+                let ptype = if self.peek() == &Token::LeftParen {
+                    self.advance();
+                    let ty = self.parse_type_annotation()?;
+                    self.expect(Token::RightParen)?;
+                    Some(ty)
+                } else if self.peek() == &Token::As {
+                    self.advance();
+                    Some(self.parse_type_annotation()?)
+                } else {
+                    None
+                };
+                params.push((pname, is_borrow, ptype));
+                if self.peek() == &Token::And {
+                    self.advance();
+                } else if self.peek() == &Token::Comma
+                    && (self.peek_at(1) == &Token::And
+                        || ((self.is_ident_word_at(1, "a")
+                            || self.is_ident_word_at(1, "an")
+                            || self.is_ident_word_at(1, "the"))
+                            && matches!(self.peek_at(2), Token::Identifier(_) | Token::Borrow))
+                        || matches!(self.peek_at(2), Token::LeftParen | Token::As))
+                {
+                    self.advance();
+                    if self.peek() == &Token::And {
+                        self.advance();
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        let mut return_type = None;
+        if self.peek() == &Token::Returning || self.is_ident_word("giving") {
+            self.advance();
+            if (self.is_ident_word("a") || self.is_ident_word("an"))
+                && matches!(self.peek_at(1), Token::Identifier(_))
+            {
+                self.advance();
+            }
+            return_type = Some(self.parse_type_annotation()?);
+        }
+
+        let body = self.parse_clause_body(true, false)?;
+        if let Some(struct_name) = method_struct {
+            Ok(ProseTopDef::Method(MethodDef { name, struct_name, params, return_type, body, doc_comment }))
+        } else {
+            Ok(ProseTopDef::Func(Function { name, params, return_type, body, is_async, doc_comment }))
+        }
     }
 
     fn parse_external_def(&mut self) -> Result<crate::ast::ExternalFunction, ParseError> {
@@ -392,9 +932,7 @@ impl Parser {
         if self.peek() == &Token::Colon {
             self.advance();
         }
-        if self.peek() == &Token::Newline {
-            self.advance();
-        }
+        self.skip_newlines();
         Ok(crate::ast::ExternalFunction { name, params, return_type })
     }
 
@@ -417,17 +955,14 @@ impl Parser {
         }
 
         self.expect(Token::Colon)?;
-
-        if self.peek() == &Token::Newline {
-            self.advance();
-        }
+        self.skip_newlines();
 
         // Parse the indented block of field declarations
         self.expect(Token::Indent)?;
 
         let mut fields = Vec::new();
         while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
-            if self.peek() == &Token::Newline {
+            if matches!(self.peek(), Token::Newline | Token::BlankLine) {
                 self.advance();
                 continue;
             }
@@ -436,8 +971,7 @@ impl Parser {
             self.expect(Token::Field)?;
             let (field_name, _) = self.expect_identifier()?;
             self.expect(Token::As)?;
-            let field_type = self.parse_type_annotation()?
-;
+            let field_type = self.parse_type_annotation()?;
             // Parse optional default value: is <expr>
             let default_val = if self.peek() == &Token::Is {
                 self.advance(); // consume 'is'
@@ -446,10 +980,7 @@ impl Parser {
                 None
             };
             fields.push((field_name, field_type, default_val));
-
-            if self.peek() == &Token::Newline {
-                self.advance();
-            }
+            self.skip_newlines();
         }
 
         if self.peek() == &Token::Dedent {
@@ -478,16 +1009,13 @@ impl Parser {
         }
 
         self.expect(Token::Colon)?;
-
-        if self.peek() == &Token::Newline {
-            self.advance();
-        }
+        self.skip_newlines();
 
         self.expect(Token::Indent)?;
 
         let mut variants = Vec::new();
         while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
-            if self.peek() == &Token::Newline {
+            if matches!(self.peek(), Token::Newline | Token::BlankLine) {
                 self.advance();
                 continue;
             }
@@ -515,10 +1043,7 @@ impl Parser {
             }
 
             variants.push((variant_name, fields));
-
-            if self.peek() == &Token::Newline {
-                self.advance();
-            }
+            self.skip_newlines();
         }
 
         if self.peek() == &Token::Dedent {
@@ -584,14 +1109,7 @@ impl Parser {
             return_type = Some(self.parse_type_annotation()?);
         }
 
-        self.expect(Token::Colon)?;
-        
-        // Skip optional newline before block
-        if self.peek() == &Token::Newline {
-            self.advance();
-        }
-
-        let body = self.parse_block()?;
+        let body = self.parse_clause_body(true, false)?;
 
         Ok(Function { name, params, return_type, body, is_async, doc_comment })
     }
@@ -640,12 +1158,7 @@ impl Parser {
             return_type = Some(self.parse_type_annotation()?);
         }
 
-        self.expect(Token::Colon)?;
-        if self.peek() == &Token::Newline {
-            self.advance();
-        }
-
-        let body = self.parse_block()?;
+        let body = self.parse_clause_body(true, false)?;
         Ok(MethodDef { name, struct_name, params, return_type, body, doc_comment })
     }
 
@@ -654,15 +1167,13 @@ impl Parser {
         self.expect(Token::Trait)?;
         let (name, _) = self.expect_identifier()?;
         self.expect(Token::Colon)?;
-        if self.peek() == &Token::Newline {
-            self.advance();
-        }
+        self.skip_newlines();
 
         self.expect(Token::Indent)?;
         let mut method_signatures = Vec::new();
 
         while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
-            if self.peek() == &Token::Newline {
+            if matches!(self.peek(), Token::Newline | Token::BlankLine) {
                 self.advance();
                 continue;
             }
@@ -702,10 +1213,7 @@ impl Parser {
             }
 
             method_signatures.push((method_name, params, return_type));
-
-            if self.peek() == &Token::Newline {
-                self.advance();
-            }
+            self.skip_newlines();
         }
 
         if self.peek() == &Token::Dedent {
@@ -721,15 +1229,13 @@ impl Parser {
         self.expect(Token::For)?;
         let (for_type, _) = self.expect_identifier()?;
         self.expect(Token::Colon)?;
-        if self.peek() == &Token::Newline {
-            self.advance();
-        }
+        self.skip_newlines();
 
         self.expect(Token::Indent)?;
         let mut methods = Vec::new();
 
         while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
-            if self.peek() == &Token::Newline {
+            if matches!(self.peek(), Token::Newline | Token::BlankLine) {
                 self.advance();
                 continue;
             }
@@ -750,12 +1256,12 @@ impl Parser {
         
         let mut statements = Vec::new();
         while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
-            if self.peek() == &Token::Newline {
+            if matches!(self.peek(), Token::Newline | Token::BlankLine | Token::Period) {
                 self.advance();
                 continue;
             }
-            match self.parse_statement() {
-                Ok(stmt) => statements.push(stmt),
+            match self.parse_statement_into(&mut statements, false) {
+                Ok(()) => {}
                 Err(e) => {
                     self.errors.push(e);
                     self.recover_to_next_statement();
@@ -775,203 +1281,344 @@ impl Parser {
         Ok(statements)
     }
 
-    fn parse_statement(&mut self) -> Result<Stmt, ParseError> {
-        let (tok, span) = self.advance();
-        match tok {
-            Token::Set => {
-                let (var_name, _) = self.expect_identifier()?;
-
-                // Check for field set: "set obj.field to expr"
-                if self.peek() == &Token::Dot {
-                    self.advance(); // consume "."
-                    let (field_name, _) = self.expect_identifier()?;
-
-                    // Support chained field access: set obj.field1.field2 to expr
-                    let mut obj_expr = Expr::new(ExprNode::Identifier(var_name));
-                    let mut last_field = field_name;
-
-                    while self.peek() == &Token::Dot {
-                        self.advance(); // consume "."
-                        obj_expr = Expr::new(ExprNode::FieldAccess(Box::new(obj_expr), last_field));
-                        let (next_field, _) = self.expect_identifier()?;
-                        last_field = next_field;
-                    }
-
-                    self.expect(Token::To)?;
-                    let expr = self.parse_expr(Precedence::Lowest)?;
-
-                    if self.peek() == &Token::Newline {
-                        self.advance();
-                    }
-
-                    return Ok(Stmt::new(StmtNode::FieldSet(Box::new(obj_expr), last_field, expr)));
+    /// Parse an Inform 7–style inline or semicolon-chained clause after `,`:
+    /// `<stmt> [; <stmt> | then <stmt> ...] [.]`
+    fn parse_inline_prose_body(&mut self) -> Result<Vec<Stmt>, ParseError> {
+        let mut stmts = Vec::new();
+        self.skip_single_newlines();
+        self.parse_statement_into(&mut stmts, true)?;
+        loop {
+            if self.peek() == &Token::Semicolon || self.is_ident_word("then") {
+                self.advance();
+                self.skip_single_newlines();
+                if matches!(self.peek(), Token::Period | Token::Newline | Token::BlankLine | Token::EOF | Token::Dedent) {
+                    break;
                 }
-
-                // Optionally parse type annotation: "as Type"
-                let mut type_ann = None;
-                if self.peek() == &Token::As {
-                    self.advance(); // consume "as"
-                    type_ann = Some(self.parse_type_annotation()?);
-                }
-
-                self.expect(Token::To)?;
-                let expr = self.parse_expr(Precedence::Lowest)?;
-                
-                // Allow statement to end with Newline or EOF
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
-                
-                Ok(Stmt::new(StmtNode::Set(var_name, expr, type_ann)))
+                self.parse_statement_into(&mut stmts, true)?;
+            } else {
+                break;
             }
-            Token::If => {
-                // Enable context-aware 'and' for the condition expression
-                let prev_in_condition = self.in_condition;
-                self.in_condition = true;
-                let cond = self.parse_expr(Precedence::Lowest)?;
-                self.in_condition = prev_in_condition;
-                self.expect(Token::Colon)?;
-                
-                if self.peek() == &Token::Newline {
+        }
+        if self.peek() == &Token::Period {
+            self.advance();
+        }
+        if self.peek() == &Token::Newline {
+            self.advance();
+        }
+        Ok(stmts)
+    }
+
+    /// Parse a flat (non-indented) multi-sentence prose block ended by `Done.` / `End.` /
+    /// `That is all.`, or (when `stop_at_otherwise`) `Otherwise`/`Else`, or (when
+    /// `stop_at_blank_line`) an empty paragraph line.
+    fn parse_flat_block(&mut self, stop_at_blank_line: bool, stop_at_otherwise: bool) -> Result<Vec<Stmt>, ParseError> {
+        let mut stmts = Vec::new();
+        loop {
+            while self.peek() == &Token::Newline || self.peek() == &Token::Period {
+                self.advance();
+            }
+            if matches!(self.peek(), Token::EOF | Token::Dedent) {
+                break;
+            }
+            if self.peek() == &Token::BlankLine {
+                if stop_at_blank_line {
+                    self.advance(); // consume paragraph-ending blank line
+                    break;
+                } else {
                     self.advance();
+                    continue;
                 }
-                
-                let then_branch = self.parse_block()?;
-                
-                let mut else_branch = None;
-                if self.peek() == &Token::Else {
-                    self.advance(); // consume "else"
-                    // Support 'else if' chains — if next token is If, parse as nested if
-                    if self.peek() == &Token::If {
-                        let elif_stmt = self.parse_statement()?;
-                        else_branch = Some(vec![elif_stmt]);
+            }
+            if stop_at_otherwise && (self.peek() == &Token::Else || self.is_ident_word("otherwise")) {
+                break;
+            }
+            if self.is_prose_closer() {
+                self.consume_prose_closer();
+                break;
+            }
+            self.parse_statement_into(&mut stmts, false)?;
+        }
+        Ok(stmts)
+    }
+
+    /// Unified body parser supporting:
+    ///   - `: <indent block>` (classic ErnosPlain)
+    ///   - `: <inline stmt>` or `: <flat prose block>`
+    ///   - `, <inline / semicolon prose clause>.` (Inform 7 style)
+    ///   - `. <flat multi-sentence prose block> Done.` / blank line (Inform 7 paragraph style)
+    fn parse_clause_body(&mut self, is_top_level_def: bool, stop_at_otherwise: bool) -> Result<Vec<Stmt>, ParseError> {
+        match self.peek() {
+            Token::Colon => {
+                self.advance(); // consume ':'
+                if self.peek() == &Token::Newline || self.peek() == &Token::BlankLine {
+                    self.skip_newlines();
+                    if self.peek() == &Token::Indent {
+                        self.parse_block()
                     } else {
-                        self.expect(Token::Colon)?;
-                        
-                        if self.peek() == &Token::Newline {
-                            self.advance();
-                        }
-                        
-                        else_branch = Some(self.parse_block()?);
+                        self.parse_flat_block(is_top_level_def, stop_at_otherwise)
                     }
+                } else {
+                    self.parse_inline_prose_body()
                 }
-                
-                Ok(Stmt::new(StmtNode::If(cond, then_branch, else_branch)))
             }
-            Token::Repeat => {
-                self.expect(Token::While)?;
-                let prev_in_condition = self.in_condition;
-                self.in_condition = true;
-                let cond = self.parse_expr(Precedence::Lowest)?;
-                self.in_condition = prev_in_condition;
-                self.expect(Token::Colon)?;
-                
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
-                
-                let body = self.parse_block()?;
-                Ok(Stmt::new(StmtNode::RepeatWhile(cond, body)))
+            Token::Comma => {
+                self.advance(); // consume ','
+                self.parse_inline_prose_body()
             }
-            Token::While => {
-                let prev_in_condition = self.in_condition;
-                self.in_condition = true;
-                let cond = self.parse_expr(Precedence::Lowest)?;
-                self.in_condition = prev_in_condition;
-                self.expect(Token::Colon)?;
-                
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
-                
-                let body = self.parse_block()?;
-                Ok(Stmt::new(StmtNode::RepeatWhile(cond, body)))
+            Token::Period => {
+                self.advance(); // consume '.'
+                self.skip_single_newlines();
+                self.parse_flat_block(is_top_level_def, stop_at_otherwise)
             }
-            Token::Return => {
-                let expr = self.parse_expr(Precedence::Lowest)?;
-                
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
-                
-                Ok(Stmt::new(StmtNode::Return(expr)))
-            }
-            Token::Display => {
-                let expr = self.parse_expr(Precedence::Lowest)?;
-                
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
-                
-                Ok(Stmt::new(StmtNode::Display(expr)))
-            }
-            Token::Spawn => {
-                let (func_name, _) = self.expect_identifier()?;
-                self.expect(Token::LeftParen)?;
-                let mut args = Vec::new();
-                if self.peek() != &Token::RightParen {
-                    args.push(self.parse_expr(Precedence::Lowest)?);
-                    while self.peek() == &Token::And {
-                        self.advance(); // consume "and"
-                        args.push(self.parse_expr(Precedence::Lowest)?);
+            other => Err(ParseError {
+                message: format!("Expected ':', ',', or '.' to begin body, found {:?}", other),
+                span: self.peek_span(),
+            }),
+        }
+    }
+
+    fn parse_prose_arg_list(&mut self) -> Result<Vec<Expr>, ParseError> {
+        let mut args = Vec::new();
+        if self.peek() == &Token::With {
+            self.advance();
+            let prev_in_cond = self.in_condition;
+            self.in_condition = false;
+            args.push(self.parse_expr(Precedence::Lowest)?);
+            loop {
+                if self.peek() == &Token::Comma {
+                    if prev_in_cond
+                        || self.is_ident_word_at(1, "then")
+                        || (self.peek_at(1) == &Token::And && self.is_ident_word_at(2, "then"))
+                    {
+                        break;
                     }
-                }
-                self.expect(Token::RightParen)?;
-                if self.peek() == &Token::Newline {
                     self.advance();
-                }
-                Ok(Stmt::new(StmtNode::Spawn(func_name, args)))
-            }
-            Token::Send => {
-                let val = self.parse_expr(Precedence::Lowest)?;
-                self.expect(Token::To)?;
-                let chan = self.parse_expr(Precedence::Lowest)?;
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
-                Ok(Stmt::new(StmtNode::Send(chan, Box::new(val))))
-            }
-            Token::Check => {
-                // check <expr>:
-                //     if VariantName with binding1 and binding2:
-                //         <body>
-                //     if VariantName:
-                //         <body>
-                let match_expr = self.parse_expr(Precedence::Lowest)?;
-                self.expect(Token::Colon)?;
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
-
-                self.expect(Token::Indent)?;
-                let mut arms = Vec::new();
-
-                while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
-                    if self.peek() == &Token::Newline {
+                    if self.peek() == &Token::And {
                         self.advance();
-                        continue;
                     }
+                    args.push(self.parse_expr(Precedence::Lowest)?);
+                } else if self.peek() == &Token::And {
+                    if self.is_ident_word_at(1, "then") {
+                        break;
+                    }
+                    self.advance();
+                    args.push(self.parse_expr(Precedence::Lowest)?);
+                } else {
+                    break;
+                }
+            }
+            self.in_condition = prev_in_cond;
+        }
+        Ok(args)
+    }
 
+    fn parse_if_tail(&mut self, cond: Expr, inline_mode: bool) -> Result<Stmt, ParseError> {
+        let then_branch = self.parse_clause_body(false, true)?;
+        let mut else_branch = None;
+        if !inline_mode {
+            // Allow an adjacent Otherwise/Else after a single newline (not across a blank line)
+            let saved_pos = self.pos;
+            if self.peek() == &Token::Newline {
+                self.advance();
+            }
+            if self.peek() == &Token::Else || self.is_ident_word("otherwise") {
+                self.advance(); // consume "else" / "otherwise"
+                if self.peek() == &Token::If || self.is_ident_word("if") {
+                    self.advance();
+                    let prev_in_condition = self.in_condition;
+                    self.in_condition = true;
+                    let elif_cond = self.parse_expr(Precedence::Lowest)?;
+                    self.in_condition = prev_in_condition;
+                    let elif_stmt = self.parse_if_tail(elif_cond, false)?;
+                    else_branch = Some(vec![elif_stmt]);
+                } else if self.is_ident_word("unless") {
+                    self.advance();
+                    let prev_in_condition = self.in_condition;
+                    self.in_condition = true;
+                    let ucond = self.parse_expr(Precedence::Lowest)?;
+                    self.in_condition = prev_in_condition;
+                    let neg = Expr::with_span(ExprNode::UnaryNot(Box::new(ucond)), self.peek_span());
+                    let elif_stmt = self.parse_if_tail(neg, false)?;
+                    else_branch = Some(vec![elif_stmt]);
+                } else {
+                    else_branch = Some(self.parse_clause_body(false, false)?);
+                }
+            } else {
+                self.pos = saved_pos;
+            }
+        }
+        Ok(Stmt::new(StmtNode::If(cond, then_branch, else_branch)))
+    }
+
+    fn parse_repeat_count_loop(&mut self, count_expr: Expr, body: Vec<Stmt>, out: &mut Vec<Stmt>, span: Span) {
+        let counter = self.fresh_temp("rep");
+        let limit = self.fresh_temp("lim");
+        out.push(Stmt::new(StmtNode::Set(
+            counter.clone(),
+            Expr::with_span(ExprNode::Integer(0), span),
+            Some(TypeAnnotation::Int),
+        )));
+        out.push(Stmt::new(StmtNode::Set(
+            limit.clone(),
+            count_expr,
+            Some(TypeAnnotation::Int),
+        )));
+        let cond = Expr::with_span(
+            ExprNode::Comparison(
+                Box::new(Expr::with_span(ExprNode::Identifier(counter.clone()), span)),
+                CompOp::LessThan,
+                Box::new(Expr::with_span(ExprNode::Identifier(limit), span)),
+            ),
+            span,
+        );
+        let inc = Stmt::new(StmtNode::Set(
+            counter.clone(),
+            Expr::with_span(
+                ExprNode::Binary(
+                    Box::new(Expr::with_span(ExprNode::Identifier(counter), span)),
+                    Op::Add,
+                    Box::new(Expr::with_span(ExprNode::Integer(1), span)),
+                ),
+                span,
+            ),
+            None,
+        ));
+        let mut loop_body = Vec::with_capacity(body.len() + 1);
+        loop_body.push(inc);
+        loop_body.extend(body);
+        out.push(Stmt::new(StmtNode::RepeatWhile(cond, loop_body)));
+    }
+
+    fn parse_for_range_loop(&mut self, loop_var: String, start_expr: Expr, end_expr: Expr, body: Vec<Stmt>, out: &mut Vec<Stmt>, span: Span) {
+        let idx_var = self.fresh_temp("fi");
+        let end_var = self.fresh_temp("fe");
+        let init_idx = Expr::with_span(
+            ExprNode::Binary(
+                Box::new(start_expr),
+                Op::Sub,
+                Box::new(Expr::with_span(ExprNode::Integer(1), span)),
+            ),
+            span,
+        );
+        out.push(Stmt::new(StmtNode::Set(idx_var.clone(), init_idx, Some(TypeAnnotation::Int))));
+        out.push(Stmt::new(StmtNode::Set(end_var.clone(), end_expr, Some(TypeAnnotation::Int))));
+        let cond = Expr::with_span(
+            ExprNode::Comparison(
+                Box::new(Expr::with_span(ExprNode::Identifier(idx_var.clone()), span)),
+                CompOp::LessThan,
+                Box::new(Expr::with_span(ExprNode::Identifier(end_var), span)),
+            ),
+            span,
+        );
+        let inc = Stmt::new(StmtNode::Set(
+            idx_var.clone(),
+            Expr::with_span(
+                ExprNode::Binary(
+                    Box::new(Expr::with_span(ExprNode::Identifier(idx_var.clone()), span)),
+                    Op::Add,
+                    Box::new(Expr::with_span(ExprNode::Integer(1), span)),
+                ),
+                span,
+            ),
+            None,
+        ));
+        let bind = Stmt::new(StmtNode::Set(
+            loop_var,
+            Expr::with_span(ExprNode::Identifier(idx_var), span),
+            None,
+        ));
+        let mut loop_body = Vec::with_capacity(body.len() + 2);
+        loop_body.push(inc);
+        loop_body.push(bind);
+        loop_body.extend(body);
+        out.push(Stmt::new(StmtNode::RepeatWhile(cond, loop_body)));
+    }
+
+    fn parse_match_pattern(&mut self) -> Result<String, ParseError> {
+        match self.peek().clone() {
+            Token::StringLiteral(s) => {
+                self.advance();
+                Ok(s)
+            }
+            Token::Integer(n) => {
+                self.advance();
+                Ok(n.to_string())
+            }
+            _ => {
+                let (name, _) = self.expect_identifier()?;
+                Ok(name)
+            }
+        }
+    }
+
+    fn parse_check_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let match_expr = self.parse_expr(Precedence::Lowest)?;
+        let mut arms = Vec::new();
+
+        if self.peek() == &Token::Colon {
+            self.advance();
+            self.skip_newlines();
+            self.expect(Token::Indent)?;
+            while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
+                if matches!(self.peek(), Token::Newline | Token::BlankLine) {
+                    self.advance();
+                    continue;
+                }
+                if self.peek() == &Token::Else || self.is_ident_word("otherwise") {
+                    self.advance();
+                    let body = self.parse_clause_body(false, false)?;
+                    arms.push(("_".to_string(), Vec::new(), body));
+                    continue;
+                }
+                if self.peek() == &Token::If || self.is_ident_word("when") {
+                    self.advance();
+                } else {
                     self.expect(Token::If)?;
-                    // Accept identifier (enum variant), string literal, or integer for the pattern
-                    let variant_name = match self.peek().clone() {
-                        Token::StringLiteral(s) => {
-                            self.advance();
-                            s
-                        }
-                        Token::Integer(n) => {
-                            self.advance();
-                            n.to_string()
-                        }
-                        _ => {
-                            let (name, _) = self.expect_identifier()?;
-                            name
-                        }
-                    };
-
+                }
+                let variant_name = self.parse_match_pattern()?;
+                let mut bindings = Vec::new();
+                if self.peek() == &Token::With {
+                    self.advance();
+                    let (first_bind, _) = self.expect_identifier()?;
+                    bindings.push(first_bind);
+                    while self.peek() == &Token::And {
+                        self.advance();
+                        let (next_bind, _) = self.expect_identifier()?;
+                        bindings.push(next_bind);
+                    }
+                }
+                let body = self.parse_clause_body(false, false)?;
+                arms.push((variant_name, bindings, body));
+            }
+            if self.peek() == &Token::Dedent {
+                self.advance();
+            }
+        } else if self.peek() == &Token::Period {
+            // Flat prose match: `Check payment. When Cash, ... When Card with d, ... Otherwise, ... Done.`
+            self.advance(); // consume '.'
+            loop {
+                while matches!(self.peek(), Token::Newline | Token::BlankLine | Token::Period) {
+                    self.advance();
+                }
+                if matches!(self.peek(), Token::EOF | Token::Dedent) {
+                    break;
+                }
+                if self.is_prose_closer() {
+                    self.consume_prose_closer();
+                    break;
+                }
+                if self.peek() == &Token::Else || self.is_ident_word("otherwise") {
+                    self.advance();
+                    let body = self.parse_clause_body(false, false)?;
+                    arms.push(("_".to_string(), Vec::new(), body));
+                    continue;
+                }
+                if self.peek() == &Token::If || self.is_ident_word("when") {
+                    self.advance();
+                    let variant_name = self.parse_match_pattern()?;
                     let mut bindings = Vec::new();
                     if self.peek() == &Token::With {
-                        self.advance(); // consume "with"
+                        self.advance();
                         let (first_bind, _) = self.expect_identifier()?;
                         bindings.push(first_bind);
                         while self.peek() == &Token::And {
@@ -980,66 +1627,540 @@ impl Parser {
                             bindings.push(next_bind);
                         }
                     }
+                    let body = self.parse_clause_body(false, false)?;
+                    arms.push((variant_name, bindings, body));
+                } else {
+                    break;
+                }
+            }
+        } else {
+            return Err(ParseError {
+                message: format!("Expected ':' or '.' after check expression, found {:?}", self.peek()),
+                span: self.peek_span(),
+            });
+        }
 
-                    self.expect(Token::Colon)?;
-                    if self.peek() == &Token::Newline {
+        Ok(Stmt::new(StmtNode::Match(match_expr, arms)))
+    }
+
+    fn parse_statement_into(&mut self, out: &mut Vec<Stmt>, inline_mode: bool) -> Result<(), ParseError> {
+        let (tok, span) = self.advance();
+        match tok {
+            Token::Set => {
+                let target = self.parse_lvalue()?;
+                let mut type_ann = None;
+                if matches!(target, LValue::Var(_)) {
+                    if self.peek() == &Token::As {
+                        self.advance();
+                        type_ann = Some(self.parse_type_annotation()?);
+                    } else if self.peek() == &Token::LeftParen {
+                        self.advance();
+                        type_ann = Some(self.parse_type_annotation()?);
+                        self.expect(Token::RightParen)?;
+                    }
+                }
+                self.expect(Token::To)?;
+                let expr = self.parse_expr(Precedence::Lowest)?;
+                // Optional trailing `as Type`
+                if type_ann.is_none() && matches!(target, LValue::Var(_)) && self.peek() == &Token::As {
+                    self.advance();
+                    type_ann = Some(self.parse_type_annotation()?);
+                }
+                self.consume_stmt_end(inline_mode);
+                out.push(Self::lvalue_assign(target, expr, type_ann));
+                Ok(())
+            }
+            Token::If => {
+                let prev_in_condition = self.in_condition;
+                self.in_condition = true;
+                let cond = self.parse_expr(Precedence::Lowest)?;
+                self.in_condition = prev_in_condition;
+                let stmt = self.parse_if_tail(cond, inline_mode)?;
+                out.push(stmt);
+                Ok(())
+            }
+            Token::Repeat => {
+                if self.peek() == &Token::While {
+                    self.advance();
+                    let prev_in_condition = self.in_condition;
+                    self.in_condition = true;
+                    let cond = self.parse_expr(Precedence::Lowest)?;
+                    self.in_condition = prev_in_condition;
+                    let body = self.parse_clause_body(false, false)?;
+                    out.push(Stmt::new(StmtNode::RepeatWhile(cond, body)));
+                    Ok(())
+                } else {
+                    // `Repeat <N> times, ...` / `Repeat <N> times.` / `Repeat <N> times:`
+                    let count_expr = self.parse_expr(Precedence::Lowest)?;
+                    if self.is_ident_word("times") || self.peek() == &Token::Multiply {
                         self.advance();
                     }
-
-                    let body = self.parse_block()?;
-                    arms.push((variant_name, bindings, body));
+                    let body = self.parse_clause_body(false, false)?;
+                    self.parse_repeat_count_loop(count_expr, body, out, span);
+                    Ok(())
                 }
-
-                if self.peek() == &Token::Dedent {
+            }
+            Token::While => {
+                let prev_in_condition = self.in_condition;
+                self.in_condition = true;
+                let cond = self.parse_expr(Precedence::Lowest)?;
+                self.in_condition = prev_in_condition;
+                let body = self.parse_clause_body(false, false)?;
+                out.push(Stmt::new(StmtNode::RepeatWhile(cond, body)));
+                Ok(())
+            }
+            Token::Return => {
+                let expr = self.parse_expr(Precedence::Lowest)?;
+                self.consume_stmt_end(inline_mode);
+                out.push(Stmt::new(StmtNode::Return(expr)));
+                Ok(())
+            }
+            Token::Display => {
+                let expr = self.parse_expr(Precedence::Lowest)?;
+                self.consume_stmt_end(inline_mode);
+                out.push(Stmt::new(StmtNode::Display(expr)));
+                Ok(())
+            }
+            Token::Spawn => {
+                let (func_name, _) = self.expect_identifier()?;
+                let args = if self.peek() == &Token::LeftParen {
                     self.advance();
-                }
-
-                Ok(Stmt::new(StmtNode::Match(match_expr, arms)))
+                    let mut a = Vec::new();
+                    if self.peek() != &Token::RightParen {
+                        a.push(self.parse_expr(Precedence::Lowest)?);
+                        while self.peek() == &Token::And || self.peek() == &Token::Comma {
+                            self.advance();
+                            a.push(self.parse_expr(Precedence::Lowest)?);
+                        }
+                    }
+                    self.expect(Token::RightParen)?;
+                    a
+                } else {
+                    self.parse_prose_arg_list()?
+                };
+                self.consume_stmt_end(inline_mode);
+                out.push(Stmt::new(StmtNode::Spawn(func_name, args)));
+                Ok(())
+            }
+            Token::Send => {
+                let val = self.parse_expr(Precedence::Lowest)?;
+                self.expect(Token::To)?;
+                let chan = self.parse_expr(Precedence::Lowest)?;
+                self.consume_stmt_end(inline_mode);
+                out.push(Stmt::new(StmtNode::Send(chan, Box::new(val))));
+                Ok(())
+            }
+            Token::Check => {
+                let stmt = self.parse_check_stmt()?;
+                out.push(stmt);
+                Ok(())
             }
             Token::For => {
-                // "for each <var> in <expr>:"
+                // "for each <var> in <expr>..." or "for each <var> from <start> to <end>..."
                 self.expect(Token::Each)?;
                 let (loop_var, _) = self.expect_identifier()?;
-                self.expect(Token::In)?;
-                let iterable = self.parse_expr(Precedence::Lowest)?;
-                self.expect(Token::Colon)?;
-
-                if self.peek() == &Token::Newline {
+                if self.peek() == &Token::From {
                     self.advance();
+                    let start_expr = self.parse_expr(Precedence::Lowest)?;
+                    self.expect(Token::To)?;
+                    let end_expr = self.parse_expr(Precedence::Lowest)?;
+                    let body = self.parse_clause_body(false, false)?;
+                    self.parse_for_range_loop(loop_var, start_expr, end_expr, body, out, span);
+                    Ok(())
+                } else {
+                    self.expect(Token::In)?;
+                    let iterable = self.parse_expr(Precedence::Lowest)?;
+                    let body = self.parse_clause_body(false, false)?;
+                    out.push(Stmt::new(StmtNode::ForEach(loop_var, iterable, body)));
+                    Ok(())
                 }
-
-                let body = self.parse_block()?;
-                Ok(Stmt::new(StmtNode::ForEach(loop_var, iterable, body)))
             }
             Token::Break => {
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
-                Ok(Stmt::new(StmtNode::Break))
+                self.consume_stmt_end(inline_mode);
+                out.push(Stmt::new(StmtNode::Break));
+                Ok(())
             }
             Token::Continue => {
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
-                Ok(Stmt::new(StmtNode::Continue))
+                self.consume_stmt_end(inline_mode);
+                out.push(Stmt::new(StmtNode::Continue));
+                Ok(())
             }
-            Token::Identifier(_name) => {
-                // Expression statement: e.g., obj.method(args)
-                // Put the identifier back and parse as expression
-                self.pos -= 1; // back up to re-parse the identifier
+            Token::Identifier(name) => {
+                let lower = name.to_ascii_lowercase();
+                let is_call_like = self.peek() == &Token::LeftParen
+                    || self.peek() == &Token::Dot
+                    || self.peek() == &Token::Possessive;
+
+                if !is_call_like {
+                    match lower.as_str() {
+                        "say" | "show" | "print" => {
+                            let expr = self.parse_expr(Precedence::Lowest)?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::new(StmtNode::Display(expr)));
+                            return Ok(());
+                        }
+                        "let" => {
+                            let target = self.parse_lvalue()?;
+                            let mut type_ann = None;
+                            if matches!(target, LValue::Var(_)) {
+                                if self.peek() == &Token::As {
+                                    self.advance();
+                                    type_ann = Some(self.parse_type_annotation()?);
+                                } else if self.peek() == &Token::LeftParen {
+                                    self.advance();
+                                    type_ann = Some(self.parse_type_annotation()?);
+                                    self.expect(Token::RightParen)?;
+                                }
+                            }
+                            self.expect(Token::To)?;
+                            let expr = self.parse_expr(Precedence::Lowest)?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Self::lvalue_assign(target, expr, type_ann));
+                            return Ok(());
+                        }
+                        "remember" => {
+                            let target = self.parse_lvalue()?;
+                            if matches!(self.peek(), Token::As | Token::Is | Token::To) {
+                                self.advance();
+                            } else {
+                                return Err(ParseError {
+                                    message: format!("Expected 'as', 'is', or 'to' in Remember statement, found {:?}", self.peek()),
+                                    span: self.peek_span(),
+                                });
+                            }
+                            let expr = self.parse_expr(Precedence::Lowest)?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Self::lvalue_assign(target, expr, None));
+                            return Ok(());
+                        }
+                        "change" => {
+                            let target = self.parse_lvalue()?;
+                            self.expect(Token::To)?;
+                            let expr = self.parse_expr(Precedence::Lowest)?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Self::lvalue_assign(target, expr, None));
+                            return Ok(());
+                        }
+                        "put" => {
+                            let expr = self.parse_expr(Precedence::Lowest)?;
+                            if self.is_ident_word("into") || self.peek() == &Token::In || self.peek() == &Token::To {
+                                self.advance();
+                            } else {
+                                return Err(ParseError {
+                                    message: "Expected 'into' after value in Put statement".to_string(),
+                                    span: self.peek_span(),
+                                });
+                            }
+                            // `Put x into the list items.` -> append_list
+                            if (self.is_ident_word("the") && self.is_ident_word_at(1, "list"))
+                                || self.is_ident_word("list")
+                            {
+                                if self.is_ident_word("the") { self.advance(); }
+                                self.advance(); // consume "list"
+                                let list_expr = self.parse_expr(Precedence::Lowest)?;
+                                self.consume_stmt_end(inline_mode);
+                                out.push(Stmt::new(StmtNode::ExprStmt(Expr::with_span(
+                                    ExprNode::Call("append_list".to_string(), vec![list_expr, expr]),
+                                    span,
+                                ))));
+                                return Ok(());
+                            }
+                            let target = self.parse_lvalue()?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Self::lvalue_assign(target, expr, None));
+                            return Ok(());
+                        }
+                        "add" => {
+                            let val = self.parse_expr(Precedence::Lowest)?;
+                            self.expect(Token::To)?;
+                            // `Add item to the list basket.` -> append_list(basket, item)
+                            if (self.is_ident_word("the") && self.is_ident_word_at(1, "list"))
+                                || self.is_ident_word("list")
+                            {
+                                if self.is_ident_word("the") { self.advance(); }
+                                self.advance(); // consume "list"
+                                let list_expr = self.parse_expr(Precedence::Lowest)?;
+                                self.consume_stmt_end(inline_mode);
+                                out.push(Stmt::new(StmtNode::ExprStmt(Expr::with_span(
+                                    ExprNode::Call("append_list".to_string(), vec![list_expr, val]),
+                                    span,
+                                ))));
+                                return Ok(());
+                            }
+                            let target = self.parse_lvalue()?;
+                            let cur = Self::lvalue_to_expr(&target, span);
+                            let rhs = Expr::with_span(ExprNode::Binary(Box::new(cur), Op::Add, Box::new(val)), span);
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Self::lvalue_assign(target, rhs, None));
+                            return Ok(());
+                        }
+                        "increase" => {
+                            let target = self.parse_lvalue()?;
+                            if self.is_ident_word("by") {
+                                self.advance();
+                            } else {
+                                return Err(ParseError {
+                                    message: "Expected 'by' in Increase statement".to_string(),
+                                    span: self.peek_span(),
+                                });
+                            }
+                            let val = self.parse_expr(Precedence::Lowest)?;
+                            let cur = Self::lvalue_to_expr(&target, span);
+                            let rhs = Expr::with_span(ExprNode::Binary(Box::new(cur), Op::Add, Box::new(val)), span);
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Self::lvalue_assign(target, rhs, None));
+                            return Ok(());
+                        }
+                        "subtract" => {
+                            let val = self.parse_expr(Precedence::Lowest)?;
+                            self.expect(Token::From)?;
+                            let target = self.parse_lvalue()?;
+                            let cur = Self::lvalue_to_expr(&target, span);
+                            let rhs = Expr::with_span(ExprNode::Binary(Box::new(cur), Op::Sub, Box::new(val)), span);
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Self::lvalue_assign(target, rhs, None));
+                            return Ok(());
+                        }
+                        "decrease" => {
+                            let target = self.parse_lvalue()?;
+                            if self.is_ident_word("by") {
+                                self.advance();
+                            } else {
+                                return Err(ParseError {
+                                    message: "Expected 'by' in Decrease statement".to_string(),
+                                    span: self.peek_span(),
+                                });
+                            }
+                            let val = self.parse_expr(Precedence::Lowest)?;
+                            let cur = Self::lvalue_to_expr(&target, span);
+                            let rhs = Expr::with_span(ExprNode::Binary(Box::new(cur), Op::Sub, Box::new(val)), span);
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Self::lvalue_assign(target, rhs, None));
+                            return Ok(());
+                        }
+                        "multiply" => {
+                            let target = self.parse_lvalue()?;
+                            if self.is_ident_word("by") {
+                                self.advance();
+                            } else {
+                                return Err(ParseError {
+                                    message: "Expected 'by' in Multiply statement".to_string(),
+                                    span: self.peek_span(),
+                                });
+                            }
+                            let val = self.parse_expr(Precedence::Lowest)?;
+                            let cur = Self::lvalue_to_expr(&target, span);
+                            let rhs = Expr::with_span(ExprNode::Binary(Box::new(cur), Op::Mul, Box::new(val)), span);
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Self::lvalue_assign(target, rhs, None));
+                            return Ok(());
+                        }
+                        "divide" => {
+                            let target = self.parse_lvalue()?;
+                            if self.is_ident_word("by") {
+                                self.advance();
+                            } else {
+                                return Err(ParseError {
+                                    message: "Expected 'by' in Divide statement".to_string(),
+                                    span: self.peek_span(),
+                                });
+                            }
+                            let val = self.parse_expr(Precedence::Lowest)?;
+                            let cur = Self::lvalue_to_expr(&target, span);
+                            let rhs = Expr::with_span(ExprNode::Binary(Box::new(cur), Op::Div, Box::new(val)), span);
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Self::lvalue_assign(target, rhs, None));
+                            return Ok(());
+                        }
+                        "append" | "push" | "insert" => {
+                            let val = self.parse_expr(Precedence::Lowest)?;
+                            if self.peek() == &Token::To || self.is_ident_word("into") || self.is_ident_word("onto") || self.peek() == &Token::In {
+                                self.advance();
+                            } else {
+                                return Err(ParseError {
+                                    message: "Expected 'to' or 'into' in Append/Push/Insert statement".to_string(),
+                                    span: self.peek_span(),
+                                });
+                            }
+                            let list_expr = self.parse_expr(Precedence::Lowest)?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::new(StmtNode::ExprStmt(Expr::with_span(
+                                ExprNode::Call("append_list".to_string(), vec![list_expr, val]),
+                                span,
+                            ))));
+                            return Ok(());
+                        }
+                        "remove" => {
+                            // `Remove the last [item|element] from <list>.` or `Remove [item|index] <idx> from <list>.`
+                            if self.is_ident_word("the") && self.is_ident_word_at(1, "last") {
+                                self.advance();
+                                self.advance();
+                                if self.is_ident_word("item") || self.is_ident_word("element") {
+                                    self.advance();
+                                }
+                                self.expect(Token::From)?;
+                                let list_expr = self.parse_expr(Precedence::Lowest)?;
+                                self.consume_stmt_end(inline_mode);
+                                out.push(Stmt::new(StmtNode::ExprStmt(Expr::with_span(
+                                    ExprNode::Call("pop_list".to_string(), vec![list_expr]),
+                                    span,
+                                ))));
+                                return Ok(());
+                            }
+                            if self.is_ident_word("the") {
+                                self.advance();
+                            }
+                            if self.is_ident_word("item") || self.is_ident_word("element") || self.is_ident_word("index") {
+                                self.advance();
+                            }
+                            let idx_expr = self.parse_expr(Precedence::Lowest)?;
+                            if self.peek() == &Token::From || self.peek() == &Token::In {
+                                self.advance();
+                            } else {
+                                self.expect(Token::From)?;
+                            }
+                            let list_expr = self.parse_expr(Precedence::Lowest)?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::new(StmtNode::ExprStmt(Expr::with_span(
+                                ExprNode::Call("remove_list".to_string(), vec![list_expr, idx_expr]),
+                                span,
+                            ))));
+                            return Ok(());
+                        }
+                        "write" | "save" => {
+                            let content = self.parse_expr(Precedence::Lowest)?;
+                            if self.peek() == &Token::To {
+                                self.advance();
+                                if self.is_ident_word("the") { self.advance(); }
+                                if self.is_ident_word("file") { self.advance(); }
+                                let path = self.parse_expr(Precedence::Lowest)?;
+                                self.consume_stmt_end(inline_mode);
+                                out.push(Stmt::new(StmtNode::ExprStmt(Expr::with_span(
+                                    ExprNode::Call("write_file_content".to_string(), vec![path, content]),
+                                    span,
+                                ))));
+                                return Ok(());
+                            }
+                            // `Write "hello".` -> Display
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::new(StmtNode::Display(content)));
+                            return Ok(());
+                        }
+                        "call" | "run" => {
+                            let (fn_name, _) = self.expect_identifier()?;
+                            let args = self.parse_prose_arg_list()?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::new(StmtNode::ExprStmt(Expr::with_span(
+                                ExprNode::Call(fn_name, args),
+                                span,
+                            ))));
+                            return Ok(());
+                        }
+                        "ask" => {
+                            // `Ask <obj> to <method> [with <args>].`
+                            let obj = self.parse_expr(Precedence::Call)?;
+                            self.expect(Token::To)?;
+                            let (method_name, _) = self.expect_identifier()?;
+                            let args = self.parse_prose_arg_list()?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::new(StmtNode::ExprStmt(Expr::with_span(
+                                ExprNode::MethodCall(Box::new(obj), method_name, args),
+                                span,
+                            ))));
+                            return Ok(());
+                        }
+                        "unless" => {
+                            let prev_in_condition = self.in_condition;
+                            self.in_condition = true;
+                            let cond = self.parse_expr(Precedence::Lowest)?;
+                            self.in_condition = prev_in_condition;
+                            let neg = Expr::with_span(ExprNode::UnaryNot(Box::new(cond)), span);
+                            let stmt = self.parse_if_tail(neg, inline_mode)?;
+                            out.push(stmt);
+                            return Ok(());
+                        }
+                        "until" => {
+                            let prev_in_condition = self.in_condition;
+                            self.in_condition = true;
+                            let cond = self.parse_expr(Precedence::Lowest)?;
+                            self.in_condition = prev_in_condition;
+                            let neg = Expr::with_span(ExprNode::UnaryNot(Box::new(cond)), span);
+                            let body = self.parse_clause_body(false, false)?;
+                            out.push(Stmt::new(StmtNode::RepeatWhile(neg, body)));
+                            return Ok(());
+                        }
+                        "when" => {
+                            // `When <expr> is <Pat> [with <b1>], <body...>.`
+                            let match_expr = self.parse_expr(Precedence::Comparison)?;
+                            self.expect(Token::Is)?;
+                            let pat = self.parse_match_pattern()?;
+                            let mut bindings = Vec::new();
+                            if self.peek() == &Token::With {
+                                self.advance();
+                                let (b1, _) = self.expect_identifier()?;
+                                bindings.push(b1);
+                                while self.peek() == &Token::And {
+                                    self.advance();
+                                    let (bn, _) = self.expect_identifier()?;
+                                    bindings.push(bn);
+                                }
+                            }
+                            let body = self.parse_clause_body(false, false)?;
+                            out.push(Stmt::new(StmtNode::Match(match_expr, vec![(pat, bindings, body)])));
+                            return Ok(());
+                        }
+                        "give" if self.is_ident_word("back") => {
+                            self.advance(); // consume "back"
+                            let expr = self.parse_expr(Precedence::Lowest)?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::new(StmtNode::Return(expr)));
+                            return Ok(());
+                        }
+                        "stop" => {
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::new(StmtNode::Break));
+                            return Ok(());
+                        }
+                        "skip" => {
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::new(StmtNode::Continue));
+                            return Ok(());
+                        }
+                        "loop" => {
+                            if self.peek() == &Token::While {
+                                self.advance();
+                                let prev_in_condition = self.in_condition;
+                                self.in_condition = true;
+                                let cond = self.parse_expr(Precedence::Lowest)?;
+                                self.in_condition = prev_in_condition;
+                                let body = self.parse_clause_body(false, false)?;
+                                out.push(Stmt::new(StmtNode::RepeatWhile(cond, body)));
+                            } else {
+                                let count_expr = self.parse_expr(Precedence::Lowest)?;
+                                if self.is_ident_word("times") || self.peek() == &Token::Multiply {
+                                    self.advance();
+                                }
+                                let body = self.parse_clause_body(false, false)?;
+                                self.parse_repeat_count_loop(count_expr, body, out, span);
+                            }
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+
+                // Fallback expression statement (e.g., obj.method(args) or fn(args))
+                self.pos -= 1;
                 let expr = self.parse_expr(Precedence::Lowest)?;
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
-                Ok(Stmt::new(StmtNode::ExprStmt(expr)))
+                self.consume_stmt_end(inline_mode);
+                out.push(Stmt::new(StmtNode::ExprStmt(expr)));
+                Ok(())
             }
-            Token::Receive => {
-                return Err(ParseError {
-                    message: "'receive' is an expression, not a statement. \
-                              Use: set <name> to receive from <channel>".to_string(),
-                    span,
-                });
-            }
+            Token::Receive => Err(ParseError {
+                message: "'receive' is an expression, not a statement. \
+                          Use: set <name> to receive from <channel>".to_string(),
+                span,
+            }),
             other => Err(ParseError {
                 message: format!("Unexpected statement start: {:?}", other),
                 span,
@@ -1047,14 +2168,185 @@ impl Parser {
         }
     }
 
-    fn parse_expr(&mut self, precedence: Precedence) -> Result<Expr, ParseError> {
+    fn looks_like_inline_field_at(&self, offset: usize) -> bool {
+        let name_tok = self.peek_at(offset);
+        let is_name = match name_tok {
+            Token::Identifier(w) => {
+                let lw = w.to_ascii_lowercase();
+                if matches!(
+                    lw.as_str(),
+                    "then" | "and" | "or" | "say" | "show" | "print" | "let"
+                    | "remember" | "change" | "put" | "add" | "increase" | "subtract"
+                    | "decrease" | "multiply" | "divide" | "append" | "push" | "insert"
+                    | "remove" | "write" | "save" | "call" | "run" | "ask" | "unless"
+                    | "until" | "when" | "give" | "stop" | "skip" | "loop" | "otherwise"
+                    | "done" | "end"
+                ) {
+                    false
+                } else if (lw == "a" || lw == "an")
+                    && (self.is_ident_word_at(offset + 1, "new")
+                        || self.is_ident_word_at(offset + 1, "empty")
+                        || self.is_ident_word_at(offset + 1, "list"))
+                {
+                    false
+                } else {
+                    true
+                }
+            }
+            Token::Choice | Token::Field | Token::Variant | Token::Range
+            | Token::Trait | Token::Structure | Token::Check => true,
+            _ => false,
+        };
+        if !is_name {
+            return false;
+        }
+        match self.peek_at(offset + 1) {
+            Token::Is | Token::As | Token::To
+            | Token::Integer(_) | Token::Float(_) | Token::StringLiteral(_)
+            | Token::InterpStringParts(_) | Token::True | Token::False
+            | Token::LeftBracket | Token::LeftParen | Token::Minus | Token::Not
+            | Token::Create | Token::Channel | Token::Receive | Token::Borrow => true,
+            Token::Identifier(v) => !matches!(
+                v.to_ascii_lowercase().as_str(),
+                "and" | "or" | "then" | "contains" | "joined" | "times"
+            ),
+            _ => false,
+        }
+    }
+
+    fn parse_inline_struct_create(&mut self, struct_name: String, span: Span) -> Result<Expr, ParseError> {
+        let mut field_inits = Vec::new();
+        if self.peek() == &Token::With {
+            self.advance(); // consume "with"
+            let prev_in_cond = self.in_condition;
+            self.in_condition = false;
+            loop {
+                let (field_name, _) = self.expect_identifier()?;
+                if matches!(self.peek(), Token::Is | Token::As | Token::To) {
+                    self.advance();
+                }
+                let value = self.parse_expr(Precedence::Lowest)?;
+                field_inits.push((field_name, value));
+
+                if self.peek() == &Token::Comma {
+                    if self.peek_at(1) == &Token::And && self.looks_like_inline_field_at(2) {
+                        self.advance(); // ','
+                        self.advance(); // 'and'
+                        continue;
+                    } else if self.looks_like_inline_field_at(1) {
+                        self.advance(); // ','
+                        continue;
+                    }
+                    break;
+                } else if self.peek() == &Token::And && self.looks_like_inline_field_at(1) {
+                    self.advance(); // 'and'
+                    continue;
+                } else {
+                    break;
+                }
+            }
+            self.in_condition = prev_in_cond;
+        }
+        Ok(Expr::with_span(ExprNode::StructCreate(struct_name, field_inits), span))
+    }
+
+    fn try_parse_is_predicate(&mut self, left: Expr, negated: bool, span: Span) -> Result<Option<Expr>, ParseError> {
+        let word = match self.peek() {
+            Token::Identifier(w) => w.to_ascii_lowercase(),
+            _ => return Ok(None),
+        };
+        let next_is_op = matches!(
+            self.peek_at(1),
+            Token::LeftParen | Token::Dot | Token::Possessive
+            | Token::Plus | Token::Minus | Token::Multiply | Token::Divide | Token::Modulo
+        );
+        if next_is_op {
+            return Ok(None);
+        }
+        match word.as_str() {
+            "empty" => {
+                self.advance();
+                let len_call = Expr::with_span(ExprNode::Call("ep_len".to_string(), vec![left]), span);
+                let zero = Expr::with_span(ExprNode::Integer(0), span);
+                let op = if negated { CompOp::NotEquals } else { CompOp::Equals };
+                Ok(Some(Expr::with_span(ExprNode::Comparison(Box::new(len_call), op, Box::new(zero)), span)))
+            }
+            "even" => {
+                self.advance();
+                let two = Expr::with_span(ExprNode::Integer(2), span);
+                let rem = Expr::with_span(ExprNode::Binary(Box::new(left), Op::Mod, Box::new(two)), span);
+                let zero = Expr::with_span(ExprNode::Integer(0), span);
+                let op = if negated { CompOp::NotEquals } else { CompOp::Equals };
+                Ok(Some(Expr::with_span(ExprNode::Comparison(Box::new(rem), op, Box::new(zero)), span)))
+            }
+            "odd" => {
+                self.advance();
+                let two = Expr::with_span(ExprNode::Integer(2), span);
+                let rem = Expr::with_span(ExprNode::Binary(Box::new(left), Op::Mod, Box::new(two)), span);
+                let zero = Expr::with_span(ExprNode::Integer(0), span);
+                let op = if negated { CompOp::Equals } else { CompOp::NotEquals };
+                Ok(Some(Expr::with_span(ExprNode::Comparison(Box::new(rem), op, Box::new(zero)), span)))
+            }
+            "positive" => {
+                self.advance();
+                let zero = Expr::with_span(ExprNode::Integer(0), span);
+                let op = if negated { CompOp::LessEqual } else { CompOp::GreaterThan };
+                Ok(Some(Expr::with_span(ExprNode::Comparison(Box::new(left), op, Box::new(zero)), span)))
+            }
+            "negative" => {
+                self.advance();
+                let zero = Expr::with_span(ExprNode::Integer(0), span);
+                let op = if negated { CompOp::GreaterEqual } else { CompOp::LessThan };
+                Ok(Some(Expr::with_span(ExprNode::Comparison(Box::new(left), op, Box::new(zero)), span)))
+            }
+            "zero" => {
+                self.advance();
+                let zero = Expr::with_span(ExprNode::Integer(0), span);
+                let op = if negated { CompOp::NotEquals } else { CompOp::Equals };
+                Ok(Some(Expr::with_span(ExprNode::Comparison(Box::new(left), op, Box::new(zero)), span)))
+            }
+            "above" | "over" => {
+                let next_is_term = matches!(
+                    self.peek_at(1),
+                    Token::Comma | Token::Period | Token::Colon | Token::Semicolon
+                    | Token::Newline | Token::BlankLine | Token::EOF | Token::Dedent
+                    | Token::And | Token::LogicalAnd | Token::LogicalOr | Token::RightParen
+                );
+                if next_is_term {
+                    return Ok(None);
+                }
+                self.advance();
+                let right = self.parse_expr(Precedence::Comparison)?;
+                let op = if negated { CompOp::LessEqual } else { CompOp::GreaterThan };
+                Ok(Some(Expr::with_span(ExprNode::Comparison(Box::new(left), op, Box::new(right)), span)))
+            }
+            "below" | "under" => {
+                let next_is_term = matches!(
+                    self.peek_at(1),
+                    Token::Comma | Token::Period | Token::Colon | Token::Semicolon
+                    | Token::Newline | Token::BlankLine | Token::EOF | Token::Dedent
+                    | Token::And | Token::LogicalAnd | Token::LogicalOr | Token::RightParen
+                );
+                if next_is_term {
+                    return Ok(None);
+                }
+                self.advance();
+                let right = self.parse_expr(Precedence::Comparison)?;
+                let op = if negated { CompOp::GreaterEqual } else { CompOp::LessThan };
+                Ok(Some(Expr::with_span(ExprNode::Comparison(Box::new(left), op, Box::new(right)), span)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
         let (prefix_tok, span) = self.advance();
-        let mut left = match prefix_tok {
-            Token::Integer(val) => Expr::with_span(ExprNode::Integer(val), span),
-            Token::Float(val) => Expr::with_span(ExprNode::FloatLiteral(val), span),
-            Token::True => Expr::with_span(ExprNode::BoolLiteral(true), span),
-            Token::False => Expr::with_span(ExprNode::BoolLiteral(false), span),
-            Token::StringLiteral(s) => Expr::with_span(ExprNode::StringLiteral(s), span),
+        match prefix_tok {
+            Token::Integer(val) => Ok(Expr::with_span(ExprNode::Integer(val), span)),
+            Token::Float(val) => Ok(Expr::with_span(ExprNode::FloatLiteral(val), span)),
+            Token::True => Ok(Expr::with_span(ExprNode::BoolLiteral(true), span)),
+            Token::False => Ok(Expr::with_span(ExprNode::BoolLiteral(false), span)),
+            Token::StringLiteral(s) => Ok(Expr::with_span(ExprNode::StringLiteral(s), span)),
             Token::LeftBracket => {
                 // List literal: [expr, expr, ...]
                 let mut elements = Vec::new();
@@ -1069,27 +2361,23 @@ impl Parser {
                     }
                 }
                 self.expect(Token::RightBracket)?;
-                Expr::with_span(ExprNode::ListLiteral(elements), span)
+                Ok(Expr::with_span(ExprNode::ListLiteral(elements), span))
             }
             Token::InterpStringParts(parts) => {
                 // Desugar "hello {name}!" into concat(concat("hello " and name) and "!")
-                // Build a list of Expr nodes for each part
                 let mut exprs: Vec<Expr> = Vec::new();
                 for (literal, expr_src) in &parts {
                     if !literal.is_empty() {
                         exprs.push(Expr::with_span(ExprNode::StringLiteral(literal.clone()), span));
                     }
                     if !expr_src.is_empty() {
-                        // Parse the expression source as a mini-program
                         let mut mini_lexer = crate::lexer::Lexer::new(expr_src);
                         let mini_tokens = mini_lexer.tokenize().map_err(|e| ParseError {
                             message: format!("Error in interpolated expression '{{{}}}': {}", expr_src, e.message),
                             span,
                         })?;
-                        // Build a temporary parser for the expression tokens
                         let mut mini_parser = Parser::new(mini_tokens);
                         let expr_node = mini_parser.parse_expr(Precedence::Lowest)?;
-                        // Wrap non-string expressions in int_to_string
                         let wrapped = Expr::with_span(
                             ExprNode::Call("ep_auto_to_string".to_string(), vec![expr_node]),
                             span,
@@ -1097,11 +2385,10 @@ impl Parser {
                         exprs.push(wrapped);
                     }
                 }
-                // Chain all parts with concat()
                 if exprs.is_empty() {
-                    Expr::with_span(ExprNode::StringLiteral(String::new()), span)
+                    Ok(Expr::with_span(ExprNode::StringLiteral(String::new()), span))
                 } else if exprs.len() == 1 {
-                    exprs.pop().unwrap()
+                    Ok(exprs.pop().unwrap())
                 } else {
                     let mut result = exprs.remove(0);
                     for part in exprs {
@@ -1110,69 +2397,85 @@ impl Parser {
                             span,
                         );
                     }
-                    result
+                    Ok(result)
                 }
             }
-            Token::Channel => Expr::with_span(ExprNode::Channel, span),
+            Token::Channel => Ok(Expr::with_span(ExprNode::Channel, span)),
             Token::Receive => {
                 self.expect(Token::From)?;
                 let chan = self.parse_expr(Precedence::Lowest)?;
-                Expr::with_span(ExprNode::Receive(Box::new(chan)), span)
+                Ok(Expr::with_span(ExprNode::Receive(Box::new(chan)), span))
             }
             Token::Not => {
                 let inner = self.parse_expr(Precedence::Product)?;
-                Expr::with_span(ExprNode::UnaryNot(Box::new(inner)), span)
+                Ok(Expr::with_span(ExprNode::UnaryNot(Box::new(inner)), span))
             }
             Token::Minus => {
                 let inner = self.parse_expr(Precedence::Product)?;
-                Expr::with_span(ExprNode::UnaryNeg(Box::new(inner)), span)
+                Ok(Expr::with_span(ExprNode::UnaryNeg(Box::new(inner)), span))
             }
             Token::Await => {
                 let inner = self.parse_expr(Precedence::Lowest)?;
-                Expr::with_span(ExprNode::Await(Box::new(inner)), span)
+                Ok(Expr::with_span(ExprNode::Await(Box::new(inner)), span))
             }
             Token::Try => {
                 let inner = self.parse_expr(Precedence::Lowest)?;
-                Expr::with_span(ExprNode::TryExpr(Box::new(inner)), span)
+                Ok(Expr::with_span(ExprNode::TryExpr(Box::new(inner)), span))
             }
             Token::Given => {
-                // given x and y: (newline indent body dedent)
+                // given x and y: (newline indent body dedent) OR given x, give back x * 2.
                 let mut params = Vec::new();
                 let (first_param, _) = self.expect_identifier()?;
                 params.push(first_param);
-                while self.peek() == &Token::And {
-                    self.advance(); // consume "and"
+                while self.peek() == &Token::And
+                    || (self.peek() == &Token::Comma && matches!(self.peek_at(1), Token::Identifier(_))
+                        && matches!(self.peek_at(2), Token::Comma | Token::And | Token::Colon))
+                {
+                    self.advance();
+                    if self.peek() == &Token::And {
+                        self.advance();
+                    }
                     let (next_param, _) = self.expect_identifier()?;
                     params.push(next_param);
                 }
-                self.expect(Token::Colon)?;
-                let body = if self.peek() == &Token::Return {
-                    // Single-line form: `given x: return x * 2` (documented in the
-                    // README quick reference and accepted by the self-hosted parser).
-                    self.advance(); // consume "return"
-                    let ret = self.parse_expr(Precedence::Lowest)?;
-                    vec![Stmt::new(StmtNode::Return(ret))]
+                let body = if self.peek() == &Token::Comma {
+                    self.advance(); // consume ','
+                    self.parse_inline_prose_body()?
                 } else {
-                    if self.peek() == &Token::Newline {
+                    self.expect(Token::Colon)?;
+                    if self.peek() == &Token::Return {
+                        self.advance(); // consume "return"
+                        let ret = self.parse_expr(Precedence::Lowest)?;
+                        vec![Stmt::new(StmtNode::Return(ret))]
+                    } else if self.is_ident_word("give") && self.is_ident_word_at(1, "back") {
                         self.advance();
+                        self.advance();
+                        let ret = self.parse_expr(Precedence::Lowest)?;
+                        vec![Stmt::new(StmtNode::Return(ret))]
+                    } else {
+                        self.skip_newlines();
+                        self.parse_block()?
                     }
-                    // parse_block handles the Indent/Dedent
-                    self.parse_block()?
                 };
-                Expr::with_span(ExprNode::Closure(params, body), span)
+                Ok(Expr::with_span(ExprNode::Closure(params, body), span))
             }
             Token::Borrow => {
                 let target = self.parse_expr(Precedence::Lowest)?;
-                Expr::with_span(ExprNode::Borrow(Box::new(target)), span)
+                Ok(Expr::with_span(ExprNode::Borrow(Box::new(target)), span))
             }
             Token::Create => {
-                // "create StructName:" or "create StructName of T and U:" followed by indented field assignments
+                // Classic: "create StructName:" / "create StructName of T:"
+                // Prose:   "create [a|an] StructName [with f1 v1, f2 v2]"
+                if (self.is_ident_word("a") || self.is_ident_word("an"))
+                    && matches!(self.peek_at(1), Token::Identifier(_))
+                {
+                    self.advance(); // consume article
+                }
                 let (struct_name, _) = self.expect_identifier()?;
 
                 // Parse optional generic type args: of Int and Str
                 if self.peek() == &Token::Of {
                     self.advance(); // consume "of"
-                    // Parse and discard type args (used for type checking, not C codegen)
                     let _first = self.parse_type_annotation()?;
                     while self.peek() == &Token::And {
                         self.advance();
@@ -1180,43 +2483,370 @@ impl Parser {
                     }
                 }
 
-                self.expect(Token::Colon)?;
+                if self.peek() == &Token::Colon {
+                    self.advance(); // consume ":"
+                    self.skip_newlines();
 
-                if self.peek() == &Token::Newline {
-                    self.advance();
-                }
+                    // Parse the indented block of field initializers
+                    self.expect(Token::Indent)?;
+                    let mut field_inits = Vec::new();
+                    while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
+                        if matches!(self.peek(), Token::Newline | Token::BlankLine) {
+                            self.advance();
+                            continue;
+                        }
 
-                // Parse the indented block of field initializers
-                self.expect(Token::Indent)?;
-                let mut field_inits = Vec::new();
-                while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
-                    if self.peek() == &Token::Newline {
+                        // Expect: <field_name> is <expr>
+                        let (field_name, _) = self.expect_identifier()?;
+                        self.expect(Token::Is)?;
+                        let value = self.parse_expr(Precedence::Lowest)?;
+                        field_inits.push((field_name, value));
+
+                        if matches!(self.peek(), Token::Newline | Token::BlankLine) {
+                            self.advance();
+                        }
+                    }
+                    if self.peek() == &Token::Dedent {
                         self.advance();
-                        continue;
                     }
 
-                    // Expect: <field_name> is <expr>
-                    let (field_name, _) = self.expect_identifier()?;
-                    self.expect(Token::Is)?;
-                    let value = self.parse_expr(Precedence::Lowest)?;
-                    field_inits.push((field_name, value));
-
-                    if self.peek() == &Token::Newline {
-                        self.advance();
-                    }
+                    Ok(Expr::with_span(ExprNode::StructCreate(struct_name, field_inits), span))
+                } else {
+                    self.parse_inline_struct_create(struct_name, span)
                 }
-                if self.peek() == &Token::Dedent {
-                    self.advance();
-                }
-
-                Expr::with_span(ExprNode::StructCreate(struct_name, field_inits), span)
             }
             Token::Identifier(name) => {
+                // Contextual fluid-prose prefix phrases (never match when followed by '(')
+                if self.peek() != &Token::LeftParen {
+                    let lower = name.to_ascii_lowercase();
+                    match lower.as_str() {
+                        "yes" => return Ok(Expr::with_span(ExprNode::BoolLiteral(true), span)),
+                        "no" => return Ok(Expr::with_span(ExprNode::BoolLiteral(false), span)),
+                        "a" | "an" => {
+                            if self.is_ident_word("new") {
+                                self.advance(); // consume "new"
+                                if self.is_ident_word("list") {
+                                    self.advance();
+                                    return Ok(Expr::with_span(ExprNode::Call("create_list".to_string(), vec![]), span));
+                                } else if self.is_ident_word("map")
+                                    || self.is_ident_word("table")
+                                    || self.is_ident_word("dictionary")
+                                {
+                                    self.advance();
+                                    return Ok(Expr::with_span(ExprNode::Call("create_map".to_string(), vec![]), span));
+                                } else {
+                                    let (struct_name, _) = self.expect_identifier()?;
+                                    return self.parse_inline_struct_create(struct_name, span);
+                                }
+                            } else if self.is_ident_word("empty") {
+                                if self.is_ident_word_at(1, "list") {
+                                    self.advance();
+                                    self.advance();
+                                    return Ok(Expr::with_span(ExprNode::Call("create_list".to_string(), vec![]), span));
+                                } else if self.is_ident_word_at(1, "map")
+                                    || self.is_ident_word_at(1, "table")
+                                    || self.is_ident_word_at(1, "dictionary")
+                                {
+                                    self.advance();
+                                    self.advance();
+                                    return Ok(Expr::with_span(ExprNode::Call("create_map".to_string(), vec![]), span));
+                                }
+                            } else if self.is_ident_word("list") && self.peek_at(1) == &Token::Of {
+                                self.advance(); // "list"
+                                self.advance(); // "of"
+                                let prev_in_cond = self.in_condition;
+                                self.in_condition = false;
+                                let mut elems = Vec::new();
+                                elems.push(self.parse_expr(Precedence::Lowest)?);
+                                loop {
+                                    if self.peek() == &Token::Comma {
+                                        if self.is_ident_word_at(1, "then")
+                                            || (self.peek_at(1) == &Token::And && self.is_ident_word_at(2, "then"))
+                                        {
+                                            break;
+                                        }
+                                        self.advance();
+                                        if self.peek() == &Token::And {
+                                            self.advance();
+                                        }
+                                        elems.push(self.parse_expr(Precedence::Lowest)?);
+                                    } else if self.peek() == &Token::And && !self.is_ident_word_at(1, "then") {
+                                        self.advance();
+                                        elems.push(self.parse_expr(Precedence::Lowest)?);
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                self.in_condition = prev_in_cond;
+                                return Ok(Expr::with_span(ExprNode::ListLiteral(elems), span));
+                            } else if let Token::Identifier(v) = self.peek().clone() {
+                                if v.chars().next().is_some_and(|c| c.is_uppercase())
+                                    && self.peek_at(1) != &Token::LeftParen
+                                {
+                                    self.advance(); // consume variant name
+                                    if self.peek() == &Token::With {
+                                        self.advance();
+                                        let mut args = Vec::new();
+                                        args.push(self.parse_expr(Precedence::Lowest)?);
+                                        while self.peek() == &Token::And {
+                                            self.advance();
+                                            args.push(self.parse_expr(Precedence::Lowest)?);
+                                        }
+                                        return Ok(Expr::with_span(ExprNode::EnumCreate(String::new(), v, args), span));
+                                    } else {
+                                        return Ok(Expr::with_span(ExprNode::Identifier(v), span));
+                                    }
+                                }
+                            }
+                        }
+                        "the" => {
+                            if (self.is_ident_word("length")
+                                || self.is_ident_word("count")
+                                || self.is_ident_word("size"))
+                                && self.peek_at(1) == &Token::Of
+                            {
+                                self.advance();
+                                self.advance();
+                                let target = self.parse_expr(Precedence::Call)?;
+                                return Ok(Expr::with_span(ExprNode::Call("ep_len".to_string(), vec![target]), span));
+                            }
+                            if self.is_ident_word("number")
+                                && self.peek_at(1) == &Token::Of
+                                && self.is_ident_word_at(2, "items")
+                                && matches!(self.peek_at(3), Token::In | Token::Of)
+                            {
+                                self.advance();
+                                self.advance();
+                                self.advance();
+                                self.advance();
+                                let target = self.parse_expr(Precedence::Call)?;
+                                return Ok(Expr::with_span(ExprNode::Call("ep_len".to_string(), vec![target]), span));
+                            }
+                            if self.is_ident_word("first")
+                                && (matches!(self.peek_at(1), Token::Of | Token::In)
+                                    || ((self.is_ident_word_at(1, "item") || self.is_ident_word_at(1, "element"))
+                                        && matches!(self.peek_at(2), Token::Of | Token::In)))
+                            {
+                                self.advance(); // "first"
+                                if self.is_ident_word("item") || self.is_ident_word("element") {
+                                    self.advance();
+                                }
+                                self.advance(); // "of" / "in"
+                                let list = self.parse_expr(Precedence::Call)?;
+                                let zero = Expr::with_span(ExprNode::Integer(0), span);
+                                return Ok(Expr::with_span(ExprNode::Call("get_list".to_string(), vec![list, zero]), span));
+                            }
+                            if self.is_ident_word("last")
+                                && (matches!(self.peek_at(1), Token::Of | Token::In)
+                                    || ((self.is_ident_word_at(1, "item") || self.is_ident_word_at(1, "element"))
+                                        && matches!(self.peek_at(2), Token::Of | Token::In)))
+                            {
+                                self.advance(); // "last"
+                                if self.is_ident_word("item") || self.is_ident_word("element") {
+                                    self.advance();
+                                }
+                                self.advance(); // "of" / "in"
+                                let list = self.parse_expr(Precedence::Call)?;
+                                return Ok(Expr::with_span(ExprNode::Call("ep_list_last".to_string(), vec![list]), span));
+                            }
+                            if self.is_ident_word("item") && !matches!(self.peek_at(1), Token::Of | Token::In) {
+                                let saved = self.pos;
+                                self.advance(); // "item"
+                                if let Ok(idx) = self.parse_expr(Precedence::Call) {
+                                    if matches!(self.peek(), Token::Of | Token::In) {
+                                        self.advance();
+                                        let list = self.parse_expr(Precedence::Call)?;
+                                        return Ok(Expr::with_span(ExprNode::Call("get_list".to_string(), vec![list, idx]), span));
+                                    }
+                                }
+                                self.pos = saved;
+                            }
+                            if self.is_ident_word("contents") && self.peek_at(1) == &Token::Of {
+                                self.advance(); // "contents"
+                                self.advance(); // "of"
+                                if self.is_ident_word("the") {
+                                    self.advance();
+                                }
+                                if self.is_ident_word("file") {
+                                    self.advance();
+                                }
+                                let path = self.parse_expr(Precedence::Call)?;
+                                return Ok(Expr::with_span(ExprNode::Call("read_file_content".to_string(), vec![path]), span));
+                            }
+                            if self.is_ident_word("file") {
+                                let next_is_path = match self.peek_at(1) {
+                                    Token::StringLiteral(_) | Token::InterpStringParts(_) | Token::LeftParen => true,
+                                    Token::Identifier(w) => !matches!(
+                                        w.to_ascii_lowercase().as_str(),
+                                        "or" | "and" | "contains" | "joined" | "then" | "times"
+                                    ),
+                                    _ => false,
+                                };
+                                if next_is_path {
+                                    self.advance(); // "file"
+                                    let path = self.parse_expr(Precedence::Call)?;
+                                    return Ok(Expr::with_span(ExprNode::Call("read_file_content".to_string(), vec![path]), span));
+                                }
+                            }
+                            if self.is_ident_word("uppercase") && self.peek_at(1) == &Token::Of {
+                                self.advance();
+                                self.advance();
+                                let val = self.parse_expr(Precedence::Call)?;
+                                return Ok(Expr::with_span(ExprNode::Call("string_upper".to_string(), vec![val]), span));
+                            }
+                            if self.is_ident_word("lowercase") && self.peek_at(1) == &Token::Of {
+                                self.advance();
+                                self.advance();
+                                let val = self.parse_expr(Precedence::Call)?;
+                                return Ok(Expr::with_span(ExprNode::Call("string_lower".to_string(), vec![val]), span));
+                            }
+                            if self.is_ident_word("trimmed") {
+                                let has_of = self.peek_at(1) == &Token::Of;
+                                let has_arg = has_of || matches!(
+                                    self.peek_at(1),
+                                    Token::StringLiteral(_) | Token::InterpStringParts(_) | Token::LeftParen | Token::Identifier(_)
+                                );
+                                if has_arg {
+                                    self.advance();
+                                    if self.peek() == &Token::Of {
+                                        self.advance();
+                                    }
+                                    let val = self.parse_expr(Precedence::Call)?;
+                                    return Ok(Expr::with_span(ExprNode::Call("string_trim".to_string(), vec![val]), span));
+                                }
+                            }
+                            // `the <field> of <obj>`
+                            if matches!(self.peek(), Token::Identifier(_))
+                                && !self.is_ident_word("a")
+                                && !self.is_ident_word("an")
+                                && self.peek_at(1) == &Token::Of
+                            {
+                                let (field_name, _) = self.expect_identifier()?;
+                                self.advance(); // consume "of"
+                                let obj = self.parse_expr(Precedence::Call)?;
+                                return Ok(Expr::with_span(ExprNode::FieldAccess(Box::new(obj), field_name), span));
+                            }
+                            // Optional article before another expression (e.g. `the croissant's price`)
+                            let drop_article = match self.peek() {
+                                Token::Identifier(w) => !matches!(
+                                    w.to_ascii_lowercase().as_str(),
+                                    "or" | "contains" | "joined" | "then" | "times"
+                                ),
+                                Token::Create | Token::Channel | Token::Receive | Token::Borrow | Token::Range => true,
+                                _ => false,
+                            };
+                            if drop_article {
+                                return self.parse_prefix();
+                            }
+                        }
+                        "length" | "count" | "size" if self.peek() == &Token::Of => {
+                            self.advance();
+                            let target = self.parse_expr(Precedence::Call)?;
+                            return Ok(Expr::with_span(ExprNode::Call("ep_len".to_string(), vec![target]), span));
+                        }
+                        "first" if matches!(self.peek(), Token::Of | Token::In)
+                            || ((self.is_ident_word("item") || self.is_ident_word("element"))
+                                && matches!(self.peek_at(1), Token::Of | Token::In)) =>
+                        {
+                            if self.is_ident_word("item") || self.is_ident_word("element") {
+                                self.advance();
+                            }
+                            self.advance(); // "of" / "in"
+                            let list = self.parse_expr(Precedence::Call)?;
+                            let zero = Expr::with_span(ExprNode::Integer(0), span);
+                            return Ok(Expr::with_span(ExprNode::Call("get_list".to_string(), vec![list, zero]), span));
+                        }
+                        "last" if matches!(self.peek(), Token::Of | Token::In)
+                            || ((self.is_ident_word("item") || self.is_ident_word("element"))
+                                && matches!(self.peek_at(1), Token::Of | Token::In)) =>
+                        {
+                            if self.is_ident_word("item") || self.is_ident_word("element") {
+                                self.advance();
+                            }
+                            self.advance(); // "of" / "in"
+                            let list = self.parse_expr(Precedence::Call)?;
+                            return Ok(Expr::with_span(ExprNode::Call("ep_list_last".to_string(), vec![list]), span));
+                        }
+                        "item" if matches!(self.peek(), Token::Integer(_) | Token::Identifier(_))
+                            && matches!(self.peek_at(1), Token::Of | Token::In) =>
+                        {
+                            let idx = self.parse_expr(Precedence::Call)?;
+                            self.advance(); // "of" / "in"
+                            let list = self.parse_expr(Precedence::Call)?;
+                            return Ok(Expr::with_span(ExprNode::Call("get_list".to_string(), vec![list, idx]), span));
+                        }
+                        "read" => {
+                            if self.is_ident_word("the") && self.is_ident_word_at(1, "file") {
+                                self.advance();
+                                self.advance();
+                                let path = self.parse_expr(Precedence::Call)?;
+                                return Ok(Expr::with_span(ExprNode::Call("read_file_content".to_string(), vec![path]), span));
+                            } else if self.is_ident_word("file") {
+                                self.advance();
+                                let path = self.parse_expr(Precedence::Call)?;
+                                return Ok(Expr::with_span(ExprNode::Call("read_file_content".to_string(), vec![path]), span));
+                            } else if self.is_ident_word("a") && self.is_ident_word_at(1, "line") {
+                                self.advance();
+                                self.advance();
+                                return Ok(Expr::with_span(ExprNode::Call("read_line".to_string(), vec![]), span));
+                            } else if self.is_ident_word("a") && self.is_ident_word_at(1, "number") {
+                                self.advance();
+                                self.advance();
+                                return Ok(Expr::with_span(ExprNode::Call("read_int".to_string(), vec![]), span));
+                            }
+                        }
+                        "uppercase" if self.peek() == &Token::Of => {
+                            self.advance();
+                            let val = self.parse_expr(Precedence::Call)?;
+                            return Ok(Expr::with_span(ExprNode::Call("string_upper".to_string(), vec![val]), span));
+                        }
+                        "lowercase" if self.peek() == &Token::Of => {
+                            self.advance();
+                            let val = self.parse_expr(Precedence::Call)?;
+                            return Ok(Expr::with_span(ExprNode::Call("string_lower".to_string(), vec![val]), span));
+                        }
+                        "trimmed" if self.peek() == &Token::Of => {
+                            self.advance();
+                            let val = self.parse_expr(Precedence::Call)?;
+                            return Ok(Expr::with_span(ExprNode::Call("string_trim".to_string(), vec![val]), span));
+                        }
+                        "call" => {
+                            let next_is_fn = match self.peek() {
+                                Token::Identifier(w) => !matches!(
+                                    w.to_ascii_lowercase().as_str(),
+                                    "or" | "contains" | "joined" | "then" | "times"
+                                ),
+                                _ => false,
+                            };
+                            if next_is_fn {
+                                let (fn_name, _) = self.expect_identifier()?;
+                                let args = self.parse_prose_arg_list()?;
+                                return Ok(Expr::with_span(ExprNode::Call(fn_name, args), span));
+                            }
+                        }
+                        "ask" => {
+                            let is_ask_method = (matches!(self.peek(), Token::Identifier(_))
+                                && self.peek_at(1) == &Token::To)
+                                || (self.is_ident_word("the")
+                                    && matches!(self.peek_at(1), Token::Identifier(_))
+                                    && self.peek_at(2) == &Token::To);
+                            if is_ask_method {
+                                let obj = self.parse_expr(Precedence::Call)?;
+                                self.expect(Token::To)?;
+                                let (method_name, _) = self.expect_identifier()?;
+                                let args = self.parse_prose_arg_list()?;
+                                return Ok(Expr::with_span(
+                                    ExprNode::MethodCall(Box::new(obj), method_name, args),
+                                    span,
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
                 // Check if this is an enum variant creation: Name with args
-                // We detect this when an identifier is followed by With at expression level
                 if self.peek() == &Token::With {
-                    // Could be an enum variant creation: VariantName with val1 and val2
-                    // But only if the name starts with uppercase (convention)
                     if name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
                         self.advance(); // consume "with"
                         let mut args = Vec::new();
@@ -1225,10 +2855,9 @@ impl Parser {
                             self.advance();
                             args.push(self.parse_expr(Precedence::Lowest)?);
                         }
-                        // The enum_name is resolved later in codegen; for now store "" as placeholder
-                        Expr::with_span(ExprNode::EnumCreate(String::new(), name, args), span)
+                        Ok(Expr::with_span(ExprNode::EnumCreate(String::new(), name, args), span))
                     } else {
-                        Expr::with_span(ExprNode::Identifier(name), span)
+                        Ok(Expr::with_span(ExprNode::Identifier(name), span))
                     }
                 } else if self.peek() == &Token::LeftParen {
                     self.advance(); // consume "("
@@ -1236,40 +2865,44 @@ impl Parser {
                     let mut args = Vec::new();
                     if self.peek() != &Token::RightParen {
                         args.push(self.parse_expr(Precedence::Lowest)?);
-                        while self.peek() == &Token::And || self.peek() == &Token::Identifier(String::from(",")) {
-                            // Let's consume whatever separator is used. We'll support both "and" and standard commas for lists.
-                            // In our lexer, we didn't define comma, but we did define Token::And. So let's check for Token::And.
+                        while matches!(self.peek(), Token::And | Token::Comma) {
+                            self.advance();
                             if self.peek() == &Token::And {
                                 self.advance();
+                            }
+                            if self.peek() == &Token::RightParen {
+                                break;
                             }
                             args.push(self.parse_expr(Precedence::Lowest)?);
                         }
                     }
                     self.call_depth -= 1;
                     self.expect(Token::RightParen)?;
-                    Expr::with_span(ExprNode::Call(name, args), span)
+                    Ok(Expr::with_span(ExprNode::Call(name, args), span))
                 } else {
-                    Expr::with_span(ExprNode::Identifier(name), span)
+                    Ok(Expr::with_span(ExprNode::Identifier(name), span))
                 }
             }
             Token::LeftParen => {
                 let expr = self.parse_expr(Precedence::Lowest)?;
                 self.expect(Token::RightParen)?;
-                expr
+                Ok(expr)
             }
             Token::Range => {
-                // range(start and end) or range(end) - parsed as a function call
+                // range(start and end) or range(start, end) or range(end)
                 self.expect(Token::LeftParen)?;
+                self.call_depth += 1;
                 let mut args = Vec::new();
                 if self.peek() != &Token::RightParen {
                     args.push(self.parse_expr(Precedence::Lowest)?);
-                    while self.peek() == &Token::And {
+                    while matches!(self.peek(), Token::And | Token::Comma) {
                         self.advance();
                         args.push(self.parse_expr(Precedence::Lowest)?);
                     }
                 }
+                self.call_depth -= 1;
                 self.expect(Token::RightParen)?;
-                Expr::with_span(ExprNode::Call("range".to_string(), args), span)
+                Ok(Expr::with_span(ExprNode::Call("range".to_string(), args), span))
             }
             // Allow keywords as variable names in expression position
             ref kw @ (Token::Choice | Token::Field | Token::Variant | Token::Structure |
@@ -1281,40 +2914,47 @@ impl Parser {
                     Token::Variant => "variant", Token::Structure => "structure",
                     Token::Check => "check",
                     Token::Trait => "trait", Token::Implement => "implement",
-                    // English alias keywords usable as identifiers
                     Token::Define => "describe", Token::Repeat => "loop",
                     Token::Display => "show",
                     Token::Break => "stop", Token::Continue => "skip",
                     Token::Each => "every", Token::Returning => "returns",
                     _ => unreachable!(),
                 };
-                Expr::with_span(ExprNode::Identifier(name.to_string()), span)
+                Ok(Expr::with_span(ExprNode::Identifier(name.to_string()), span))
             }
-            other => {
-                return Err(ParseError {
-                    message: format!("Expected expression, found {:?}", other),
-                    span,
-                });
-            }
-        };
+            other => Err(ParseError {
+                message: format!("Expected expression, found {:?}", other),
+                span,
+            }),
+        }
+    }
+
+    fn parse_expr(&mut self, precedence: Precedence) -> Result<Expr, ParseError> {
+        let mut left = self.parse_prefix()?;
+        let span = left.span;
 
         while precedence < self.token_precedence(self.peek()) {
             let next_tok = self.peek().clone();
-            
+
             // Check infix operators
             match next_tok {
                 Token::Dot => {
                     self.advance(); // consume "."
                     let (field_or_method, _) = self.expect_identifier()?;
-                    // Check if this is a method call: obj.method(...)
                     if self.peek() == &Token::LeftParen {
                         self.advance(); // consume "("
                         self.call_depth += 1;
                         let mut args = Vec::new();
                         if self.peek() != &Token::RightParen {
                             args.push(self.parse_expr(Precedence::Lowest)?);
-                            while self.peek() == &Token::And {
+                            while matches!(self.peek(), Token::And | Token::Comma) {
                                 self.advance();
+                                if self.peek() == &Token::And {
+                                    self.advance();
+                                }
+                                if self.peek() == &Token::RightParen {
+                                    break;
+                                }
                                 args.push(self.parse_expr(Precedence::Lowest)?);
                             }
                         }
@@ -1324,6 +2964,11 @@ impl Parser {
                     } else {
                         left = Expr::with_span(ExprNode::FieldAccess(Box::new(left), field_or_method), span);
                     }
+                }
+                Token::Possessive => {
+                    self.advance(); // consume "'s"
+                    let (field, _) = self.expect_identifier()?;
+                    left = Expr::with_span(ExprNode::FieldAccess(Box::new(left), field), span);
                 }
                 Token::Plus | Token::Minus | Token::Multiply | Token::Divide | Token::Modulo => {
                     let op_tok = self.advance().0;
@@ -1338,6 +2983,12 @@ impl Parser {
                     let right = self.parse_expr(self.token_precedence(&op_tok))?;
                     left = Expr::with_span(ExprNode::Binary(Box::new(left), op, Box::new(right)), span);
                 }
+                Token::Identifier(ref w) if w.eq_ignore_ascii_case("joined") && self.peek_at(1) == &Token::With => {
+                    self.advance(); // "joined"
+                    self.advance(); // "with"
+                    let right = self.parse_expr(Precedence::Sum)?;
+                    left = Expr::with_span(ExprNode::Call("ep_join_text".to_string(), vec![left, right]), span);
+                }
                 Token::LessThan | Token::GreaterThan | Token::LessEqual | Token::GreaterEqual | Token::Equals | Token::NotEquals => {
                     let op_tok = self.advance().0;
                     let op = match op_tok {
@@ -1351,6 +3002,27 @@ impl Parser {
                     };
                     let right = self.parse_expr(self.token_precedence(&op_tok))?;
                     left = Expr::with_span(ExprNode::Comparison(Box::new(left), op, Box::new(right)), span);
+                }
+                Token::Is => {
+                    self.advance(); // consume "is"
+                    let negated = if self.peek() == &Token::Not {
+                        self.advance();
+                        true
+                    } else {
+                        false
+                    };
+                    if let Some(pred) = self.try_parse_is_predicate(left.clone(), negated, span)? {
+                        left = pred;
+                    } else {
+                        let right = self.parse_expr(Precedence::Comparison)?;
+                        let op = if negated { CompOp::NotEquals } else { CompOp::Equals };
+                        left = Expr::with_span(ExprNode::Comparison(Box::new(left), op, Box::new(right)), span);
+                    }
+                }
+                Token::Identifier(ref w) if w.eq_ignore_ascii_case("contains") => {
+                    self.advance(); // consume "contains"
+                    let right = self.parse_expr(Precedence::Comparison)?;
+                    left = Expr::with_span(ExprNode::Call("string_contains".to_string(), vec![left, right]), span);
                 }
                 Token::LogicalAnd | Token::LogicalOr => {
                     let op_tok = self.advance().0;
@@ -1367,6 +3039,12 @@ impl Parser {
                     self.advance(); // consume 'and'
                     let right = self.parse_expr(Precedence::LogicalAnd)?;
                     left = Expr::with_span(ExprNode::Logical(Box::new(left), LogicalOp::And, Box::new(right)), span);
+                }
+                // Context-aware 'or' in conditions: treat as logical OR
+                Token::Identifier(ref w) if w.eq_ignore_ascii_case("or") && self.in_condition && self.call_depth == 0 => {
+                    self.advance(); // consume 'or'
+                    let right = self.parse_expr(Precedence::LogicalOr)?;
+                    left = Expr::with_span(ExprNode::Logical(Box::new(left), LogicalOp::Or, Box::new(right)), span);
                 }
                 _ => break,
             }
@@ -1639,5 +3317,94 @@ mod tests {
         assert_eq!(func.params, vec![
             ("user".to_string(), false, Some(TypeAnnotation::UserDefined("User".to_string()))),
         ]);
+    }
+
+    #[test]
+    fn test_parse_fluid_prose_struct_enum_method_and_implicit_main() {
+        let src = r#"
+A Pastry has a name as Text, a price as Number, and stock as Number.
+A Payment can be Cash, or Card with last_four as Text.
+
+To sell on a Pastry with qty as Number returning Number.
+If self's stock is below qty, give back 0.
+Decrease self's stock by qty.
+Give back qty * the price of self.
+Done.
+
+Remember croissant is a new Pastry with name "Croissant", price 350, and stock 5.
+Let total be ask croissant to sell with 2.
+Say total.
+"#;
+        let program = parse_helper(src);
+        assert_eq!(program.struct_defs.len(), 1);
+        assert_eq!(program.struct_defs[0].name, "Pastry");
+        assert_eq!(program.struct_defs[0].fields.len(), 3);
+        assert_eq!(program.enum_defs.len(), 1);
+        assert_eq!(program.enum_defs[0].name, "Payment");
+        assert_eq!(program.enum_defs[0].variants.len(), 2);
+        assert_eq!(program.method_defs.len(), 1);
+        assert_eq!(program.method_defs[0].struct_name, "Pastry");
+        assert_eq!(program.method_defs[0].name, "sell");
+        // Implicit main synthesized from top-level prose statements
+        assert_eq!(program.functions.len(), 1);
+        assert_eq!(program.functions[0].name, "main");
+        assert!(program.functions[0].body.len() >= 2);
+    }
+
+    #[test]
+    fn test_parse_fluid_prose_loops_conditions_and_predicates() {
+        let src = r#"
+Let items be a list of 1, 2, and 3.
+If items is not empty and the length of items is odd, say "odd".
+Otherwise, say "even".
+Unless the first item of items is zero, add 10 to total.
+Repeat 3 times, increase total by 1.
+For each n from 1 to 4, say n.
+"#;
+        let program = parse_helper(src);
+        assert_eq!(program.functions.len(), 1);
+        assert_eq!(program.functions[0].name, "main");
+    }
+
+    #[test]
+    fn test_parse_fluid_prose_check_and_blank_line_paragraph() {
+        let src = r#"
+To greet with name as Text.
+Say "Hello " joined with name.
+
+Check x.
+When 1, say "one".
+Otherwise, say "other".
+Done.
+"#;
+        let program = parse_helper(src);
+        assert_eq!(program.functions.len(), 2);
+        assert_eq!(program.functions[0].name, "greet");
+        assert_eq!(program.functions[0].body.len(), 1);
+        assert_eq!(program.functions[1].name, "main");
+        assert_eq!(program.functions[1].body.len(), 2);
+        assert!(matches!(program.functions[1].body[0].node, StmtNode::Match(_, _)));
+        assert!(matches!(program.functions[1].body[1].node, StmtNode::Return(_)));
+    }
+
+    #[test]
+    fn test_backwards_compat_prose_words_as_variables() {
+        let src = r#"
+define main:
+    set a to 1
+    set the to 2
+    set add to 3
+    set count to 4
+    set done to 5
+    set end to 6
+    set say to 7
+    set item to 8
+    display a + the + add + count + done + end + say + item
+    return 0
+"#;
+        let program = parse_helper(src);
+        assert_eq!(program.functions.len(), 1);
+        assert_eq!(program.functions[0].name, "main");
+        assert_eq!(program.functions[0].body.len(), 10);
     }
 }

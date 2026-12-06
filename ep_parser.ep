@@ -358,7 +358,15 @@ define create_parser_state with tokens:
     set ok to append_list(state and 0)   # error flag (slot 2): set when a parse error occurs
     set ok to append_list(state and 0)   # in_condition (slot 3): parsing an if/while test
     set ok to append_list(state and 0)   # call_depth   (slot 4): inside function-call arguments
+    set ok to append_list(state and 0)   # synth_counter (slot 5): synthetic loop temp counter
     return state
+
+define fresh_temp with state and prefix:
+    set cid to get_list(state and 5)
+    set ok to set_list(state and 5 and cid + 1)
+    set s1 to string_concat("_ep_" and prefix)
+    set s2 to string_concat(s1 and "_")
+    return string_concat(s2 and int_to_string(cid))
 
 # Context for the word "and". It separates function-call arguments, but inside
 # an if/while test (and not inside a call there) it means logical AND — exactly
@@ -447,19 +455,118 @@ define get_token_precedence with tok:
         return 1
     if t == 20: # &&
         return 2
-    if t == 16 || t == 17 || t == 18 || t == 19 || t == 67 || t == 68: # <, >, equals/==, !=, <=, >=
+    if t == 16 || t == 17 || t == 18 || t == 19 || t == 67 || t == 68 || t == 72: # <, >, ==, !=, <=, >=, is
         return 3
     if t == 12 || t == 13: # plus/+, minus/-
         return 4
-    if t == 14 || t == 15 || t == 41: # multiplied by/*, divided by//, modulo/%
+    if t == 14 || t == 15 || t == 41: # *, /, %
         return 5
     if t == 23: # (
         return 6
-    if t == 40: # . (dot) — highest precedence for field access/method call
+    if t == 40 || t == 75: # . (dot) or 's (possessive)
         return 7
     return 0
 
+define tok_lower_word with tok:
+    set t to get_token_type(tok)
+    if t == 27:
+        return string_lower(get_token_value(tok))
+    if t == 3:
+        return "to"
+    if t == 37:
+        return "from"
+    if t == 55:
+        return "in"
+    if t == 59:
+        return "of"
+    if t == 10:
+        return "with"
+    if t == 11:
+        return "and"
+    if t == 42:
+        return "as"
+    if t == 72:
+        return "is"
+    if t == 52:
+        return "not"
+    if t == 53:
+        return "for"
+    if t == 54:
+        return "each"
+    if t == 9:
+        return "while"
+    if t == 5:
+        return "else"
+    if t == 4:
+        return "if"
+    if t == 6:
+        return "return"
+    if t == 2:
+        return "set"
+    if t == 7:
+        return "display"
+    if t == 8:
+        return "repeat"
+    if t == 49:
+        return "check"
+    if t == 61:
+        return "break"
+    if t == 62:
+        return "continue"
+    if t == 56:
+        return "on"
+    if t == 43:
+        return "returning"
+    if t == 46:
+        return "create"
+    if t == 1:
+        return "define"
+    if t == 44:
+        return "structure"
+    if t == 47:
+        return "choice"
+    if t == 48:
+        return "variant"
+    if t == 45:
+        return "field"
+    if t == 32:
+        return "import"
+    return ""
+
+define is_word_at with state and offset and expected:
+    set tok to peek_token_at(state and offset)
+    set w to tok_lower_word(tok)
+    if expected equals w:
+        return 1
+    return 0
+
+define is_word with state and expected:
+    return is_word_at(state and 0 and expected)
+
+define is_ident_word_at with state and offset and expected:
+    set tok to peek_token_at(state and offset)
+    if get_token_type(tok) != 27:
+        return 0
+    set w to string_lower(get_token_value(tok))
+    if expected equals w:
+        return 1
+    return 0
+
+define is_ident_word with state and expected:
+    return is_ident_word_at(state and 0 and expected)
+
 define skip_newlines with state:
+    set loop to 1
+    repeat while loop == 1:
+        set tok to peek_token(state)
+        set tt to get_token_type(tok)
+        if tt == 28 || tt == 76:
+            set dummy to advance_token(state)
+        else:
+            set loop to 0
+    return 0
+
+define skip_single_newlines with state:
     set loop to 1
     repeat while loop == 1:
         set tok to peek_token(state)
@@ -467,6 +574,159 @@ define skip_newlines with state:
             set dummy to advance_token(state)
         else:
             set loop to 0
+    return 0
+
+define consume_stmt_end with state and inline_mode:
+    if inline_mode == 1:
+        return 0
+    if get_token_type(peek_token(state)) == 73:
+        set dummy to advance_token(state)
+    if get_token_type(peek_token(state)) == 28:
+        set dummy to advance_token(state)
+    return 0
+
+define is_closer_term with t:
+    if t == 73 || t == 28 || t == 76 || t == 31 || t == 30:
+        return 1
+    return 0
+
+define is_prose_closer with state:
+    set t1 to get_token_type(peek_token_at(state and 1))
+    if t1 == 23: # '('
+        return 0
+    if is_ident_word(state and "done") == 1:
+        return is_closer_term(t1)
+    if is_ident_word(state and "end") == 1:
+        if is_closer_term(t1) == 1:
+            return 1
+        if is_word_at(state and 1 and "if") == 1 || is_word_at(state and 1 and "while") == 1:
+            return 1
+        if is_ident_word_at(state and 1 and "until") == 1 || is_word_at(state and 1 and "repeat") == 1:
+            return 1
+        if is_ident_word_at(state and 1 and "loop") == 1 || is_word_at(state and 1 and "for") == 1:
+            return 1
+        if is_word_at(state and 1 and "check") == 1 || is_ident_word_at(state and 1 and "when") == 1:
+            return 1
+        if is_ident_word_at(state and 1 and "unless") == 1 || is_ident_word_at(state and 1 and "function") == 1:
+            return 1
+        if is_ident_word_at(state and 1 and "procedure") == 1 || is_ident_word_at(state and 1 and "method") == 1:
+            return 1
+        return 0
+    if is_ident_word(state and "that") == 1 && is_word_at(state and 1 and "is") == 1 && is_ident_word_at(state and 2 and "all") == 1:
+        return 1
+    return 0
+
+define consume_prose_closer with state:
+    if is_ident_word(state and "done") == 1:
+        set d to advance_token(state)
+    else:
+        if is_ident_word(state and "end") == 1:
+            set d to advance_token(state)
+            if is_closer_term(get_token_type(peek_token(state))) == 0:
+                set d2 to advance_token(state)
+        else:
+            if is_ident_word(state and "that") == 1 && is_word_at(state and 1 and "is") == 1 && is_ident_word_at(state and 2 and "all") == 1:
+                set d1 to advance_token(state)
+                set d2 to advance_token(state)
+                set d3 to advance_token(state)
+    if get_token_type(peek_token(state)) == 73:
+        set d to advance_token(state)
+    if get_token_type(peek_token(state)) == 28:
+        set d to advance_token(state)
+    return 0
+
+define parse_type_name with state:
+    set tok to advance_token(state)
+    set raw to get_token_value(tok)
+    set lw to string_lower(raw)
+    if lw equals "number" || lw equals "whole" || lw equals "integer" || lw equals "int":
+        return "Int"
+    if lw equals "decimal" || lw equals "real" || lw equals "float":
+        return "Float"
+    if lw equals "flag" || lw equals "boolean" || lw equals "truth" || lw equals "bool":
+        return "Bool"
+    if lw equals "text" || lw equals "string" || lw equals "str":
+        return "Str"
+    if lw equals "map" || lw equals "table" || lw equals "dictionary":
+        return "Int"
+    if lw equals "list":
+        if get_token_type(peek_token(state)) == 59: # of
+            set d to advance_token(state)
+            set elem_t to parse_type_name(state)
+        return "List"
+    return raw
+
+define make_lvalue_var with name:
+    set lv to create_list() + 0
+    set ok to append_list(lv and 0)
+    set ok to append_list(lv and name)
+    set ok to append_list(lv and "")
+    return lv
+
+define make_lvalue_field with obj and field_name:
+    set lv to create_list() + 0
+    set ok to append_list(lv and 1)
+    set ok to append_list(lv and obj)
+    set ok to append_list(lv and field_name)
+    return lv
+
+define lvalue_to_expr with lv:
+    if get_list(lv and 0) == 0:
+        return make_node_ident(get_list(lv and 1)) + 0
+    return make_node_field_access(get_list(lv and 1) and get_list(lv and 2)) + 0
+
+define lvalue_assign with lv and expr:
+    if get_list(lv and 0) == 0:
+        return make_node_set(get_list(lv and 1) and expr) + 0
+    return make_node_field_set(get_list(lv and 1) and get_list(lv and 2) and expr) + 0
+
+define parse_lvalue with state:
+    set had_the to 0
+    if is_ident_word(state and "the") == 1:
+        set t1 to get_token_type(peek_token_at(state and 1))
+        if t1 != 3 && t1 != 40 && t1 != 75:
+            set d to advance_token(state)
+            set had_the to 1
+    set first_tok to advance_token(state)
+    set first_name to get_token_value(first_tok)
+    if had_the == 1 && get_token_type(peek_token(state)) == 59: # of
+        set d to advance_token(state)
+        set obj to parse_expr(state and 6) + 0
+        return make_lvalue_field(obj and first_name) + 0
+    set nt to get_token_type(peek_token(state))
+    if nt == 40 || nt == 75:
+        set obj_expr to make_node_ident(first_name) + 0
+        set d to advance_token(state)
+        set last_field to get_token_value(advance_token(state))
+        set cloop to 1
+        repeat while cloop == 1:
+            set cnt to get_token_type(peek_token(state))
+            if cnt == 40 || cnt == 75:
+                set d2 to advance_token(state)
+                set obj_expr to make_node_field_access(obj_expr and last_field) + 0
+                set last_field to get_token_value(advance_token(state))
+            else:
+                set cloop to 0
+        return make_lvalue_field(obj_expr and last_field) + 0
+    return make_lvalue_var(first_name) + 0
+
+define can_start_prose_stmt with state:
+    set t to get_token_type(peek_token(state))
+    if t == 2 || t == 4 || t == 8 || t == 9 || t == 53 || t == 6 || t == 7 || t == 49 || t == 61 || t == 62 || t == 33 || t == 35:
+        return 1
+    if t == 27:
+        set t1 to get_token_type(peek_token_at(state and 1))
+        if t1 == 23 || t1 == 40 || t1 == 75:
+            return 1
+        set w to string_lower(get_token_value(peek_token(state)))
+        if w equals "say" || w equals "show" || w equals "print" || w equals "let" || w equals "remember" || w equals "change" || w equals "put":
+            return 1
+        if w equals "add" || w equals "increase" || w equals "subtract" || w equals "decrease" || w equals "multiply" || w equals "divide":
+            return 1
+        if w equals "append" || w equals "push" || w equals "insert" || w equals "remove" || w equals "write" || w equals "save":
+            return 1
+        if w equals "call" || w equals "run" || w equals "ask" || w equals "unless" || w equals "until" || w equals "when" || w equals "give" || w equals "stop" || w equals "skip" || w equals "loop":
+            return 1
     return 0
 
 # Check if an identifier starts with uppercase (for enum variant detection)
@@ -482,65 +742,255 @@ define parse_param_list with state:
     set next_tok to peek_token(state)
     if get_token_type(next_tok) == 10: # with
         set dummy to advance_token(state) # consume "with"
-        set next_tok2 to peek_token(state)
-        set is_borrow to 0
-        if get_token_type(next_tok2) == 39: # borrow
-            set dummy to advance_token(state)
-            set is_borrow to 1
-        set tok_param to advance_token(state)
-        set param_name to get_token_value(tok_param)
-        # Optional type annotation: as Type — captured (index 2 on the param
-        # node) so the semantic checker can verify call-site argument types.
-        set ptype to ""
-        set next_as to peek_token(state)
-        if get_token_type(next_as) == 42: # as
-            set dummy to advance_token(state)
-            set tok_ptype to advance_token(state) # the type name
-            set ptype to get_token_value(tok_ptype)
-        set param_node to create_list() + 0
-        set ok to append_list(param_node and param_name)
-        set ok to append_list(param_node and is_borrow)
-        set ok to append_list(param_node and ptype)
-        set ok to append_list(params and param_node)
-        set loop to 1
-        repeat while loop == 1:
-            set tok_and to peek_token(state)
-            if get_token_type(tok_and) == 11: # and
-                set dummy to advance_token(state) # consume "and"
-                set next_tok3 to peek_token(state)
-                set is_borrow3 to 0
-                if get_token_type(next_tok3) == 39: # borrow
-                    set dummy to advance_token(state)
-                    set is_borrow3 to 1
-                set tok_param to advance_token(state)
-                set param_name to get_token_value(tok_param)
-                # Optional type annotation — captured like the first parameter's.
-                set ptype3 to ""
-                set next_as to peek_token(state)
-                if get_token_type(next_as) == 42: # as
-                    set dummy to advance_token(state)
-                    set tok_ptype3 to advance_token(state)
-                    set ptype3 to get_token_value(tok_ptype3)
-                set param_node to create_list() + 0
-                set ok to append_list(param_node and param_name)
-                set ok to append_list(param_node and is_borrow3)
-                set ok to append_list(param_node and ptype3)
-                set ok to append_list(params and param_node)
+        set ploop to 1
+        repeat while ploop == 1:
+            set pt_next to get_token_type(peek_token_at(state and 1))
+            if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1 || is_ident_word(state and "the") == 1) && (pt_next == 27 || pt_next == 39):
+                set da to advance_token(state)
+            set next_tok2 to peek_token(state)
+            set is_borrow to 0
+            if get_token_type(next_tok2) == 39: # borrow
+                set dummy to advance_token(state)
+                set is_borrow to 1
+            set tok_param to advance_token(state)
+            set param_name to get_token_value(tok_param)
+            set ptype to ""
+            set nt_ann to get_token_type(peek_token(state))
+            if nt_ann == 42: # as
+                set dummy to advance_token(state)
+                set ptype to parse_type_name(state)
             else:
-                set loop to 0
+                if nt_ann == 23: # (Type)
+                    set dummy to advance_token(state)
+                    set ptype to parse_type_name(state)
+                    set ok to expect_token_type(state and 24)
+            set param_node to create_list() + 0
+            set ok to append_list(param_node and param_name)
+            set ok to append_list(param_node and is_borrow)
+            set ok to append_list(param_node and ptype)
+            set ok to append_list(params and param_node)
+            set sep_t to get_token_type(peek_token(state))
+            if sep_t == 11: # and
+                set dummy to advance_token(state)
+            else:
+                set comma_cont to 0
+                if sep_t == 71: # comma
+                    set t1 to get_token_type(peek_token_at(state and 1))
+                    set t2 to get_token_type(peek_token_at(state and 2))
+                    if t1 == 11 || ((is_ident_word_at(state and 1 and "a") == 1 || is_ident_word_at(state and 1 and "an") == 1 || is_ident_word_at(state and 1 and "the") == 1) && (t2 == 27 || t2 == 39)) || t2 == 23 || t2 == 42:
+                        set comma_cont to 1
+                if comma_cont == 1:
+                    set dummy to advance_token(state)
+                    if get_token_type(peek_token(state)) == 11:
+                        set dummy2 to advance_token(state)
+                else:
+                    set ploop to 0
     return params
+
+# `A Pastry has a name (Text), a price (Number), and stock as Number.`
+define parse_prose_struct_def with state:
+    set d1 to advance_token(state) # A / An
+    set name to get_token_value(advance_token(state))
+    set d2 to advance_token(state) # has
+    set fields to create_list() + 0
+    set floop to 1
+    repeat while floop == 1:
+        if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1 || is_ident_word(state and "the") == 1) && get_token_type(peek_token_at(state and 1)) == 27:
+            set da to advance_token(state)
+        set fname to get_token_value(advance_token(state))
+        set ftype to "Int"
+        set ft_t to get_token_type(peek_token(state))
+        if ft_t == 23: # (Type)
+            set d to advance_token(state)
+            set ftype to parse_type_name(state)
+            set ok to expect_token_type(state and 24)
+        else:
+            if ft_t == 42: # as Type
+                set d to advance_token(state)
+                set ftype to parse_type_name(state)
+        set fdefault to 0
+        if get_token_type(peek_token(state)) == 72 || is_ident_word(state and "default") == 1:
+            set d to advance_token(state)
+            set fdefault to parse_expr(state and 0) + 0
+        set fnode to create_list() + 0
+        set ok to append_list(fnode and fname)
+        set ok to append_list(fnode and ftype)
+        set ok to append_list(fnode and fdefault)
+        set ok to append_list(fields and fnode)
+        set sep_t to get_token_type(peek_token(state))
+        if sep_t == 71: # comma
+            set d to advance_token(state)
+            if get_token_type(peek_token(state)) == 11:
+                set d to advance_token(state)
+        else:
+            if sep_t == 11: # and
+                set d to advance_token(state)
+            else:
+                set floop to 0
+    if get_token_type(peek_token(state)) == 73: # .
+        set d to advance_token(state)
+    set ok to skip_newlines(state)
+    return make_node_struct_def(name and fields)
+
+# `A Payment can be Cash, or Card with digits (Number).`
+define parse_prose_enum_def with state:
+    set d1 to advance_token(state) # A / An
+    set name to get_token_value(advance_token(state))
+    set d2 to advance_token(state) # can
+    set d3 to advance_token(state) # be (TOK_TO)
+    set variants to create_list() + 0
+    set vloop to 1
+    repeat while vloop == 1:
+        if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1) && get_token_type(peek_token_at(state and 1)) == 27:
+            set da to advance_token(state)
+        set vname to get_token_value(advance_token(state))
+        set vfields to create_list() + 0
+        if get_token_type(peek_token(state)) == 10: # with
+            set d to advance_token(state)
+            set vfloop to 1
+            repeat while vfloop == 1:
+                if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1 || is_ident_word(state and "the") == 1) && get_token_type(peek_token_at(state and 1)) == 27:
+                    set da2 to advance_token(state)
+                set vfname to get_token_value(advance_token(state))
+                set vftype to "Int"
+                set vft to get_token_type(peek_token(state))
+                if vft == 23: # (Type)
+                    set d to advance_token(state)
+                    set vftype to parse_type_name(state)
+                    set ok to expect_token_type(state and 24)
+                else:
+                    if vft == 42: # as Type
+                        set d to advance_token(state)
+                        set vftype to parse_type_name(state)
+                set vfnode to create_list() + 0
+                set ok to append_list(vfnode and vfname)
+                set ok to append_list(vfnode and vftype)
+                set ok to append_list(vfields and vfnode)
+                if get_token_type(peek_token(state)) == 11: # and
+                    set d to advance_token(state)
+                else:
+                    set vfloop to 0
+        set vnode to create_list() + 0
+        set ok to append_list(vnode and vname)
+        set ok to append_list(vnode and vfields)
+        set ok to append_list(variants and vnode)
+        set sep_t to get_token_type(peek_token(state))
+        if sep_t == 71: # comma
+            set d to advance_token(state)
+            if is_ident_word(state and "or") == 1:
+                set d to advance_token(state)
+        else:
+            if is_ident_word(state and "or") == 1:
+                set d to advance_token(state)
+            else:
+                set vloop to 0
+    if get_token_type(peek_token(state)) == 73: # .
+        set d to advance_token(state)
+    set ok to skip_newlines(state)
+    return make_node_enum_def(name and variants)
+
+# `To start...`, `To <m> on [a] <Struct>...`, `To <fn> [with|of|for] <params> [returning <Type>][, | . | :] ...`
+# Returns [kind, node] where kind 0 = func, kind 1 = method
+define parse_prose_to_def with state and is_async:
+    set d1 to advance_token(state) # To
+    set raw_name to get_token_value(advance_token(state))
+    set method_struct to ""
+    if get_token_type(peek_token(state)) == 56: # on
+        set d to advance_token(state)
+        if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1 || is_ident_word(state and "the") == 1) && get_token_type(peek_token_at(state and 1)) == 27:
+            set d to advance_token(state)
+        set method_struct to get_token_value(advance_token(state))
+    set name to raw_name
+    if string_length(method_struct) == 0:
+        if "start" equals string_lower(raw_name):
+            set name to "main"
+    set params to create_list() + 0
+    set pt0 to get_token_type(peek_token(state))
+    set has_prep to 0
+    if pt0 == 10 || pt0 == 59 || pt0 == 53: # with, of, for
+        set d to advance_token(state)
+        set has_prep to 1
+    set pt1 to get_token_type(peek_token(state))
+    set has_param to has_prep
+    if has_param == 0:
+        if pt1 != 43 && pt1 != 22 && pt1 != 71 && pt1 != 73 && pt1 != 28 && pt1 != 76 && pt1 != 31:
+            if is_ident_word(state and "giving") == 0:
+                set has_param to 1
+    if has_param == 1:
+        set ploop to 1
+        repeat while ploop == 1:
+            set ptn to get_token_type(peek_token_at(state and 1))
+            if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1 || is_ident_word(state and "the") == 1) && (ptn == 27 || ptn == 39):
+                set d to advance_token(state)
+            set is_borrow to 0
+            if get_token_type(peek_token(state)) == 39: # borrow
+                set d to advance_token(state)
+                set is_borrow to 1
+            set pname to get_token_value(advance_token(state))
+            set ptype to ""
+            set pt_ann to get_token_type(peek_token(state))
+            if pt_ann == 23: # (Type)
+                set d to advance_token(state)
+                set ptype to parse_type_name(state)
+                set ok to expect_token_type(state and 24)
+            else:
+                if pt_ann == 42: # as Type
+                    set d to advance_token(state)
+                    set ptype to parse_type_name(state)
+            set pnode to create_list() + 0
+            set ok to append_list(pnode and pname)
+            set ok to append_list(pnode and is_borrow)
+            set ok to append_list(pnode and ptype)
+            set ok to append_list(params and pnode)
+            set sep_t to get_token_type(peek_token(state))
+            if sep_t == 11: # and
+                set d to advance_token(state)
+            else:
+                set comma_cont to 0
+                if sep_t == 71:
+                    set t1 to get_token_type(peek_token_at(state and 1))
+                    set t2 to get_token_type(peek_token_at(state and 2))
+                    if t1 == 11 || ((is_ident_word_at(state and 1 and "a") == 1 || is_ident_word_at(state and 1 and "an") == 1 || is_ident_word_at(state and 1 and "the") == 1) && (t2 == 27 || t2 == 39)) || t2 == 23 || t2 == 42:
+                        set comma_cont to 1
+                if comma_cont == 1:
+                    set d to advance_token(state)
+                    if get_token_type(peek_token(state)) == 11:
+                        set d2 to advance_token(state)
+                else:
+                    set ploop to 0
+    set ret_type to ""
+    if get_token_type(peek_token(state)) == 43 || is_ident_word(state and "giving") == 1:
+        set d to advance_token(state)
+        if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1) && get_token_type(peek_token_at(state and 1)) == 27:
+            set d to advance_token(state)
+        set ret_type to parse_type_name(state)
+    set body to parse_clause_body(state and 1 and 0) + 0
+    set res to create_list() + 0
+    if string_length(method_struct) > 0:
+        set mnode to make_node_method_def(name and method_struct and params and body) + 0
+        set ok to append_list(mnode and ret_type)
+        set ok to append_list(res and 1)
+        set ok to append_list(res and mnode)
+        return res
+    set fnode to make_node_func(name and params and body and is_async) + 0
+    set ok to append_list(fnode and ret_type)
+    set ok to append_list(res and 0)
+    set ok to append_list(res and fnode)
+    return res
 
 # Parsing Functions
 define parse_program with state:
     set imports to create_list() + 0
     set externals to create_list() + 0
-    set funcs to create_list() + 0
+    set funcs to create_list()
     set struct_defs to create_list() + 0
     set enum_defs to create_list() + 0
     set method_defs to create_list() + 0
     set trait_defs to create_list() + 0
     set trait_impls to create_list() + 0
     set top_constants to create_list() + 0
+    set script_stmts to create_list()
+    set saw_top_exec to 0
     set loop to 1
     repeat while loop == 1:
         set tok to peek_token(state)
@@ -548,27 +998,33 @@ define parse_program with state:
         if t == 31: # EOF
             set loop to 0
         else:
-            if t == 28: # Newline
+            if t == 28 || t == 76: # Newline / BlankLine
                 set dummy to advance_token(state)
             else:
-                if t == 32: # import
+                set is_use_import to 0
+                if t == 32:
+                    set is_use_import to 1
+                else:
+                    if (is_ident_word(state and "use") == 1 || is_ident_word(state and "include") == 1) && get_token_type(peek_token_at(state and 1)) == 26:
+                        set is_use_import to 1
+                if is_use_import == 1:
                     set dummy to advance_token(state)
                     set tok_path to advance_token(state)
                     set path_type to get_token_type(tok_path)
                     if path_type == 26: # string
                         set path_val to get_token_value(tok_path)
-                        # Optional namespace alias: import "x" as m
                         set alias_val to ""
                         set peek_as to peek_token(state)
                         if get_token_type(peek_as) == 42: # as
                             set dummy2 to advance_token(state)
                             set tok_alias to advance_token(state)
                             set alias_val to get_token_value(tok_alias)
-                        # Each import entry is a [path, alias] pair (alias "" if none)
                         set imp_pair to create_list() + 0
                         set ok to append_list(imp_pair and path_val)
                         set ok to append_list(imp_pair and alias_val)
                         set ok to append_list(imports and imp_pair)
+                        if get_token_type(peek_token(state)) == 73: # optional .
+                            set ddot to advance_token(state)
                     else:
                         display "Parser Error: Expected string literal after import at line:"
                         display get_token_line(tok_path)
@@ -580,68 +1036,114 @@ define parse_program with state:
                         set tok_name to advance_token(state)
                         set name to get_token_value(tok_name)
                         set params to parse_param_list(state) + 0
-                        # Optional returning Type
                         set ret_type to ""
                         set next_tok to peek_token(state)
                         if get_token_type(next_tok) == 43: # returning
                             set dummy to advance_token(state)
-                            set ret_tok to advance_token(state)
-                            set ret_type to get_token_value(ret_tok)
-                        # Skip colon if present
+                            set ret_type to parse_type_name(state)
                         set next_tok to peek_token(state)
-                        if get_token_type(next_tok) == 22: # :
+                        if get_token_type(next_tok) == 22 || get_token_type(next_tok) == 73: # : or .
                             set dummy to advance_token(state)
-                        set next_tok to peek_token(state)
-                        if get_token_type(next_tok) == 28: # Newline
-                            set dummy to advance_token(state)
+                        set ok to skip_newlines(state)
                         set ext_node to make_node_external(name and params and ret_type) + 0
                         set ok to append_list(externals and ext_node)
                     else:
                         if t == 65: # async
                             set dummy to advance_token(state)
-                            set func to parse_function_async(state and 1) + 0
-                            set ok to append_list(funcs and func)
-                        else:
-                            if t == 1: # define
-                                # Peek ahead to see if this is a struct, method, trait, or regular function
-                                set tok2 to peek_token_at(state and 1)
-                                set t2 to get_token_type(tok2)
-                                if t2 == 44: # structure
-                                    set struct_def to parse_struct_def(state) + 0
-                                    set ok to append_list(struct_defs and struct_def)
+                            if is_word(state and "to") == 1:
+                                set ptres to parse_prose_to_def(state and 1) + 0
+                                if get_list(ptres and 0) == 1:
+                                    set ok to append_list(method_defs and get_list(ptres and 1))
                                 else:
-                                    if t2 == 47: # choice (enum)
-                                        set enum_def to parse_enum_def(state) + 0
-                                        set ok to append_list(enum_defs and enum_def)
-                                    else:
-                                        if t2 == 57: # trait
-                                            set trait_def to parse_trait_def(state) + 0
-                                            set ok to append_list(trait_defs and trait_def)
-                                        else:
-                                            # Check if it's a method: define name on StructName
-                                            set tok3 to peek_token_at(state and 2)
-                                            set t3 to get_token_type(tok3)
-                                            if t3 == 56: # on
-                                                set method_def to parse_method_def(state) + 0
-                                                set ok to append_list(method_defs and method_def)
-                                            else:
-                                                set func to parse_function_async(state and 0) + 0
-                                                set ok to append_list(funcs and func)
+                                    set ok to append_list(funcs and get_list(ptres and 1))
                             else:
-                                if t == 58: # implement
-                                    set impl_node to parse_trait_impl(state) + 0
-                                    set ok to append_list(trait_impls and impl_node)
+                                set func to parse_function_async(state and 1) + 0
+                                set ok to append_list(funcs and func)
+                        else:
+                            if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1) && get_token_type(peek_token_at(state and 1)) == 27 && is_ident_word_at(state and 2 and "has") == 1:
+                                set sdef to parse_prose_struct_def(state) + 0
+                                set ok to append_list(struct_defs and sdef)
+                            else:
+                                if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1) && get_token_type(peek_token_at(state and 1)) == 27 && is_ident_word_at(state and 2 and "can") == 1 && is_word_at(state and 3 and "to") == 1:
+                                    set edef to parse_prose_enum_def(state) + 0
+                                    set ok to append_list(enum_defs and edef)
                                 else:
-                                    if t == 2: # top-level `set` -> global constant
-                                        set const_stmt to parse_statement(state) + 0
-                                        set ok to append_list(top_constants and const_stmt)
+                                    if is_word(state and "to") == 1 && get_token_type(peek_token_at(state and 1)) != 23:
+                                        set ptres to parse_prose_to_def(state and 0) + 0
+                                        if get_list(ptres and 0) == 1:
+                                            set ok to append_list(method_defs and get_list(ptres and 1))
+                                        else:
+                                            set ok to append_list(funcs and get_list(ptres and 1))
                                     else:
-                                        display "Parser Error: Unexpected token at top level:"
-                                        display t
-                                        set ok to set_parser_error(state)
-                                        set loop to 0
+                                        if t == 1: # define
+                                            set tok2 to peek_token_at(state and 1)
+                                            set t2 to get_token_type(tok2)
+                                            if t2 == 44: # structure
+                                                set struct_def to parse_struct_def(state) + 0
+                                                set ok to append_list(struct_defs and struct_def)
+                                            else:
+                                                if t2 == 47: # choice (enum)
+                                                    set enum_def to parse_enum_def(state) + 0
+                                                    set ok to append_list(enum_defs and enum_def)
+                                                else:
+                                                    if t2 == 57: # trait
+                                                        set trait_def to parse_trait_def(state) + 0
+                                                        set ok to append_list(trait_defs and trait_def)
+                                                    else:
+                                                        set tok3 to peek_token_at(state and 2)
+                                                        set t3 to get_token_type(tok3)
+                                                        if t3 == 56: # on
+                                                            set method_def to parse_method_def(state) + 0
+                                                            set ok to append_list(method_defs and method_def)
+                                                        else:
+                                                            set func to parse_function_async(state and 0) + 0
+                                                            set ok to append_list(funcs and func)
+                                        else:
+                                            if t == 58: # implement
+                                                set impl_node to parse_trait_impl(state) + 0
+                                                set ok to append_list(trait_impls and impl_node)
+                                            else:
+                                                if t == 2 && saw_top_exec == 0: # top-level `set` -> global constant
+                                                    set tmp_s to create_list()
+                                                    set ok to parse_statement_into(state and tmp_s + 0 and 0)
+                                                    set ti to 0
+                                                    repeat while ti < length_list(tmp_s):
+                                                        set cs to get_list(tmp_s and ti)
+                                                        if get_list(cs and 0) == 7:
+                                                            set ok to append_list(top_constants and cs)
+                                                        else:
+                                                            set saw_top_exec to 1
+                                                            set ok to append_list(script_stmts and cs)
+                                                        set ti to ti + 1
+                                                else:
+                                                    if can_start_prose_stmt(state) == 1:
+                                                        set saw_top_exec to 1
+                                                        set ok to parse_statement_into(state and script_stmts + 0 and 0)
+                                                    else:
+                                                        display "Parser Error: Unexpected token at top level:"
+                                                        display t
+                                                        set ok to set_parser_error(state)
+                                                        set loop to 0
 
-    set prog to make_node_program(imports and externals and funcs and struct_defs and enum_defs and method_defs and trait_defs and trait_impls) + 0
+    # Implicit top-level script: synthesize `main` when executable prose statements
+    # appear at top level and no explicit `main` / `To start` was declared.
+    if length_list(script_stmts) > 0:
+        set has_main to 0
+        set fi to 0
+        repeat while fi < length_list(funcs):
+            if "main" equals get_list(get_list(funcs and fi) and 1):
+                set has_main to 1
+            set fi to fi + 1
+        if has_main == 0:
+            set last_s to get_list(script_stmts and length_list(script_stmts) - 1)
+            if get_list(last_s and 0) != 8: # not NODE_RETURN
+                set ok to append_list(script_stmts and (make_node_return(make_node_int(0) + 0) + 0))
+            set mparams to create_list() + 0
+            set mfunc to make_node_func("main" and mparams and script_stmts + 0 and 0) + 0
+            set ok to append_list(mfunc and "")
+            set ok to append_list(funcs and mfunc)
+
+    set prog to make_node_program(imports and externals and funcs + 0 and struct_defs and enum_defs and method_defs and trait_defs and trait_impls) + 0
     set ok to set_list(prog and 9 and top_constants)
     return prog
 
@@ -664,7 +1166,7 @@ define parse_struct_def with state:
         if t == 30 || t == 31: # DEDENT or EOF
             set field_loop to 0
         else:
-            if t == 28: # Newline
+            if t == 28 || t == 76: # Newline / BlankLine
                 set dummy to advance_token(state)
             else:
                 if t == 45: # field
@@ -676,8 +1178,7 @@ define parse_struct_def with state:
                     set next to peek_token(state)
                     if get_token_type(next) == 42: # as
                         set dummy to advance_token(state)
-                        set type_tok to advance_token(state)
-                        set field_type to get_token_value(type_tok)
+                        set field_type to parse_type_name(state)
                     set next to peek_token(state)
                     if get_token_type(next) == 72: # is (default)
                         set dummy to advance_token(state)
@@ -713,7 +1214,7 @@ define parse_enum_def with state:
         if t == 30 || t == 31:
             set var_loop to 0
         else:
-            if t == 28:
+            if t == 28 || t == 76:
                 set dummy to advance_token(state)
             else:
                 if t == 48: # variant
@@ -730,8 +1231,7 @@ define parse_enum_def with state:
                         set next_as to peek_token(state)
                         if get_token_type(next_as) == 42: # as
                             set dummy to advance_token(state)
-                            set vt_tok to advance_token(state)
-                            set vf_type to get_token_value(vt_tok)
+                            set vf_type to parse_type_name(state)
                         set vf_node to create_list() + 0
                         set ok to append_list(vf_node and vf_name)
                         set ok to append_list(vf_node and vf_type)
@@ -747,8 +1247,7 @@ define parse_enum_def with state:
                                 set next_as to peek_token(state)
                                 if get_token_type(next_as) == 42:
                                     set dummy to advance_token(state)
-                                    set vt_tok to advance_token(state)
-                                    set vf_type to get_token_value(vt_tok)
+                                    set vf_type to parse_type_name(state)
                                 set vf_node to create_list() + 0
                                 set ok to append_list(vf_node and vf_name)
                                 set ok to append_list(vf_node and vf_type)
@@ -775,16 +1274,12 @@ define parse_method_def with state:
     set tok_struct to advance_token(state)
     set struct_name to get_token_value(tok_struct)
     set params to parse_param_list(state) + 0
-    # Optional returning Type (captured at index 5)
     set ret_type to ""
     set next_ret to peek_token(state)
     if get_token_type(next_ret) == 43: # returning
         set dummy to advance_token(state)
-        set ret_tok to advance_token(state)
-        set ret_type to get_token_value(ret_tok)
-    set ok to expect_token_type(state and 22) # :
-    set ok to skip_newlines(state)
-    set body to parse_block(state) + 0
+        set ret_type to parse_type_name(state)
+    set body to parse_clause_body(state and 1 and 0) + 0
     set mnode to make_node_method_def(method_name and struct_name and params and body) + 0
     set ok to append_list(mnode and ret_type)
     return mnode
@@ -807,7 +1302,7 @@ define parse_trait_def with state:
         if t == 30 || t == 31:
             set t_loop to 0
         else:
-            if t == 28:
+            if t == 28 || t == 76:
                 set dummy to advance_token(state)
             else:
                 if t == 1: # define
@@ -815,14 +1310,12 @@ define parse_trait_def with state:
                     set sig_tok to advance_token(state)
                     set sig_name to get_token_value(sig_tok)
                     set sig_params to parse_param_list(state) + 0
-                    # Skip optional returning Type
                     set next_ret to peek_token(state)
                     if get_token_type(next_ret) == 43:
                         set dummy to advance_token(state)
-                        set dummy to advance_token(state)
-                    # Skip colon if present
+                        set dummy_rt to parse_type_name(state)
                     set next to peek_token(state)
-                    if get_token_type(next) == 22:
+                    if get_token_type(next) == 22 || get_token_type(next) == 73:
                         set dummy to advance_token(state)
                     set sig_node to create_list() + 0
                     set ok to append_list(sig_node and sig_name)
@@ -855,7 +1348,7 @@ define parse_trait_impl with state:
         if t == 30 || t == 31:
             set impl_loop to 0
         else:
-            if t == 28:
+            if t == 28 || t == 76:
                 set dummy to advance_token(state)
             else:
                 if t == 1: # define
@@ -876,27 +1369,218 @@ define parse_function_async with state and is_async:
     
     set params to parse_param_list(state) + 0
 
-    # Optional 'returning Type' clause — capture the type name (index 5 on the
-    # func node) so codegen can map a function to its declared return enum
-    # (used by `try`).
     set ret_type to ""
     set next_ret to peek_token(state)
     if get_token_type(next_ret) == 43: # returning
-        set dummy to advance_token(state) # consume "returning"
-        set ret_tok to advance_token(state) # the type name
-        set ret_type to get_token_value(ret_tok)
-
-    set ok to expect_token_type(state and 22) # :
-
-    set tok_nl to peek_token(state)
-    if get_token_type(tok_nl) == 28: # Newline
         set dummy to advance_token(state)
+        set ret_type to parse_type_name(state)
 
-    set body to parse_block(state) + 0
+    set body to parse_clause_body(state and 1 and 0) + 0
 
     set fnode to make_node_func(name and params and body and is_async) + 0
     set ok to append_list(fnode and ret_type) # index 5: declared return type name
     return fnode
+
+define parse_inline_prose_body with state:
+    set stmts to create_list() + 0
+    set ok to parse_statement_into(state and stmts and 1)
+    set iloop to 1
+    repeat while iloop == 1:
+        set nt to get_token_type(peek_token(state))
+        if nt == 74: # ;
+            set d to advance_token(state)
+            set ok to skip_single_newlines(state)
+            set nt2 to get_token_type(peek_token(state))
+            if nt2 == 73 || nt2 == 28 || nt2 == 76 || nt2 == 31 || nt2 == 30:
+                set iloop to 0
+            else:
+                set ok to parse_statement_into(state and stmts and 1)
+        else:
+            if nt == 71 && is_ident_word_at(state and 1 and "then") == 1:
+                set d1 to advance_token(state)
+                set d2 to advance_token(state)
+                set ok to skip_single_newlines(state)
+                set ok to parse_statement_into(state and stmts and 1)
+            else:
+                if nt == 71 && get_token_type(peek_token_at(state and 1)) == 11 && is_ident_word_at(state and 2 and "then") == 1:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    set d3 to advance_token(state)
+                    set ok to skip_single_newlines(state)
+                    set ok to parse_statement_into(state and stmts and 1)
+                else:
+                    if nt == 11 && is_ident_word_at(state and 1 and "then") == 1:
+                        set d1 to advance_token(state)
+                        set d2 to advance_token(state)
+                        set ok to skip_single_newlines(state)
+                        set ok to parse_statement_into(state and stmts and 1)
+                    else:
+                        if is_ident_word(state and "then") == 1:
+                            set d1 to advance_token(state)
+                            set ok to skip_single_newlines(state)
+                            set ok to parse_statement_into(state and stmts and 1)
+                        else:
+                            set iloop to 0
+    if get_token_type(peek_token(state)) == 73: # .
+        set d to advance_token(state)
+    if get_token_type(peek_token(state)) == 28: # \n
+        set d to advance_token(state)
+    return stmts
+
+define parse_flat_block with state and stop_at_blank_line and stop_at_otherwise:
+    set stmts to create_list() + 0
+    set floop to 1
+    repeat while floop == 1:
+        set sloop to 1
+        repeat while sloop == 1:
+            set st to get_token_type(peek_token(state))
+            if st == 28 || st == 73:
+                set d to advance_token(state)
+            else:
+                set sloop to 0
+        set nt to get_token_type(peek_token(state))
+        if nt == 31 || nt == 30: # EOF or DEDENT
+            set floop to 0
+        else:
+            if nt == 76: # BlankLine
+                set d to advance_token(state)
+                if stop_at_blank_line == 1:
+                    set floop to 0
+            else:
+                if stop_at_otherwise == 1 && (nt == 5 || is_ident_word(state and "otherwise") == 1):
+                    set floop to 0
+                else:
+                    if is_prose_closer(state) == 1:
+                        set ok to consume_prose_closer(state)
+                        set floop to 0
+                    else:
+                        set ok to parse_statement_into(state and stmts and 0)
+    return stmts
+
+define parse_clause_body with state and is_top_level_def and stop_at_otherwise:
+    set nt to get_token_type(peek_token(state))
+    if nt == 22: # :
+        set d to advance_token(state)
+        set nt2 to get_token_type(peek_token(state))
+        if nt2 == 28 || nt2 == 76:
+            set ok to skip_newlines(state)
+            if get_token_type(peek_token(state)) == 29: # INDENT
+                return parse_block(state)
+            return parse_flat_block(state and is_top_level_def and stop_at_otherwise)
+        return parse_inline_prose_body(state)
+    if nt == 71: # ,
+        set d to advance_token(state)
+        return parse_inline_prose_body(state)
+    if nt == 73: # .
+        set d to advance_token(state)
+        set ok to skip_single_newlines(state)
+        return parse_flat_block(state and is_top_level_def and stop_at_otherwise)
+    display "Parser Error: Expected ':', ',', or '.' to begin body, found type:"
+    display nt
+    set ok to set_parser_error(state)
+    return create_list() + 0
+
+define parse_prose_arg_list with state:
+    set args to create_list() + 0
+    if get_token_type(peek_token(state)) == 10: # with
+        set d to advance_token(state)
+        set prev_cond to get_in_condition(state)
+        set ok to set_in_condition(state and 0)
+        set arg0 to parse_expr(state and 0) + 0
+        set ok to append_list(args and arg0)
+        set aloop to 1
+        repeat while aloop == 1:
+            set nt to get_token_type(peek_token(state))
+            if nt == 71: # comma
+                if prev_cond == 1 || is_ident_word_at(state and 1 and "then") == 1 || (get_token_type(peek_token_at(state and 1)) == 11 && is_ident_word_at(state and 2 and "then") == 1):
+                    set aloop to 0
+                else:
+                    set d to advance_token(state)
+                    if get_token_type(peek_token(state)) == 11:
+                        set d2 to advance_token(state)
+                    set argn to parse_expr(state and 0) + 0
+                    set ok to append_list(args and argn)
+            else:
+                if nt == 11: # and
+                    if is_ident_word_at(state and 1 and "then") == 1:
+                        set aloop to 0
+                    else:
+                        set d to advance_token(state)
+                        set argn to parse_expr(state and 0) + 0
+                        set ok to append_list(args and argn)
+                else:
+                    set aloop to 0
+        set ok to set_in_condition(state and prev_cond)
+    return args
+
+define parse_repeat_count_loop with state and count_expr and body and out:
+    set counter_name to fresh_temp(state and "rep")
+    set limit_name to fresh_temp(state and "lim")
+    set ok to append_list(out and (make_node_set(counter_name and (make_node_int(0) + 0)) + 0))
+    set ok to append_list(out and (make_node_set(limit_name and count_expr) + 0))
+    # Increment at top of loop body so continue/skip never infinite-loops
+    set new_body to create_list() + 0
+    set inc_expr to make_node_binary(make_node_ident(counter_name) + 0 and 1 and make_node_int(1) + 0) + 0
+    set ok to append_list(new_body and (make_node_set(counter_name and inc_expr) + 0))
+    set bi to 0
+    repeat while bi < length_list(body):
+        set ok to append_list(new_body and get_list(body and bi))
+        set bi to bi + 1
+    set cond to make_node_comp(make_node_ident(counter_name) + 0 and 1 and make_node_ident(limit_name) + 0) + 0
+    set ok to append_list(out and (make_node_repeat_while(cond and new_body) + 0))
+    return 0
+
+define parse_for_range_loop with state and var_name and start_expr and end_expr and body and out:
+    set idx_name to fresh_temp(state and "fi")
+    set end_name to fresh_temp(state and "fe")
+    set ok to append_list(out and (make_node_set(idx_name and start_expr) + 0))
+    set ok to append_list(out and (make_node_set(end_name and end_expr) + 0))
+    set new_body to create_list() + 0
+    set ok to append_list(new_body and (make_node_set(var_name and (make_node_ident(idx_name) + 0)) + 0))
+    set inc_expr to make_node_binary(make_node_ident(idx_name) + 0 and 1 and make_node_int(1) + 0) + 0
+    set ok to append_list(new_body and (make_node_set(idx_name and inc_expr) + 0))
+    set bi to 0
+    repeat while bi < length_list(body):
+        set ok to append_list(new_body and get_list(body and bi))
+        set bi to bi + 1
+    set cond to make_node_comp(make_node_ident(idx_name) + 0 and 5 and make_node_ident(end_name) + 0) + 0 # <=
+    set ok to append_list(out and (make_node_repeat_while(cond and new_body) + 0))
+    return 0
+
+define parse_if_tail with state and cond and inline_mode:
+    set then_branch to parse_clause_body(state and 0 and 1) + 0
+    set else_branch to 0
+    if inline_mode == 0:
+        set saved_pos to get_state_pos(state)
+        if get_token_type(peek_token(state)) == 28:
+            set d to advance_token(state)
+        if get_token_type(peek_token(state)) == 5 || is_ident_word(state and "otherwise") == 1:
+            set d to advance_token(state)
+            if get_token_type(peek_token(state)) == 4 || is_ident_word(state and "if") == 1:
+                set d2 to advance_token(state)
+                set was_cond to get_in_condition(state)
+                set ok to set_in_condition(state and 1)
+                set elif_cond to parse_expr(state and 0) + 0
+                set ok to set_in_condition(state and was_cond)
+                set elif_stmt to parse_if_tail(state and elif_cond and 0) + 0
+                set else_branch to create_list() + 0
+                set ok to append_list(else_branch and elif_stmt)
+            else:
+                if is_ident_word(state and "unless") == 1:
+                    set d2 to advance_token(state)
+                    set was_cond to get_in_condition(state)
+                    set ok to set_in_condition(state and 1)
+                    set ucond to parse_expr(state and 0) + 0
+                    set ok to set_in_condition(state and was_cond)
+                    set neg to make_node_unary_not(ucond) + 0
+                    set elif_stmt to parse_if_tail(state and neg and 0) + 0
+                    set else_branch to create_list() + 0
+                    set ok to append_list(else_branch and elif_stmt)
+                else:
+                    set else_branch to parse_clause_body(state and 0 and 0) + 0
+        else:
+            set ok to set_state_pos(state and saved_pos)
+    return make_node_if(cond and then_branch and else_branch)
 
 define parse_block with state:
     set ok to expect_token_type(state and 29) # INDENT
@@ -910,11 +1594,10 @@ define parse_block with state:
         if t == 30 || t == 31: # DEDENT or EOF
             set loop to 0
         else:
-            if t == 28: # Newline
+            if t == 28 || t == 76: # Newline / BlankLine
                 set dummy to advance_token(state)
             else:
-                set stmt to parse_statement(state) + 0
-                set ok to append_list(statements and stmt)
+                set ok to parse_statement_into(state and statements and 0)
                 
     set tok_dedent to peek_token(state)
     if get_token_type(tok_dedent) == 30: # DEDENT
@@ -926,214 +1609,773 @@ define parse_block with state:
     return statements
 
 define parse_statement with state:
+    set tmp to create_list()
+    set ok to parse_statement_into(state and tmp + 0 and 0)
+    if length_list(tmp) > 0:
+        return get_list(tmp and 0)
+    return make_node_expr_stmt(make_node_int(0) + 0)
+
+define parse_statement_into with state and out and inline_mode:
     set tok to peek_token(state)
     set t to get_token_type(tok)
     
-    if t == 2: # set
+    if t == 2: # set / let
         set dummy to advance_token(state)
-        set tok_var to advance_token(state)
-        set var_name to get_token_value(tok_var)
-        # Check for field set: set obj.field to expr
-        set next to peek_token(state)
-        if get_token_type(next) == 40: # dot
-            set dummy to advance_token(state) # consume dot
-            set field_tok to advance_token(state)
-            set field_name to get_token_value(field_tok)
-            set ok to expect_token_type(state and 3) # to
-            set val to parse_expr(state and 0) + 0
-            set obj to make_node_ident(var_name) + 0
-            set ok to skip_newlines(state)
-            return make_node_field_set(obj and field_name and val)
+        set lv to parse_lvalue(state) + 0
+        if get_list(lv and 0) == 0:
+            set nt_ann to get_token_type(peek_token(state))
+            if nt_ann == 42: # as Type
+                set d to advance_token(state)
+                set dt to parse_type_name(state)
+            else:
+                if nt_ann == 23: # (Type)
+                    set d to advance_token(state)
+                    set dt to parse_type_name(state)
+                    set ok to expect_token_type(state and 24)
+        set conn_t to get_token_type(peek_token(state))
+        if conn_t == 3 || conn_t == 72: # to/be/is
+            set d to advance_token(state)
         else:
-            set ok to expect_token_type(state and 3) # to
-            set expr to parse_expr(state and 0) + 0
-            # Skip optional 'as Type' annotation
-            set next_as to peek_token(state)
-            if get_token_type(next_as) == 42: # as
-                set dummy to advance_token(state)
-                set dummy to advance_token(state)
-            set ok to skip_newlines(state)
-            return make_node_set(var_name and expr)
-    else:
-        if t == 4: # if
-            return parse_if_statement(state)
-        else:
-            if t == 8 || t == 9: # repeat or while
-                set dummy to advance_token(state)
-                if t == 8:
-                    set ok to expect_token_type(state and 9) # while
+            set ok to expect_token_type(state and 3)
+        set expr to parse_expr(state and 0) + 0
+        if get_token_type(peek_token(state)) == 42: # trailing `as Type`
+            set d to advance_token(state)
+            set dt to parse_type_name(state)
+        set ok to consume_stmt_end(state and inline_mode)
+        set ok to append_list(out and (lvalue_assign(lv and expr) + 0))
+        return 0
 
+    if t == 4: # if
+        set dummy to advance_token(state)
+        set was_cond to get_in_condition(state)
+        set ok to set_in_condition(state and 1)
+        set cond to parse_expr(state and 0) + 0
+        set ok to set_in_condition(state and was_cond)
+        set stmt to parse_if_tail(state and cond and inline_mode) + 0
+        set ok to append_list(out and stmt)
+        return 0
+
+    if t == 8: # repeat
+        set dummy to advance_token(state)
+        if get_token_type(peek_token(state)) == 9: # repeat while
+            set d to advance_token(state)
+            set was_cond to get_in_condition(state)
+            set ok to set_in_condition(state and 1)
+            set cond to parse_expr(state and 0) + 0
+            set ok to set_in_condition(state and was_cond)
+            set body to parse_clause_body(state and 0 and 0) + 0
+            set ok to append_list(out and (make_node_repeat_while(cond and body) + 0))
+            return 0
+        if is_ident_word(state and "until") == 1: # repeat until
+            set d to advance_token(state)
+            set was_cond to get_in_condition(state)
+            set ok to set_in_condition(state and 1)
+            set cond to parse_expr(state and 0) + 0
+            set ok to set_in_condition(state and was_cond)
+            set neg to make_node_unary_not(cond) + 0
+            set body to parse_clause_body(state and 0 and 0) + 0
+            set ok to append_list(out and (make_node_repeat_while(neg and body) + 0))
+            return 0
+        # repeat N times
+        set count_expr to parse_expr(state and 0) + 0
+        if is_ident_word(state and "times") == 1 || get_token_type(peek_token(state)) == 14:
+            set d to advance_token(state)
+        set body to parse_clause_body(state and 0 and 0) + 0
+        set ok to parse_repeat_count_loop(state and count_expr and body and out)
+        return 0
+
+    if t == 9: # while
+        set dummy to advance_token(state)
+        set was_cond to get_in_condition(state)
+        set ok to set_in_condition(state and 1)
+        set cond to parse_expr(state and 0) + 0
+        set ok to set_in_condition(state and was_cond)
+        set body to parse_clause_body(state and 0 and 0) + 0
+        set ok to append_list(out and (make_node_repeat_while(cond and body) + 0))
+        return 0
+
+    if t == 6: # return
+        set dummy to advance_token(state)
+        set expr to parse_expr(state and 0) + 0
+        set ok to consume_stmt_end(state and inline_mode)
+        set ok to append_list(out and (make_node_return(expr) + 0))
+        return 0
+
+    if t == 7: # display
+        set dummy to advance_token(state)
+        set expr to parse_expr(state and 0) + 0
+        set ok to consume_stmt_end(state and inline_mode)
+        set ok to append_list(out and (make_node_display(expr) + 0))
+        return 0
+
+    if t == 33: # spawn
+        set dummy to advance_token(state)
+        set tok_func to advance_token(state)
+        set func_name to get_token_value(tok_func)
+        set ok to expect_token_type(state and 23) # (
+        set entered to enter_call_args(state)
+        set args to create_list() + 0
+        if get_token_type(peek_token(state)) != 24:
+            set arg to parse_expr(state and 0) + 0
+            set ok to append_list(args and arg)
+            set loop_args to 1
+            repeat while loop_args == 1:
+                set nt3 to get_token_type(peek_token(state))
+                if nt3 == 11 || nt3 == 71:
+                    set dummy to advance_token(state)
+                    set arg to parse_expr(state and 0) + 0
+                    set ok to append_list(args and arg)
+                else:
+                    set loop_args to 0
+        set left_c to leave_call_args(state)
+        set ok to expect_token_type(state and 24) # )
+        set ok to consume_stmt_end(state and inline_mode)
+        set ok to append_list(out and (make_node_spawn(func_name and args) + 0))
+        return 0
+
+    if t == 35: # send
+        set dummy to advance_token(state)
+        set val to parse_expr(state and 0) + 0
+        set ok to expect_token_type(state and 3) # to
+        set chan to parse_expr(state and 0) + 0
+        set ok to consume_stmt_end(state and inline_mode)
+        set ok to append_list(out and (make_node_send(chan and val) + 0))
+        return 0
+
+    if t == 49: # check (pattern match)
+        set mstmt to parse_match_statement(state) + 0
+        set ok to append_list(out and mstmt)
+        return 0
+
+    if t == 53: # for
+        set dummy to advance_token(state)
+        if get_token_type(peek_token(state)) == 54 || is_ident_word(state and "every") == 1:
+            set d to advance_token(state)
+        set var_name to get_token_value(advance_token(state))
+        if get_token_type(peek_token(state)) == 37: # from a to b
+            set d to advance_token(state)
+            set start_expr to parse_expr(state and 0) + 0
+            set ok to expect_token_type(state and 3) # to
+            set end_expr to parse_expr(state and 0) + 0
+            set body to parse_clause_body(state and 0 and 0) + 0
+            set ok to parse_for_range_loop(state and var_name and start_expr and end_expr and body and out)
+            return 0
+        set ok to expect_token_type(state and 55) # in
+        set iter_expr to parse_expr(state and 0) + 0
+        set body to parse_clause_body(state and 0 and 0) + 0
+        set ok to append_list(out and (make_node_for_each(var_name and iter_expr and body) + 0))
+        return 0
+
+    if t == 61: # break
+        set dummy to advance_token(state)
+        set ok to consume_stmt_end(state and inline_mode)
+        set ok to append_list(out and (make_node_break() + 0))
+        return 0
+
+    if t == 62: # continue
+        set dummy to advance_token(state)
+        set ok to consume_stmt_end(state and inline_mode)
+        set ok to append_list(out and (make_node_continue() + 0))
+        return 0
+
+    if t == 27: # Contextual prose verbs (only when not followed by (, ., or 's)
+        set t1 to get_token_type(peek_token_at(state and 1))
+        if t1 != 23 && t1 != 40 && t1 != 75:
+            set lw to string_lower(get_token_value(tok))
+            if lw equals "say" || lw equals "show" || lw equals "print":
+                set d to advance_token(state)
+                set expr to parse_expr(state and 0) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_display(expr) + 0))
+                return 0
+            if lw equals "let":
+                set d to advance_token(state)
+                set lv to parse_lvalue(state) + 0
+                if get_list(lv and 0) == 0:
+                    set nt_ann to get_token_type(peek_token(state))
+                    if nt_ann == 42:
+                        set d2 to advance_token(state)
+                        set dt to parse_type_name(state)
+                    else:
+                        if nt_ann == 23:
+                            set d2 to advance_token(state)
+                            set dt to parse_type_name(state)
+                            set ok to expect_token_type(state and 24)
+                set conn_t to get_token_type(peek_token(state))
+                if conn_t == 3 || conn_t == 72:
+                    set d2 to advance_token(state)
+                else:
+                    set ok to expect_token_type(state and 3)
+                set expr to parse_expr(state and 0) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (lvalue_assign(lv and expr) + 0))
+                return 0
+            if lw equals "remember":
+                set d to advance_token(state)
+                set lv to parse_lvalue(state) + 0
+                set conn_t to get_token_type(peek_token(state))
+                if conn_t == 42 || conn_t == 72 || conn_t == 3:
+                    set d2 to advance_token(state)
+                else:
+                    set ok to expect_token_type(state and 42)
+                set expr to parse_expr(state and 0) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (lvalue_assign(lv and expr) + 0))
+                return 0
+            if lw equals "change":
+                set d to advance_token(state)
+                set lv to parse_lvalue(state) + 0
+                set ok to expect_token_type(state and 3) # to
+                set expr to parse_expr(state and 0) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (lvalue_assign(lv and expr) + 0))
+                return 0
+            if lw equals "put":
+                set d to advance_token(state)
+                set expr to parse_expr(state and 0) + 0
+                if is_ident_word(state and "into") == 1 || get_token_type(peek_token(state)) == 55 || get_token_type(peek_token(state)) == 3:
+                    set d2 to advance_token(state)
+                else:
+                    set ok to expect_token_type(state and 3)
+                if (is_ident_word(state and "the") == 1 && is_ident_word_at(state and 1 and "list") == 1) || is_ident_word(state and "list") == 1:
+                    if is_ident_word(state and "the") == 1:
+                        set d3 to advance_token(state)
+                    set d4 to advance_token(state) # list
+                    set list_expr to parse_expr(state and 0) + 0
+                    set aargs to create_list() + 0
+                    set ok to append_list(aargs and list_expr)
+                    set ok to append_list(aargs and expr)
+                    set ok to consume_stmt_end(state and inline_mode)
+                    set ok to append_list(out and (make_node_expr_stmt(make_node_call("append_list" and aargs) + 0) + 0))
+                    return 0
+                set lv to parse_lvalue(state) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (lvalue_assign(lv and expr) + 0))
+                return 0
+            if lw equals "add":
+                set d to advance_token(state)
+                set val to parse_expr(state and 0) + 0
+                set ok to expect_token_type(state and 3) # to
+                if (is_ident_word(state and "the") == 1 && is_ident_word_at(state and 1 and "list") == 1) || is_ident_word(state and "list") == 1:
+                    if is_ident_word(state and "the") == 1:
+                        set d3 to advance_token(state)
+                    set d4 to advance_token(state)
+                    set list_expr to parse_expr(state and 0) + 0
+                    set aargs to create_list() + 0
+                    set ok to append_list(aargs and list_expr)
+                    set ok to append_list(aargs and val)
+                    set ok to consume_stmt_end(state and inline_mode)
+                    set ok to append_list(out and (make_node_expr_stmt(make_node_call("append_list" and aargs) + 0) + 0))
+                    return 0
+                set lv to parse_lvalue(state) + 0
+                set cur to lvalue_to_expr(lv) + 0
+                set rhs to make_node_binary(cur and 1 and val) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (lvalue_assign(lv and rhs) + 0))
+                return 0
+            if lw equals "increase":
+                set d to advance_token(state)
+                set lv to parse_lvalue(state) + 0
+                if is_ident_word(state and "by") == 1:
+                    set d2 to advance_token(state)
+                set val to parse_expr(state and 0) + 0
+                set cur to lvalue_to_expr(lv) + 0
+                set rhs to make_node_binary(cur and 1 and val) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (lvalue_assign(lv and rhs) + 0))
+                return 0
+            if lw equals "subtract":
+                set d to advance_token(state)
+                set val to parse_expr(state and 0) + 0
+                set ok to expect_token_type(state and 37) # from
+                set lv to parse_lvalue(state) + 0
+                set cur to lvalue_to_expr(lv) + 0
+                set rhs to make_node_binary(cur and 2 and val) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (lvalue_assign(lv and rhs) + 0))
+                return 0
+            if lw equals "decrease":
+                set d to advance_token(state)
+                set lv to parse_lvalue(state) + 0
+                if is_ident_word(state and "by") == 1:
+                    set d2 to advance_token(state)
+                set val to parse_expr(state and 0) + 0
+                set cur to lvalue_to_expr(lv) + 0
+                set rhs to make_node_binary(cur and 2 and val) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (lvalue_assign(lv and rhs) + 0))
+                return 0
+            if lw equals "multiply":
+                set d to advance_token(state)
+                set lv to parse_lvalue(state) + 0
+                if is_ident_word(state and "by") == 1:
+                    set d2 to advance_token(state)
+                set val to parse_expr(state and 0) + 0
+                set cur to lvalue_to_expr(lv) + 0
+                set rhs to make_node_binary(cur and 3 and val) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (lvalue_assign(lv and rhs) + 0))
+                return 0
+            if lw equals "divide":
+                set d to advance_token(state)
+                set lv to parse_lvalue(state) + 0
+                if is_ident_word(state and "by") == 1:
+                    set d2 to advance_token(state)
+                set val to parse_expr(state and 0) + 0
+                set cur to lvalue_to_expr(lv) + 0
+                set rhs to make_node_binary(cur and 4 and val) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (lvalue_assign(lv and rhs) + 0))
+                return 0
+            if lw equals "append" || lw equals "push" || lw equals "insert":
+                set d to advance_token(state)
+                set val to parse_expr(state and 0) + 0
+                if get_token_type(peek_token(state)) == 3 || get_token_type(peek_token(state)) == 55 || is_ident_word(state and "into") == 1:
+                    set d2 to advance_token(state)
+                set list_expr to parse_expr(state and 0) + 0
+                set aargs to create_list() + 0
+                set ok to append_list(aargs and list_expr)
+                set ok to append_list(aargs and val)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_expr_stmt(make_node_call("append_list" and aargs) + 0) + 0))
+                return 0
+            if lw equals "remove":
+                set d to advance_token(state)
+                if is_ident_word(state and "the") == 1 && is_ident_word_at(state and 1 and "last") == 1:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    if is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1:
+                        set d3 to advance_token(state)
+                    if get_token_type(peek_token(state)) == 37 || get_token_type(peek_token(state)) == 55:
+                        set d4 to advance_token(state)
+                    set list_expr to parse_expr(state and 0) + 0
+                    set pargs to create_list() + 0
+                    set ok to append_list(pargs and list_expr)
+                    set ok to consume_stmt_end(state and inline_mode)
+                    set ok to append_list(out and (make_node_expr_stmt(make_node_call("pop_list" and pargs) + 0) + 0))
+                    return 0
+                if is_ident_word(state and "the") == 1:
+                    set d2 to advance_token(state)
+                if is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1 || is_ident_word(state and "index") == 1:
+                    set d3 to advance_token(state)
+                set idx_expr to parse_expr(state and 0) + 0
+                if get_token_type(peek_token(state)) == 37 || get_token_type(peek_token(state)) == 55:
+                    set d4 to advance_token(state)
+                set list_expr to parse_expr(state and 0) + 0
+                set rargs to create_list() + 0
+                set ok to append_list(rargs and list_expr)
+                set ok to append_list(rargs and idx_expr)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_expr_stmt(make_node_call("remove_list" and rargs) + 0) + 0))
+                return 0
+            if lw equals "write" || lw equals "save":
+                set d to advance_token(state)
+                set content to parse_expr(state and 0) + 0
+                if get_token_type(peek_token(state)) == 3 || is_ident_word(state and "into") == 1:
+                    set d2 to advance_token(state)
+                    if is_ident_word(state and "the") == 1:
+                        set d3 to advance_token(state)
+                    if is_ident_word(state and "file") == 1:
+                        set d4 to advance_token(state)
+                    set path to parse_expr(state and 0) + 0
+                    set wargs to create_list() + 0
+                    set ok to append_list(wargs and path)
+                    set ok to append_list(wargs and content)
+                    set ok to consume_stmt_end(state and inline_mode)
+                    set ok to append_list(out and (make_node_expr_stmt(make_node_call("write_file_content" and wargs) + 0) + 0))
+                    return 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_display(content) + 0))
+                return 0
+            if lw equals "call" || lw equals "run":
+                set d to advance_token(state)
+                set fn_name to get_token_value(advance_token(state))
+                set cargs to parse_prose_arg_list(state) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_expr_stmt(make_node_call(fn_name and cargs) + 0) + 0))
+                return 0
+            if lw equals "ask":
+                set d to advance_token(state)
+                set obj to parse_expr(state and 6) + 0
+                set ok to expect_token_type(state and 3) # to
+                set method_name to get_token_value(advance_token(state))
+                set margs to parse_prose_arg_list(state) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_expr_stmt(make_node_method_call(obj and method_name and margs) + 0) + 0))
+                return 0
+            if lw equals "unless":
+                set d to advance_token(state)
                 set was_cond to get_in_condition(state)
                 set ok to set_in_condition(state and 1)
                 set cond to parse_expr(state and 0) + 0
                 set ok to set_in_condition(state and was_cond)
-                set ok to expect_token_type(state and 22) # :
-                set ok to skip_newlines(state)
-                set body to parse_block(state) + 0
-                return make_node_repeat_while(cond and body)
-            else:
-                if t == 6: # return
-                    set dummy to advance_token(state)
-                    set expr to parse_expr(state and 0) + 0
-                    set ok to skip_newlines(state)
-                    return make_node_return(expr)
-                else:
-                    if t == 7: # display
-                        set dummy to advance_token(state)
-                        set expr to parse_expr(state and 0) + 0
-                        set ok to skip_newlines(state)
-                        return make_node_display(expr)
-                    else:
-                        if t == 33: # spawn
-                            set dummy to advance_token(state)
-                            set tok_func to advance_token(state)
-                            set func_name to get_token_value(tok_func)
-                            set ok to expect_token_type(state and 23) # (
-                            set args to create_list() + 0
-                            set next_tok to peek_token(state)
-                            if get_token_type(next_tok) != 24: # not ")"
-                                set arg to parse_expr(state and 0) + 0
-                                set ok to append_list(args and arg)
-                                set loop_args to 1
-                                repeat while loop_args == 1:
-                                    set next_tok3 to peek_token(state)
-                                    if get_token_type(next_tok3) == 11: # and
-                                        set dummy to advance_token(state)
-                                        set arg to parse_expr(state and 0) + 0
-                                        set ok to append_list(args and arg)
-                                    else:
-                                        set loop_args to 0
-                            set ok to expect_token_type(state and 24) # )
-                            set ok to skip_newlines(state)
-                            return make_node_spawn(func_name and args)
+                set neg to make_node_unary_not(cond) + 0
+                set stmt to parse_if_tail(state and neg and inline_mode) + 0
+                set ok to append_list(out and stmt)
+                return 0
+            if lw equals "until":
+                set d to advance_token(state)
+                set was_cond to get_in_condition(state)
+                set ok to set_in_condition(state and 1)
+                set cond to parse_expr(state and 0) + 0
+                set ok to set_in_condition(state and was_cond)
+                set neg to make_node_unary_not(cond) + 0
+                set body to parse_clause_body(state and 0 and 0) + 0
+                set ok to append_list(out and (make_node_repeat_while(neg and body) + 0))
+                return 0
+            if lw equals "when":
+                set d to advance_token(state)
+                set match_expr to parse_expr(state and 3) + 0
+                set ok to expect_token_type(state and 72) # is
+                set pat_pair to parse_match_pattern(state) + 0
+                set bindings to create_list() + 0
+                if get_token_type(peek_token(state)) == 10: # with
+                    set d2 to advance_token(state)
+                    set ok to append_list(bindings and get_token_value(advance_token(state)))
+                    set bloop to 1
+                    repeat while bloop == 1:
+                        if get_token_type(peek_token(state)) == 11:
+                            set d3 to advance_token(state)
+                            set ok to append_list(bindings and get_token_value(advance_token(state)))
                         else:
-                            if t == 35: # send
-                                set dummy to advance_token(state)
-                                set val to parse_expr(state and 0) + 0
-                                set ok to expect_token_type(state and 3) # to
-                                set chan to parse_expr(state and 0) + 0
-                                set ok to skip_newlines(state)
-                                return make_node_send(chan and val)
-                            else:
-                                if t == 49: # check (pattern match)
-                                    return parse_match_statement(state)
-                                else:
-                                    if t == 53: # for (for each)
-                                        return parse_for_each_statement(state)
-                                    else:
-                                        if t == 61: # break
-                                            set dummy to advance_token(state)
-                                            set ok to skip_newlines(state)
-                                            return make_node_break()
-                                        else:
-                                            if t == 62: # continue
-                                                set dummy to advance_token(state)
-                                                set ok to skip_newlines(state)
-                                                return make_node_continue()
-                                            else:
-                                                # Expression statement: func_call() or any expr on its own
-                                                set expr to parse_expr(state and 0) + 0
-                                                set ok to skip_newlines(state)
-                                                return make_node_expr_stmt(expr)
+                            set bloop to 0
+                set body to parse_clause_body(state and 0 and 0) + 0
+                set arm_node to create_list() + 0
+                set ok to append_list(arm_node and get_list(pat_pair and 0))
+                set ok to append_list(arm_node and bindings)
+                set ok to append_list(arm_node and body)
+                set ok to append_list(arm_node and get_list(pat_pair and 1))
+                set arms to create_list() + 0
+                set ok to append_list(arms and arm_node)
+                set ok to append_list(out and (make_node_match(match_expr and arms) + 0))
+                return 0
+            if lw equals "give" && is_ident_word_at(state and 1 and "back") == 1:
+                set d1 to advance_token(state)
+                set d2 to advance_token(state)
+                set expr to parse_expr(state and 0) + 0
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_return(expr) + 0))
+                return 0
+            if lw equals "stop":
+                set d to advance_token(state)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_break() + 0))
+                return 0
+            if lw equals "skip":
+                set d to advance_token(state)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_continue() + 0))
+                return 0
+            if lw equals "loop":
+                set d to advance_token(state)
+                if get_token_type(peek_token(state)) == 9: # loop while
+                    set d2 to advance_token(state)
+                    set was_cond to get_in_condition(state)
+                    set ok to set_in_condition(state and 1)
+                    set cond to parse_expr(state and 0) + 0
+                    set ok to set_in_condition(state and was_cond)
+                    set body to parse_clause_body(state and 0 and 0) + 0
+                    set ok to append_list(out and (make_node_repeat_while(cond and body) + 0))
+                    return 0
+                set count_expr to parse_expr(state and 0) + 0
+                if is_ident_word(state and "times") == 1 || get_token_type(peek_token(state)) == 14:
+                    set d2 to advance_token(state)
+                set body to parse_clause_body(state and 0 and 0) + 0
+                set ok to parse_repeat_count_loop(state and count_expr and body and out)
+                return 0
 
-define parse_if_statement with state:
-    set dummy to advance_token(state) # consume 'if'
-    set was_cond to get_in_condition(state)
-    set ok to set_in_condition(state and 1)
-    set cond to parse_expr(state and 0) + 0
-    set ok to set_in_condition(state and was_cond)
-    set ok to expect_token_type(state and 22) # :
-    set ok to skip_newlines(state)
-    set then_branch to parse_block(state) + 0
-    
-    set else_branch to 0
-    set next to peek_token(state)
-    if get_token_type(next) == 5: # else
-        set dummy to advance_token(state)
-        set next2 to peek_token(state)
-        if get_token_type(next2) == 4: # else if -> chained
-            # Parse else-if as a single-statement else block containing an if
-            set chained_if to parse_if_statement(state) + 0
-            set else_branch to create_list() + 0
-            set ok to append_list(else_branch and chained_if)
-        else:
-            set ok to expect_token_type(state and 22) # :
-            set ok to skip_newlines(state)
-            set else_branch to parse_block(state) + 0
-            
-    return make_node_if(cond and then_branch and else_branch)
+    # Fallback expression statement
+    set expr to parse_expr(state and 0) + 0
+    set ok to consume_stmt_end(state and inline_mode)
+    set ok to append_list(out and (make_node_expr_stmt(expr) + 0))
+    return 0
 
-# check expr:
-#     if VariantName with x and y:
-#         ...
-#     if OtherVariant:
-#         ...
+define parse_match_pattern with state:
+    if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1) && get_token_type(peek_token_at(state and 1)) == 27 && is_uppercase_start(get_token_value(peek_token_at(state and 1))) == 1:
+        set da to advance_token(state)
+    set pair to create_list() + 0
+    if get_token_type(peek_token(state)) == 13 && get_token_type(peek_token_at(state and 1)) == 25: # -N
+        set d to advance_token(state)
+        set nt to advance_token(state)
+        set ok to append_list(pair and string_concat("-" and get_token_value(nt)))
+        set ok to append_list(pair and 25)
+        return pair
+    set pt to advance_token(state)
+    set ptype to get_token_type(pt)
+    set pval to get_token_value(pt)
+    if ptype == 63: # true
+        set ok to append_list(pair and "1")
+        set ok to append_list(pair and 25)
+        return pair
+    if ptype == 64: # false
+        set ok to append_list(pair and "0")
+        set ok to append_list(pair and 25)
+        return pair
+    if ptype == 27:
+        set lw to string_lower(pval)
+        if lw equals "yes":
+            set ok to append_list(pair and "1")
+            set ok to append_list(pair and 25)
+            return pair
+        if lw equals "no":
+            set ok to append_list(pair and "0")
+            set ok to append_list(pair and 25)
+            return pair
+    set ok to append_list(pair and pval)
+    set ok to append_list(pair and ptype)
+    return pair
+
+# check expr: (indented) OR Check expr. When ... Otherwise ... Done. (flat prose)
 define parse_match_statement with state:
     set dummy to advance_token(state) # consume 'check'
     set expr to parse_expr(state and 0) + 0
-    set ok to expect_token_type(state and 22) # :
-    set ok to skip_newlines(state)
-    set ok to expect_token_type(state and 29) # INDENT
     set arms to create_list() + 0
-    set arm_loop to 1
-    repeat while arm_loop == 1:
-        set tok to peek_token(state)
-        set tok_t to get_token_type(tok)
-        if tok_t == 30 || tok_t == 31:
-            set arm_loop to 0
-        else:
-            if tok_t == 28:
-                set dummy to advance_token(state)
+    if get_token_type(peek_token(state)) == 22: # :
+        set d to advance_token(state)
+        set ok to skip_newlines(state)
+        set ok to expect_token_type(state and 29) # INDENT
+        set arm_loop to 1
+        repeat while arm_loop == 1:
+            set tok to peek_token(state)
+            set tok_t to get_token_type(tok)
+            if tok_t == 30 || tok_t == 31:
+                set arm_loop to 0
             else:
-                if tok_t == 4: # if
+                if tok_t == 28 || tok_t == 76:
                     set dummy to advance_token(state)
-                    set variant_tok to advance_token(state)
-                    set variant_name to get_token_value(variant_tok)
-                    # Pattern kind: 26=string literal, 25=int literal, else variant.
-                    set pat_kind to get_token_type(variant_tok)
-                    set bindings to create_list() + 0
-                    set next to peek_token(state)
-                    if get_token_type(next) == 10: # with
-                        set dummy to advance_token(state)
-                        set bind_tok to advance_token(state)
-                        set ok to append_list(bindings and get_token_value(bind_tok))
-                        set b_loop to 1
-                        repeat while b_loop == 1:
-                            set next_and to peek_token(state)
-                            if get_token_type(next_and) == 11: # and
+                else:
+                    if tok_t == 5 || is_ident_word(state and "otherwise") == 1:
+                        set d to advance_token(state)
+                        set arm_body to parse_clause_body(state and 0 and 0) + 0
+                        set arm_node to create_list() + 0
+                        set ok to append_list(arm_node and "_")
+                        set ok to append_list(arm_node and (create_list() + 0))
+                        set ok to append_list(arm_node and arm_body)
+                        set ok to append_list(arm_node and 27)
+                        set ok to append_list(arms and arm_node)
+                    else:
+                        if tok_t == 4 || is_ident_word(state and "when") == 1:
+                            set dummy to advance_token(state)
+                            set pat_pair to parse_match_pattern(state) + 0
+                            set bindings to create_list() + 0
+                            if get_token_type(peek_token(state)) == 10: # with
                                 set dummy to advance_token(state)
                                 set bind_tok to advance_token(state)
                                 set ok to append_list(bindings and get_token_value(bind_tok))
-                            else:
-                                set b_loop to 0
-                    set ok to expect_token_type(state and 22) # :
-                    set ok to skip_newlines(state)
-                    set arm_body to parse_block(state) + 0
-                    set arm_node to create_list() + 0
-                    set ok to append_list(arm_node and variant_name)
-                    set ok to append_list(arm_node and bindings)
-                    set ok to append_list(arm_node and arm_body)
-                    set ok to append_list(arm_node and pat_kind)
-                    set ok to append_list(arms and arm_node)
+                                set b_loop to 1
+                                repeat while b_loop == 1:
+                                    if get_token_type(peek_token(state)) == 11: # and
+                                        set dummy to advance_token(state)
+                                        set bind_tok to advance_token(state)
+                                        set ok to append_list(bindings and get_token_value(bind_tok))
+                                    else:
+                                        set b_loop to 0
+                            set arm_body to parse_clause_body(state and 0 and 0) + 0
+                            set arm_node to create_list() + 0
+                            set ok to append_list(arm_node and get_list(pat_pair and 0))
+                            set ok to append_list(arm_node and bindings)
+                            set ok to append_list(arm_node and arm_body)
+                            set ok to append_list(arm_node and get_list(pat_pair and 1))
+                            set ok to append_list(arms and arm_node)
+                        else:
+                            set dummy to advance_token(state)
+        set tok_ded to peek_token(state)
+        if get_token_type(tok_ded) == 30:
+            set dummy to advance_token(state)
+    else:
+        if get_token_type(peek_token(state)) == 73: # flat prose Check x. When ... Done.
+            set d to advance_token(state)
+            set fl_loop to 1
+            repeat while fl_loop == 1:
+                set sl to 1
+                repeat while sl == 1:
+                    set st to get_token_type(peek_token(state))
+                    if st == 28 || st == 76 || st == 73:
+                        set d2 to advance_token(state)
+                    else:
+                        set sl to 0
+                set tok_t to get_token_type(peek_token(state))
+                if tok_t == 31 || tok_t == 30:
+                    set fl_loop to 0
                 else:
-                    set dummy to advance_token(state)
-    set tok_ded to peek_token(state)
-    if get_token_type(tok_ded) == 30:
-        set dummy to advance_token(state)
+                    if is_prose_closer(state) == 1:
+                        set ok to consume_prose_closer(state)
+                        set fl_loop to 0
+                    else:
+                        if tok_t == 5 || is_ident_word(state and "otherwise") == 1:
+                            set d2 to advance_token(state)
+                            set arm_body to parse_clause_body(state and 0 and 0) + 0
+                            set arm_node to create_list() + 0
+                            set ok to append_list(arm_node and "_")
+                            set ok to append_list(arm_node and (create_list() + 0))
+                            set ok to append_list(arm_node and arm_body)
+                            set ok to append_list(arm_node and 27)
+                            set ok to append_list(arms and arm_node)
+                        else:
+                            if tok_t == 4 || is_ident_word(state and "when") == 1:
+                                set d2 to advance_token(state)
+                                set pat_pair to parse_match_pattern(state) + 0
+                                set bindings to create_list() + 0
+                                if get_token_type(peek_token(state)) == 10: # with
+                                    set d3 to advance_token(state)
+                                    set ok to append_list(bindings and get_token_value(advance_token(state)))
+                                    set b_loop to 1
+                                    repeat while b_loop == 1:
+                                        if get_token_type(peek_token(state)) == 11:
+                                            set d4 to advance_token(state)
+                                            set ok to append_list(bindings and get_token_value(advance_token(state)))
+                                        else:
+                                            set b_loop to 0
+                                set arm_body to parse_clause_body(state and 0 and 0) + 0
+                                set arm_node to create_list() + 0
+                                set ok to append_list(arm_node and get_list(pat_pair and 0))
+                                set ok to append_list(arm_node and bindings)
+                                set ok to append_list(arm_node and arm_body)
+                                set ok to append_list(arm_node and get_list(pat_pair and 1))
+                                set ok to append_list(arms and arm_node)
+                            else:
+                                set fl_loop to 0
     return make_node_match(expr and arms)
 
-# for each x in expr:
-define parse_for_each_statement with state:
-    set dummy to advance_token(state) # consume 'for'
-    set ok to expect_token_type(state and 54) # each
-    set var_tok to advance_token(state)
-    set var_name to get_token_value(var_tok)
-    set ok to expect_token_type(state and 55) # in
-    set iter_expr to parse_expr(state and 0) + 0
-    set ok to expect_token_type(state and 22) # :
-    set ok to skip_newlines(state)
-    set body to parse_block(state) + 0
-    return make_node_for_each(var_name and iter_expr and body)
+define looks_like_inline_field_at with state and offset:
+    set tok to peek_token_at(state and offset)
+    set nt to get_token_type(tok)
+    set is_name to 0
+    if nt == 27:
+        set lw to string_lower(get_token_value(tok))
+        set is_name to 1
+        if lw equals "then" || lw equals "and" || lw equals "or" || lw equals "say" || lw equals "show" || lw equals "print" || lw equals "let":
+            set is_name to 0
+        if lw equals "remember" || lw equals "change" || lw equals "put" || lw equals "add" || lw equals "increase" || lw equals "subtract":
+            set is_name to 0
+        if lw equals "decrease" || lw equals "multiply" || lw equals "divide" || lw equals "append" || lw equals "push" || lw equals "insert":
+            set is_name to 0
+        if lw equals "remove" || lw equals "write" || lw equals "save" || lw equals "call" || lw equals "run" || lw equals "ask":
+            set is_name to 0
+        if lw equals "unless" || lw equals "until" || lw equals "when" || lw equals "give" || lw equals "stop" || lw equals "skip" || lw equals "loop" || lw equals "otherwise" || lw equals "done" || lw equals "end":
+            set is_name to 0
+        if (lw equals "a" || lw equals "an") && (is_ident_word_at(state and offset + 1 and "new") == 1 || is_ident_word_at(state and offset + 1 and "empty") == 1 || is_ident_word_at(state and offset + 1 and "list") == 1):
+            set is_name to 0
+    else:
+        if nt == 47 || nt == 45 || nt == 48 || nt == 60 || nt == 57 || nt == 44 || nt == 49:
+            set is_name to 1
+    if is_name == 0:
+        return 0
+    set vtok to peek_token_at(state and offset + 1)
+    set vt to get_token_type(vtok)
+    if vt == 72 || vt == 42 || vt == 3 || vt == 25 || vt == 70 || vt == 26 || vt == 63 || vt == 64 || vt == 69 || vt == 23 || vt == 13 || vt == 52 || vt == 46 || vt == 34 || vt == 36 || vt == 39:
+        return 1
+    if vt == 27:
+        set vw to string_lower(get_token_value(vtok))
+        if vw equals "and" || vw equals "or" || vw equals "then" || vw equals "contains" || vw equals "joined" || vw equals "times":
+            return 0
+        return 1
+    return 0
+
+define parse_inline_struct_create with state and struct_name:
+    set fields to create_list() + 0
+    if get_token_type(peek_token(state)) == 10: # with
+        set d to advance_token(state)
+        set prev_cond to get_in_condition(state)
+        set ok to set_in_condition(state and 0)
+        set floop to 1
+        repeat while floop == 1:
+            set fname to get_token_value(advance_token(state))
+            set ct to get_token_type(peek_token(state))
+            if ct == 72 || ct == 42 || ct == 3: # is / as / to
+                set d2 to advance_token(state)
+            set fval to parse_expr(state and 0) + 0
+            set fpair to create_list() + 0
+            set ok to append_list(fpair and fname)
+            set ok to append_list(fpair and fval)
+            set ok to append_list(fields and fpair)
+            set st to get_token_type(peek_token(state))
+            if st == 71: # comma
+                if get_token_type(peek_token_at(state and 1)) == 11 && looks_like_inline_field_at(state and 2) == 1:
+                    set d3 to advance_token(state)
+                    set d4 to advance_token(state)
+                else:
+                    if looks_like_inline_field_at(state and 1) == 1:
+                        set d3 to advance_token(state)
+                    else:
+                        set floop to 0
+            else:
+                if st == 11 && looks_like_inline_field_at(state and 1) == 1:
+                    set d3 to advance_token(state)
+                else:
+                    set floop to 0
+        set ok to set_in_condition(state and prev_cond)
+    return make_node_struct_create(struct_name and fields)
+
+# Returns predicate AST node (non-zero) or 0 if not a predicate
+define try_parse_is_predicate with state and left and negated:
+    set tok to peek_token(state)
+    if get_token_type(tok) != 27:
+        return 0
+    set t1 to get_token_type(peek_token_at(state and 1))
+    if t1 == 23 || t1 == 40 || t1 == 75 || t1 == 12 || t1 == 13 || t1 == 14 || t1 == 15 || t1 == 41:
+        return 0
+    set lw to string_lower(get_token_value(tok))
+    if lw equals "empty":
+        set d to advance_token(state)
+        set largs to create_list() + 0
+        set ok to append_list(largs and left)
+        set lcall to make_node_call("ep_len" and largs) + 0
+        set op to 3 # ==
+        if negated == 1:
+            set op to 4 # !=
+        return make_node_comp(lcall and op and make_node_int(0) + 0) + 0
+    if lw equals "even":
+        set d to advance_token(state)
+        set rem to make_node_binary(left and 5 and make_node_int(2) + 0) + 0
+        set op to 3 # ==
+        if negated == 1:
+            set op to 4 # !=
+        return make_node_comp(rem and op and make_node_int(0) + 0) + 0
+    if lw equals "odd":
+        set d to advance_token(state)
+        set rem to make_node_binary(left and 5 and make_node_int(2) + 0) + 0
+        set op to 4 # !=
+        if negated == 1:
+            set op to 3 # ==
+        return make_node_comp(rem and op and make_node_int(0) + 0) + 0
+    if lw equals "positive":
+        set d to advance_token(state)
+        set op to 2 # >
+        if negated == 1:
+            set op to 5 # <=
+        return make_node_comp(left and op and make_node_int(0) + 0) + 0
+    if lw equals "negative":
+        set d to advance_token(state)
+        set op to 1 # <
+        if negated == 1:
+            set op to 6 # >=
+        return make_node_comp(left and op and make_node_int(0) + 0) + 0
+    if lw equals "zero":
+        set d to advance_token(state)
+        set op to 3 # ==
+        if negated == 1:
+            set op to 4 # !=
+        return make_node_comp(left and op and make_node_int(0) + 0) + 0
+    if lw equals "above" || lw equals "over":
+        if t1 == 71 || t1 == 73 || t1 == 22 || t1 == 74 || t1 == 28 || t1 == 76 || t1 == 31 || t1 == 30 || t1 == 11 || t1 == 20 || t1 == 21 || t1 == 24:
+            return 0
+        set d to advance_token(state)
+        set right to parse_expr(state and 3) + 0
+        set op to 2 # >
+        if negated == 1:
+            set op to 5 # <=
+        return make_node_comp(left and op and right) + 0
+    if lw equals "below" || lw equals "under":
+        if t1 == 71 || t1 == 73 || t1 == 22 || t1 == 74 || t1 == 28 || t1 == 76 || t1 == 31 || t1 == 30 || t1 == 11 || t1 == 20 || t1 == 21 || t1 == 24:
+            return 0
+        set d to advance_token(state)
+        set right to parse_expr(state and 3) + 0
+        set op to 1 # <
+        if negated == 1:
+            set op to 6 # >=
+        return make_node_comp(left and op and right) + 0
+    return 0
 
 define parse_expr with state and precedence:
     set left to parse_prefix(state) + 0
@@ -1143,17 +2385,23 @@ define parse_expr with state and precedence:
         set next_tok to peek_token(state)
         set next_t to get_token_type(next_tok)
         set next_prec to get_token_precedence(next_tok)
-        # In an if/while test, a bare "and" between comparisons is logical AND
-        # (same precedence as &&) — but only when not separating call arguments.
+        # In an if/while test, a bare "and"/"or" between comparisons is logical AND/OR
         if next_t == 11 && get_in_condition(state) == 1 && get_call_depth(state) == 0:
             set next_prec to 2
+        if next_t == 27:
+            set nw to string_lower(get_token_value(next_tok))
+            if nw equals "or" && get_in_condition(state) == 1 && get_call_depth(state) == 0:
+                set next_prec to 1
+            if nw equals "contains":
+                set next_prec to 3
+            if nw equals "joined" && get_token_type(peek_token_at(state and 1)) == 10:
+                set next_prec to 4
 
-        # Handle dot (field access / method call) as highest-precedence infix
+        # Handle dot / possessive as highest-precedence infix
         if next_t == 40 && precedence < 7: # . (dot)
             set dummy to advance_token(state) # consume dot
             set member_tok to advance_token(state)
             set member_name to get_token_value(member_tok)
-            # Check if it's a method call: obj.method(args)
             set next2 to peek_token(state)
             if get_token_type(next2) == 23: # (
                 set dummy to advance_token(state) # consume (
@@ -1166,110 +2414,146 @@ define parse_expr with state and precedence:
                     set arg_loop to 1
                     repeat while arg_loop == 1:
                         set next4 to peek_token(state)
-                        if get_token_type(next4) == 11: # and
+                        set nt4 to get_token_type(next4)
+                        if nt4 == 11 || nt4 == 71:
                             set dummy to advance_token(state)
-                            set arg to parse_expr(state and 0) + 0
-                            set ok to append_list(args and arg)
-                        else:
-                            if get_token_type(next4) == 71: # comma
-                                set dummy to advance_token(state)
+                            if get_token_type(peek_token(state)) == 11:
+                                set dummy2 to advance_token(state)
+                            if get_token_type(peek_token(state)) == 24:
+                                set arg_loop to 0
+                            else:
                                 set arg to parse_expr(state and 0) + 0
                                 set ok to append_list(args and arg)
-                            else:
-                                set arg_loop to 0
+                        else:
+                            set arg_loop to 0
                 set left_call to leave_call_args(state)
                 set ok to expect_token_type(state and 24) # )
                 set left to make_node_method_call(left and member_name and args) + 0
             else:
                 set left to make_node_field_access(left and member_name) + 0
         else:
-            if precedence < next_prec:
-                set op_tok to advance_token(state)
-                set op_type to get_token_type(op_tok)
-                
-                set is_math to op_type == 12 || op_type == 13 || op_type == 14 || op_type == 15 || op_type == 41
-                if is_math == 1:
-                    set op to 0
-                    if op_type == 12:
-                        set op to 1 # OP_ADD
-                    if op_type == 13:
-                        set op to 2 # OP_SUB
-                    if op_type == 14:
-                        set op to 3 # OP_MUL
-                    if op_type == 15:
-                        set op to 4 # OP_DIV
-                    if op_type == 41:
-                        set op to 5 # OP_MOD
-                        
-                    set right_prec to get_token_precedence(op_tok)
-                    set right to parse_expr(state and right_prec) + 0
-                    set left to make_node_binary(left and op and right) + 0
-                else:
-                    set is_comp to op_type == 16 || op_type == 17 || op_type == 18 || op_type == 19 || op_type == 67 || op_type == 68
-                    if is_comp == 1:
+            if next_t == 75 && precedence < 7: # 's possessive
+                set dummy to advance_token(state)
+                set field_name to get_token_value(advance_token(state))
+                set left to make_node_field_access(left and field_name) + 0
+            else:
+                if precedence < next_prec:
+                    set op_tok to advance_token(state)
+                    set op_type to get_token_type(op_tok)
+                    
+                    set is_math to op_type == 12 || op_type == 13 || op_type == 14 || op_type == 15 || op_type == 41
+                    if is_math == 1:
                         set op to 0
-                        if op_type == 16:
-                            set op to 1 # COMP_LT
-                        if op_type == 17:
-                            set op to 2 # COMP_GT
-                        if op_type == 18:
-                            set op to 3 # COMP_EQ
-                        if op_type == 19:
-                            set op to 4 # COMP_NE
-                        if op_type == 67:
-                            set op to 5 # COMP_LE
-                        if op_type == 68:
-                            set op to 6 # COMP_GE
-                            
+                        if op_type == 12:
+                            set op to 1 # OP_ADD
+                        if op_type == 13:
+                            set op to 2 # OP_SUB
+                        if op_type == 14:
+                            set op to 3 # OP_MUL
+                        if op_type == 15:
+                            set op to 4 # OP_DIV
+                        if op_type == 41:
+                            set op to 5 # OP_MOD
                         set right_prec to get_token_precedence(op_tok)
                         set right to parse_expr(state and right_prec) + 0
-                        set left to make_node_comp(left and op and right) + 0
+                        set left to make_node_binary(left and op and right) + 0
                     else:
-                        set is_logical to op_type == 20 || op_type == 21 || op_type == 11
-                        if is_logical == 1:
-                            set op to 0
-                            if op_type == 20:
-                                set op to 1 # LOGICAL_AND
-                            if op_type == 21:
-                                set op to 2 # LOGICAL_OR
-                            if op_type == 11:
-                                set op to 1 # bare "and" in a condition = LOGICAL_AND
-
-                            set right_prec to 2
-                            if op_type == 21:
-                                set right_prec to 1
-                            set right to parse_expr(state and right_prec) + 0
-                            set left to make_node_logical(left and op and right) + 0
+                        if op_type == 72: # is [not] <pred|expr>
+                            set negated to 0
+                            if get_token_type(peek_token(state)) == 52: # not
+                                set dn to advance_token(state)
+                                set negated to 1
+                            set pred to try_parse_is_predicate(state and left and negated) + 0
+                            if pred != 0:
+                                set left to pred
+                            else:
+                                set right to parse_expr(state and 3) + 0
+                                set cop to 3 # ==
+                                if negated == 1:
+                                    set cop to 4 # !=
+                                set left to make_node_comp(left and cop and right) + 0
                         else:
-                            # Function call via ( in infix position
-                            if op_type == 23: # (
-                                # left must be identifier for function call
-                                set entered to enter_call_args(state)
-                                set args to create_list() + 0
-                                set next3 to peek_token(state)
-                                if get_token_type(next3) != 24:
-                                    set arg to parse_expr(state and 0) + 0
-                                    set ok to append_list(args and arg)
-                                    set a_loop to 1
-                                    repeat while a_loop == 1:
-                                        set next4 to peek_token(state)
-                                        if get_token_type(next4) == 11 || get_token_type(next4) == 71:
-                                            set dummy to advance_token(state)
-                                            set arg to parse_expr(state and 0) + 0
-                                            set ok to append_list(args and arg)
-                                        else:
-                                            set a_loop to 0
-                                set left_call to leave_call_args(state)
-                                set ok to expect_token_type(state and 24) # )
-                                # Extract name from left node (must be ident)
-                                set left_type to get_list(left and 0)
-                                if left_type == 3:
-                                    set call_name to get_list(left and 1)
-                                    set left to make_node_call(call_name and args) + 0
+                            if op_type == 27: # contains / joined with / or
+                                set ow to string_lower(get_token_value(op_tok))
+                                if ow equals "contains":
+                                    set right to parse_expr(state and 3) + 0
+                                    set cargs to create_list() + 0
+                                    set ok to append_list(cargs and left)
+                                    set ok to append_list(cargs and right)
+                                    set left to make_node_call("string_contains" and cargs) + 0
                                 else:
-                                    display "Parser Error: Expected function name before ("
-            else:
-                set climbing to 0
+                                    if ow equals "joined":
+                                        set dw to advance_token(state) # consume "with"
+                                        set right to parse_expr(state and 4) + 0
+                                        set jargs to create_list() + 0
+                                        set ok to append_list(jargs and left)
+                                        set ok to append_list(jargs and right)
+                                        set left to make_node_call("ep_join_text" and jargs) + 0
+                                    else:
+                                        if ow equals "or":
+                                            set right to parse_expr(state and 1) + 0
+                                            set left to make_node_logical(left and 2 and right) + 0
+                            else:
+                                set is_comp to op_type == 16 || op_type == 17 || op_type == 18 || op_type == 19 || op_type == 67 || op_type == 68
+                                if is_comp == 1:
+                                    set op to 0
+                                    if op_type == 16:
+                                        set op to 1 # COMP_LT
+                                    if op_type == 17:
+                                        set op to 2 # COMP_GT
+                                    if op_type == 18:
+                                        set op to 3 # COMP_EQ
+                                    if op_type == 19:
+                                        set op to 4 # COMP_NE
+                                    if op_type == 67:
+                                        set op to 5 # COMP_LE
+                                    if op_type == 68:
+                                        set op to 6 # COMP_GE
+                                    set right_prec to get_token_precedence(op_tok)
+                                    set right to parse_expr(state and right_prec) + 0
+                                    set left to make_node_comp(left and op and right) + 0
+                                else:
+                                    set is_logical to op_type == 20 || op_type == 21 || op_type == 11
+                                    if is_logical == 1:
+                                        set op to 0
+                                        if op_type == 20:
+                                            set op to 1 # LOGICAL_AND
+                                        if op_type == 21:
+                                            set op to 2 # LOGICAL_OR
+                                        if op_type == 11:
+                                            set op to 1 # bare "and" in condition
+                                        set right_prec to 2
+                                        if op_type == 21:
+                                            set right_prec to 1
+                                        set right to parse_expr(state and right_prec) + 0
+                                        set left to make_node_logical(left and op and right) + 0
+                                    else:
+                                        if op_type == 23: # (
+                                            set entered to enter_call_args(state)
+                                            set args to create_list() + 0
+                                            set next3 to peek_token(state)
+                                            if get_token_type(next3) != 24:
+                                                set arg to parse_expr(state and 0) + 0
+                                                set ok to append_list(args and arg)
+                                                set a_loop to 1
+                                                repeat while a_loop == 1:
+                                                    set next4 to peek_token(state)
+                                                    if get_token_type(next4) == 11 || get_token_type(next4) == 71:
+                                                        set dummy to advance_token(state)
+                                                        set arg to parse_expr(state and 0) + 0
+                                                        set ok to append_list(args and arg)
+                                                    else:
+                                                        set a_loop to 0
+                                            set left_call to leave_call_args(state)
+                                            set ok to expect_token_type(state and 24) # )
+                                            set left_type to get_list(left and 0)
+                                            if left_type == 3:
+                                                set call_name to get_list(left and 1)
+                                                set left to make_node_call(call_name and args) + 0
+                                            else:
+                                                display "Parser Error: Expected function name before ("
+                else:
+                    set climbing to 0
             
     return left
 
@@ -1281,7 +2565,7 @@ define parse_prefix with state:
         set val to parse_int(get_token_value(tok))
         return make_node_int(val) + 0
 
-    if t == 70: # TOK_FLOAT — keep the literal text; codegen embeds it verbatim
+    if t == 70: # TOK_FLOAT
         set fnode to create_list() + 0
         set ok to append_list(fnode and 42) # NODE_FLOAT = 42
         set ok to append_list(fnode and get_token_value(tok))
@@ -1313,7 +2597,7 @@ define parse_prefix with state:
         return make_node_bool(0) + 0
     
     if t == 52: # TOK_NOT (unary not)
-        set operand to parse_expr(state and 6) + 0
+        set operand to parse_expr(state and 5) + 0
         return make_node_unary_not(operand) + 0
     
     if t == 51: # TOK_TRY
@@ -1321,7 +2605,7 @@ define parse_prefix with state:
         return make_node_try(try_expr) + 0
     
     if t == 13: # minus (unary negative)
-        set operand to parse_expr(state and 6) + 0
+        set operand to parse_expr(state and 5) + 0
         return make_node_unary_neg(operand) + 0
     
     if t == 50: # TOK_GIVEN (closure)
@@ -1334,16 +2618,330 @@ define parse_prefix with state:
         return parse_list_literal(state) + 0
 
     # Keyword tokens that double as variable names in expression position
-    # (mirrors the Rust parser's expect_identifier leniency — e.g. variables
-    # named loop, skip, show, check, field…). The token value holds the word.
     if t == 1 || t == 7 || t == 8 || t == 43 || t == 44 || t == 45 || t == 47 || t == 48 || t == 49 || t == 54 || t == 57 || t == 58 || t == 60 || t == 61 || t == 62:
+        if t == 60 && get_token_type(peek_token(state)) == 23:
+            set d to advance_token(state) # (
+            set entered to enter_call_args(state)
+            set rargs to create_list() + 0
+            if get_token_type(peek_token(state)) != 24:
+                set a0 to parse_expr(state and 0) + 0
+                set ok to append_list(rargs and a0)
+                set rloop to 1
+                repeat while rloop == 1:
+                    set rt to get_token_type(peek_token(state))
+                    if rt == 11 || rt == 71:
+                        set dr to advance_token(state)
+                        set an to parse_expr(state and 0) + 0
+                        set ok to append_list(rargs and an)
+                    else:
+                        set rloop to 0
+            set left_r to leave_call_args(state)
+            set ok to expect_token_type(state and 24) # )
+            return make_node_call("range" and rargs) + 0
         set t to 27
 
     if t == 27: # TOK_IDENTIFIER
         set name to get_token_value(tok)
-        # Check for function call: name(args)
         set next_tok to peek_token(state)
-        if get_token_type(next_tok) == 23: # (
+        set nt to get_token_type(next_tok)
+
+        # Contextual fluid-prose prefix phrases (never match before '(')
+        if nt != 23:
+            set lw to string_lower(name)
+            if lw equals "yes":
+                return make_node_bool(1) + 0
+            if lw equals "no":
+                return make_node_bool(0) + 0
+            if lw equals "a" || lw equals "an":
+                if is_ident_word(state and "new") == 1:
+                    set d to advance_token(state)
+                    if is_ident_word(state and "list") == 1:
+                        set d2 to advance_token(state)
+                        return make_node_call("create_list" and create_list() + 0) + 0
+                    if is_ident_word(state and "map") == 1 || is_ident_word(state and "table") == 1 || is_ident_word(state and "dictionary") == 1:
+                        set d2 to advance_token(state)
+                        return make_node_call("create_map" and create_list() + 0) + 0
+                    set sname to get_token_value(advance_token(state))
+                    return parse_inline_struct_create(state and sname) + 0
+                if is_ident_word(state and "empty") == 1:
+                    if is_ident_word_at(state and 1 and "list") == 1:
+                        set d1 to advance_token(state)
+                        set d2 to advance_token(state)
+                        return make_node_call("create_list" and create_list() + 0) + 0
+                    if is_ident_word_at(state and 1 and "map") == 1 || is_ident_word_at(state and 1 and "table") == 1 || is_ident_word_at(state and 1 and "dictionary") == 1:
+                        set d1 to advance_token(state)
+                        set d2 to advance_token(state)
+                        return make_node_call("create_map" and create_list() + 0) + 0
+                if is_ident_word(state and "list") == 1 && get_token_type(peek_token_at(state and 1)) == 59: # a list of ...
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    set prev_cond to get_in_condition(state)
+                    set ok to set_in_condition(state and 0)
+                    set elems to create_list() + 0
+                    set e0 to parse_expr(state and 0) + 0
+                    set ok to append_list(elems and e0)
+                    set lloop to 1
+                    repeat while lloop == 1:
+                        set lt to get_token_type(peek_token(state))
+                        if lt == 71: # comma
+                            if is_ident_word_at(state and 1 and "then") == 1 || (get_token_type(peek_token_at(state and 1)) == 11 && is_ident_word_at(state and 2 and "then") == 1):
+                                set lloop to 0
+                            else:
+                                set dc to advance_token(state)
+                                if get_token_type(peek_token(state)) == 11:
+                                    set da to advance_token(state)
+                                set en to parse_expr(state and 0) + 0
+                                set ok to append_list(elems and en)
+                        else:
+                            if lt == 11 && is_ident_word_at(state and 1 and "then") == 0:
+                                set da to advance_token(state)
+                                set en to parse_expr(state and 0) + 0
+                                set ok to append_list(elems and en)
+                            else:
+                                set lloop to 0
+                    set ok to set_in_condition(state and prev_cond)
+                    return make_node_list_lit(elems) + 0
+                if nt == 27 && is_uppercase_start(get_token_value(next_tok)) == 1 && get_token_type(peek_token_at(state and 1)) != 23:
+                    set vname to get_token_value(advance_token(state))
+                    if get_token_type(peek_token(state)) == 10: # with
+                        set d to advance_token(state)
+                        set entered to enter_call_args(state)
+                        set vargs to create_list() + 0
+                        set varg to parse_expr(state and 0) + 0
+                        set ok to append_list(vargs and varg)
+                        set va_loop to 1
+                        repeat while va_loop == 1:
+                            if get_token_type(peek_token(state)) == 11:
+                                set d2 to advance_token(state)
+                                set varg to parse_expr(state and 0) + 0
+                                set ok to append_list(vargs and varg)
+                            else:
+                                set va_loop to 0
+                        set left_e to leave_call_args(state)
+                        return make_node_enum_create(vname and vargs) + 0
+                    return make_node_ident(vname) + 0
+            if lw equals "the":
+                if (is_ident_word(state and "length") == 1 || is_ident_word(state and "count") == 1 || is_ident_word(state and "size") == 1) && get_token_type(peek_token_at(state and 1)) == 59:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    set target to parse_expr(state and 6) + 0
+                    set largs to create_list() + 0
+                    set ok to append_list(largs and target)
+                    return make_node_call("ep_len" and largs) + 0
+                if is_ident_word(state and "number") == 1 && get_token_type(peek_token_at(state and 1)) == 59 && is_ident_word_at(state and 2 and "items") == 1:
+                    set t3 to get_token_type(peek_token_at(state and 3))
+                    if t3 == 55 || t3 == 59:
+                        set d1 to advance_token(state)
+                        set d2 to advance_token(state)
+                        set d3 to advance_token(state)
+                        set d4 to advance_token(state)
+                        set target to parse_expr(state and 6) + 0
+                        set largs to create_list() + 0
+                        set ok to append_list(largs and target)
+                        return make_node_call("ep_len" and largs) + 0
+                if is_ident_word(state and "first") == 1:
+                    set t1 to get_token_type(peek_token_at(state and 1))
+                    set t2 to get_token_type(peek_token_at(state and 2))
+                    if t1 == 59 || t1 == 55 || ((is_ident_word_at(state and 1 and "item") == 1 || is_ident_word_at(state and 1 and "element") == 1) && (t2 == 59 || t2 == 55)):
+                        set d1 to advance_token(state)
+                        if is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1:
+                            set d2 to advance_token(state)
+                        set d3 to advance_token(state)
+                        set lst to parse_expr(state and 6) + 0
+                        set gargs to create_list() + 0
+                        set ok to append_list(gargs and lst)
+                        set ok to append_list(gargs and (make_node_int(0) + 0))
+                        return make_node_call("get_list" and gargs) + 0
+                if is_ident_word(state and "last") == 1:
+                    set t1 to get_token_type(peek_token_at(state and 1))
+                    set t2 to get_token_type(peek_token_at(state and 2))
+                    if t1 == 59 || t1 == 55 || ((is_ident_word_at(state and 1 and "item") == 1 || is_ident_word_at(state and 1 and "element") == 1) && (t2 == 59 || t2 == 55)):
+                        set d1 to advance_token(state)
+                        if is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1:
+                            set d2 to advance_token(state)
+                        set d3 to advance_token(state)
+                        set lst to parse_expr(state and 6) + 0
+                        set gargs to create_list() + 0
+                        set ok to append_list(gargs and lst)
+                        return make_node_call("ep_list_last" and gargs) + 0
+                if is_ident_word(state and "item") == 1:
+                    set t1 to get_token_type(peek_token_at(state and 1))
+                    set t2 to get_token_type(peek_token_at(state and 2))
+                    if t1 == 25 || t1 == 23 || (t1 == 27 && (t2 == 59 || t2 == 55 || t2 == 40 || t2 == 75 || t2 == 23)):
+                        set d1 to advance_token(state)
+                        set idx_e to parse_expr(state and 6) + 0
+                        set nt_o to get_token_type(peek_token(state))
+                        if nt_o == 59 || nt_o == 55:
+                            set d2 to advance_token(state)
+                            set lst to parse_expr(state and 6) + 0
+                            set gargs to create_list() + 0
+                            set ok to append_list(gargs and lst)
+                            set ok to append_list(gargs and idx_e)
+                            return make_node_call("get_list" and gargs) + 0
+                if is_ident_word(state and "contents") == 1 && get_token_type(peek_token_at(state and 1)) == 59:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    if is_ident_word(state and "the") == 1:
+                        set d3 to advance_token(state)
+                    if is_ident_word(state and "file") == 1:
+                        set d4 to advance_token(state)
+                    set path to parse_expr(state and 6) + 0
+                    set rargs to create_list() + 0
+                    set ok to append_list(rargs and path)
+                    return make_node_call("read_file_content" and rargs) + 0
+                if is_ident_word(state and "file") == 1:
+                    set t1 to get_token_type(peek_token_at(state and 1))
+                    set is_path to 0
+                    if t1 == 26 || t1 == 23:
+                        set is_path to 1
+                    if t1 == 27:
+                        set pw to string_lower(get_token_value(peek_token_at(state and 1)))
+                        if (pw equals "or" || pw equals "and" || pw equals "contains" || pw equals "joined" || pw equals "then" || pw equals "times") == 0:
+                            set is_path to 1
+                    if is_path == 1:
+                        set d1 to advance_token(state)
+                        set path to parse_expr(state and 6) + 0
+                        set rargs to create_list() + 0
+                        set ok to append_list(rargs and path)
+                        return make_node_call("read_file_content" and rargs) + 0
+                if is_ident_word(state and "uppercase") == 1 && get_token_type(peek_token_at(state and 1)) == 59:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    set val to parse_expr(state and 6) + 0
+                    set uargs to create_list() + 0
+                    set ok to append_list(uargs and val)
+                    return make_node_call("string_upper" and uargs) + 0
+                if is_ident_word(state and "lowercase") == 1 && get_token_type(peek_token_at(state and 1)) == 59:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    set val to parse_expr(state and 6) + 0
+                    set uargs to create_list() + 0
+                    set ok to append_list(uargs and val)
+                    return make_node_call("string_lower" and uargs) + 0
+                if is_ident_word(state and "trimmed") == 1:
+                    set t1 to get_token_type(peek_token_at(state and 1))
+                    if t1 == 59 || t1 == 26 || t1 == 23 || t1 == 27:
+                        set d1 to advance_token(state)
+                        if get_token_type(peek_token(state)) == 59:
+                            set d2 to advance_token(state)
+                        set val to parse_expr(state and 6) + 0
+                        set uargs to create_list() + 0
+                        set ok to append_list(uargs and val)
+                        return make_node_call("string_trim" and uargs) + 0
+                # `the <field> of <obj>`
+                if nt == 27 && is_ident_word(state and "a") == 0 && is_ident_word(state and "an") == 0 && get_token_type(peek_token_at(state and 1)) == 59:
+                    set fname to get_token_value(advance_token(state))
+                    set d2 to advance_token(state) # of
+                    set obj to parse_expr(state and 6) + 0
+                    return make_node_field_access(obj and fname) + 0
+                # Optional article drop before another expression
+                set drop_art to 0
+                if nt == 46 || nt == 34 || nt == 36 || nt == 39 || nt == 60:
+                    set drop_art to 1
+                if nt == 27:
+                    set nw to string_lower(get_token_value(next_tok))
+                    if (nw equals "or" || nw equals "contains" || nw equals "joined" || nw equals "then" || nw equals "times") == 0:
+                        set drop_art to 1
+                if drop_art == 1:
+                    return parse_prefix(state) + 0
+            if (lw equals "length" || lw equals "count" || lw equals "size") && nt == 59:
+                set d to advance_token(state)
+                set target to parse_expr(state and 6) + 0
+                set largs to create_list() + 0
+                set ok to append_list(largs and target)
+                return make_node_call("ep_len" and largs) + 0
+            if lw equals "first":
+                set t1 to get_token_type(peek_token_at(state and 1))
+                if nt == 59 || nt == 55 || ((is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1) && (t1 == 59 || t1 == 55)):
+                    if is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1:
+                        set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    set lst to parse_expr(state and 6) + 0
+                    set gargs to create_list() + 0
+                    set ok to append_list(gargs and lst)
+                    set ok to append_list(gargs and (make_node_int(0) + 0))
+                    return make_node_call("get_list" and gargs) + 0
+            if lw equals "last":
+                set t1 to get_token_type(peek_token_at(state and 1))
+                if nt == 59 || nt == 55 || ((is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1) && (t1 == 59 || t1 == 55)):
+                    if is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1:
+                        set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    set lst to parse_expr(state and 6) + 0
+                    set gargs to create_list() + 0
+                    set ok to append_list(gargs and lst)
+                    return make_node_call("ep_list_last" and gargs) + 0
+            if lw equals "item" && (nt == 25 || nt == 27):
+                set t1 to get_token_type(peek_token_at(state and 1))
+                if t1 == 59 || t1 == 55:
+                    set idx_e to parse_expr(state and 6) + 0
+                    set d2 to advance_token(state)
+                    set lst to parse_expr(state and 6) + 0
+                    set gargs to create_list() + 0
+                    set ok to append_list(gargs and lst)
+                    set ok to append_list(gargs and idx_e)
+                    return make_node_call("get_list" and gargs) + 0
+            if lw equals "read":
+                if is_ident_word(state and "the") == 1 && is_ident_word_at(state and 1 and "file") == 1:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    set path to parse_expr(state and 6) + 0
+                    set rargs to create_list() + 0
+                    set ok to append_list(rargs and path)
+                    return make_node_call("read_file_content" and rargs) + 0
+                if is_ident_word(state and "file") == 1:
+                    set d1 to advance_token(state)
+                    set path to parse_expr(state and 6) + 0
+                    set rargs to create_list() + 0
+                    set ok to append_list(rargs and path)
+                    return make_node_call("read_file_content" and rargs) + 0
+                if is_ident_word(state and "a") == 1 && is_ident_word_at(state and 1 and "line") == 1:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    return make_node_call("read_line" and create_list() + 0) + 0
+                if is_ident_word(state and "a") == 1 && is_ident_word_at(state and 1 and "number") == 1:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    return make_node_call("read_int" and create_list() + 0) + 0
+            if lw equals "uppercase" && nt == 59:
+                set d to advance_token(state)
+                set val to parse_expr(state and 6) + 0
+                set uargs to create_list() + 0
+                set ok to append_list(uargs and val)
+                return make_node_call("string_upper" and uargs) + 0
+            if lw equals "lowercase" && nt == 59:
+                set d to advance_token(state)
+                set val to parse_expr(state and 6) + 0
+                set uargs to create_list() + 0
+                set ok to append_list(uargs and val)
+                return make_node_call("string_lower" and uargs) + 0
+            if lw equals "trimmed" && nt == 59:
+                set d to advance_token(state)
+                set val to parse_expr(state and 6) + 0
+                set uargs to create_list() + 0
+                set ok to append_list(uargs and val)
+                return make_node_call("string_trim" and uargs) + 0
+            if lw equals "call" && nt == 27:
+                set nw to string_lower(get_token_value(next_tok))
+                if (nw equals "or" || nw equals "contains" || nw equals "joined" || nw equals "then" || nw equals "times") == 0:
+                    set fn_name to get_token_value(advance_token(state))
+                    set cargs to parse_prose_arg_list(state) + 0
+                    return make_node_call(fn_name and cargs) + 0
+            if lw equals "ask":
+                set is_ask_m to 0
+                if nt == 27 && get_token_type(peek_token_at(state and 1)) == 3:
+                    set is_ask_m to 1
+                if is_ident_word(state and "the") == 1 && get_token_type(peek_token_at(state and 1)) == 27 && get_token_type(peek_token_at(state and 2)) == 3:
+                    set is_ask_m to 1
+                if is_ask_m == 1:
+                    set obj to parse_expr(state and 6) + 0
+                    set ok to expect_token_type(state and 3) # to
+                    set mname to get_token_value(advance_token(state))
+                    set margs to parse_prose_arg_list(state) + 0
+                    return make_node_method_call(obj and mname and margs) + 0
+
+        # Check for function call: name(args)
+        if nt == 23: # (
             set dummy to advance_token(state) # consume (
             set entered to enter_call_args(state)
             set args to create_list() + 0
@@ -1357,19 +2955,22 @@ define parse_prefix with state:
                     set nt3_type to get_token_type(next_tok3)
                     if nt3_type == 11 || nt3_type == 71: # and or comma
                         set dummy to advance_token(state)
-                        set arg to parse_expr(state and 0) + 0
-                        set ok to append_list(args and arg)
+                        if get_token_type(peek_token(state)) == 11:
+                            set dummy2 to advance_token(state)
+                        if get_token_type(peek_token(state)) == 24:
+                            set loop_args to 0
+                        else:
+                            set arg to parse_expr(state and 0) + 0
+                            set ok to append_list(args and arg)
                     else:
                         set loop_args to 0
             set left_call to leave_call_args(state)
             set ok to expect_token_type(state and 24) # )
             return make_node_call(name and args) + 0
         else:
-            # Check for enum variant creation: UpperCase with args or UpperCase(args)
+            # Check for enum variant creation: UpperCase with args
             if is_uppercase_start(name) == 1:
-                set next2 to peek_token(state)
-                set nt2 to get_token_type(next2)
-                if nt2 == 10: # with
+                if nt == 10: # with
                     set dummy to advance_token(state)
                     set entered to enter_call_args(state)
                     set vargs to create_list() + 0
@@ -1392,25 +2993,13 @@ define parse_prefix with state:
         set expr to parse_expr(state and 0) + 0
         set ok to expect_token_type(state and 24) # )
         return expr
-    
-    if t == 60: # range keyword
-        set ok to expect_token_type(state and 23) # (
-        set start_expr to parse_expr(state and 0) + 0
-        set ok to expect_token_type(state and 71) # comma  (or 'and')
-        set end_expr to parse_expr(state and 0) + 0
-        set ok to expect_token_type(state and 24) # )
-        set range_args to create_list() + 0
-        set ok to append_list(range_args and start_expr)
-        set ok to append_list(range_args and end_expr)
-        return make_node_call("range" and range_args) + 0
 
     display "Parser Error: Expected expression, found token type:"
     display t
     set ok to set_parser_error(state)
     return make_node_int(0) + 0
 
-# given x and y:
-#     body
+# given x and y: body  OR  given x, give back x * 2.
 define parse_closure with state:
     set params to create_list() + 0
     set next to peek_token(state)
@@ -1419,13 +3008,22 @@ define parse_closure with state:
         set p_name to get_token_value(p_tok)
         set p_node to create_list() + 0
         set ok to append_list(p_node and p_name)
-        set ok to append_list(p_node and 0) # not borrowed
+        set ok to append_list(p_node and 0)
         set ok to append_list(params and p_node)
         set p_loop to 1
         repeat while p_loop == 1:
-            set next_and to peek_token(state)
-            if get_token_type(next_and) == 11: # and
+            set nt to get_token_type(peek_token(state))
+            set cont to 0
+            if nt == 11: # and
+                set cont to 1
+            if nt == 71 && get_token_type(peek_token_at(state and 1)) == 27:
+                set t2 to get_token_type(peek_token_at(state and 2))
+                if t2 == 71 || t2 == 11 || t2 == 22:
+                    set cont to 1
+            if cont == 1:
                 set dummy to advance_token(state)
+                if get_token_type(peek_token(state)) == 11:
+                    set d2 to advance_token(state)
                 set p_tok to advance_token(state)
                 set p_name to get_token_value(p_tok)
                 set p_node to create_list() + 0
@@ -1434,28 +3032,42 @@ define parse_closure with state:
                 set ok to append_list(params and p_node)
             else:
                 set p_loop to 0
+    if get_token_type(peek_token(state)) == 71: # comma inline prose closure
+        set d to advance_token(state)
+        set body to parse_inline_prose_body(state) + 0
+        return make_node_closure(params and body)
     set ok to expect_token_type(state and 22) # :
     set ok to skip_newlines(state)
-    # Check if body is indented block or single expression
     set next to peek_token(state)
     if get_token_type(next) == 29: # INDENT — block body
         set body to parse_block(state) + 0
     else:
-        # Single expression body
-        set single to parse_statement(state) + 0
         set body to create_list() + 0
-        set ok to append_list(body and single)
+        set ok to parse_statement_into(state and body and 0)
     return make_node_closure(params and body)
 
-# create StructName:
-#     field_name is expr
+# create StructName: (indented) OR create [a|an] StructName [with f1 v1, f2 v2]
 define parse_struct_create with state:
+    if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1) && get_token_type(peek_token_at(state and 1)) == 27:
+        set da to advance_token(state)
     set tok_name to advance_token(state)
     set struct_name to get_token_value(tok_name)
+    # Optional generic type args: of T [and U]
+    if get_token_type(peek_token(state)) == 59: # of
+        set d to advance_token(state)
+        set dt1 to parse_type_name(state)
+        set gloop to 1
+        repeat while gloop == 1:
+            if get_token_type(peek_token(state)) == 11:
+                set d2 to advance_token(state)
+                set dt2 to parse_type_name(state)
+            else:
+                set gloop to 0
+    if get_token_type(peek_token(state)) != 22: # inline prose create
+        return parse_inline_struct_create(state and struct_name)
     set ok to expect_token_type(state and 22) # :
     set ok to skip_newlines(state)
     set fields to create_list() + 0
-    # Check if next is INDENT (block-style create)
     set next to peek_token(state)
     if get_token_type(next) == 29: # INDENT
         set ok to expect_token_type(state and 29)
@@ -1466,7 +3078,7 @@ define parse_struct_create with state:
             if tok_t == 30 || tok_t == 31:
                 set cf_loop to 0
             else:
-                if tok_t == 28:
+                if tok_t == 28 || tok_t == 76:
                     set dummy to advance_token(state)
                 else:
                     set fname_tok to advance_token(state)

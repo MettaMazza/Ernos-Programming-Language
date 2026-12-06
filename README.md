@@ -18,7 +18,24 @@
 
 ## What is Ernos?
 
-Ernos is a **compiled, statically-typed, memory-safe programming language** that reads like plain English. It compiles to optimized native binaries via C with performance equivalent to hand-written C code.
+Ernos is a **compiled, statically-typed, memory-safe programming language** that reads like plain English — from classic indented blocks all the way to **Fluid Prose English** sentences and paragraphs with zero colons, zero indentation, and no boilerplate `main`. It compiles to optimized native binaries via C with performance equivalent to hand-written C code.
+
+```ernos
+# Fluid Prose English — zero colons, zero indentation, implicit main
+A Pastry has a name as Text, a price as Number, and a stock as Number.
+
+To sell on a Pastry with qty as Number returning Number.
+If self's stock is below qty, give back 0.
+Decrease self's stock by qty.
+Give back qty * the price of self.
+Done.
+
+Remember croissant is a new Pastry with name "Croissant", price 350, and stock 6.
+Let total be ask croissant to sell with 2.
+Say "Total: " joined with total joined with " cents (" joined with croissant's stock joined with " left)".
+```
+
+Classic indented-colon syntax remains 100% supported alongside Fluid Prose:
 
 ```ernos
 define factorial with n as Int returning Int:
@@ -32,29 +49,30 @@ define main:
     return 0
 ```
 
-**No curly braces. No semicolons. No noise.** Just code that reads like instructions.
+**No curly braces. No noise.** Write natural English prose or clean indented blocks — both compile through the exact same type checker, borrow checker, optimizer, and native C backend in both `ernos` and `epc`.
 
 ### The headline: Ernos compiles itself, with no Rust in the loop
 
 Ernos ships **two** complete compilers for the same language:
 
-- **`ernos`** — the reference compiler, written in Rust (~30k lines).
+- **`ernos`** — the reference compiler, written in Rust (~32.7k lines).
 - **`epc`** — the self-hosted compiler, **written entirely in Ernos** (`ep_lexer.ep`, `ep_parser.ep`, `ep_check.ep`, `ep_optimizer.ep`, `ep_codegen.ep`, `epc.ep`).
 
-`epc` compiles **every one of the 55 runnable primary test programs**, rejects **all 12** compile-error tests through its own semantic checker, and — compiling its own source — reaches a **byte-identical fixpoint** (`gen2 == gen3`). A frozen C snapshot (`bootstrap/epc_bootstrap.c`) means the whole toolchain rebuilds from **clang alone** — no Rust, no `cargo`, no bootstrap chicken-and-egg. This is verified end-to-end on every change, **with zero disclosed caveats**.
+`epc` compiles **every one of the 55 runnable primary test programs**, passes all **12/12 Fluid Prose ASan/UBSan parity tests**, rejects **all 12** compile-error tests through its own semantic checker, and — compiling its own source — reaches a **byte-identical fixpoint** (`gen2 == gen3`). A frozen C snapshot (`bootstrap/epc_bootstrap.c`) means the whole toolchain rebuilds from **clang alone** — no Rust, no `cargo`, no bootstrap chicken-and-egg. This is verified end-to-end on every change, **with zero disclosed caveats**.
 
 > `clang bootstrap/epc_bootstrap.c -o epc && ./epc epc.ep` → a working compiler that recompiles itself and passes the full suite.
 
 ### See the whole language in one program
 
-[`examples/bakery.ep`](examples/bakery.ep) — **The Plainville Bakery** — is a day-in-the-life simulation that exercises every major feature in ~300 lines of plain English: structs + methods, traits, enums + pattern matching, `try`/Result error handling, closures, a custom iterator, async ovens on the event loop, spawned worker threads with channels, floats, f-strings, maps, file I/O, SHA-256 receipts, and a plain-English insertion sort.
+- [`examples/bakery.ep`](examples/bakery.ep) — **The Plainville Bakery** — exercises every major feature in ~300 lines of classic plain English: structs + methods, traits, enums + pattern matching, `try`/Result error handling, closures, a custom iterator, async ovens on the event loop, spawned worker threads with channels, floats, f-strings, maps, file I/O, SHA-256 receipts, and insertion sort.
+- [`examples/bakery_prose.ep`](examples/bakery_prose.ep) — **The Plainville Bakery (Fluid Prose Edition)** — zero colons, zero indentation, pure Inform 7–style English sentences and paragraphs (structs, enums, flat `Check`/`When`/`Otherwise`/`Done`, possessives, lists, loops, string ops, file I/O, and implicit `main`).
 
 ```bash
-./target/release/ernos examples/bakery.ep && ./examples/bakery   # reference compiler
-./epc examples/bakery.ep && ./examples/bakery                    # self-hosted compiler
+./target/release/ernos examples/bakery_prose.ep && ./examples/bakery_prose
+./epc examples/bakery_prose.ep && ./examples/bakery_prose
 ```
 
-Both compilers produce **byte-identical output** for it — CI proves that on every push.
+Both compilers produce **byte-identical output** for both demos.
 
 ```ernos
 define sell on Pastry with qty as Int returning Outcome:
@@ -341,16 +359,16 @@ Source (.ep)
 
 > **Note:** The codegen phase performs additional ownership checks (use-after-move, borrow violations) as a safety net alongside the dedicated borrow checker. Both must pass for compilation to succeed.
 
-### Reference compiler (Rust) — `~30,800` lines across 27 modules
+### Reference compiler (Rust) — `~32,700` lines across 27 modules
 
 | File | Lines | Description |
 |------|-------|-------------|
-| `src/lexer.rs` | 941 | Tokenizer with indentation tracking, exact numeric parsing, contextual aliases |
-| `src/parser.rs` | 1,643 | Recursive-descent parser with Pratt precedence |
-| `src/type_check.rs` | 2,087 | Type inference via unification (HM-style; no let-generalization) |
+| `src/lexer.rs` | 1,033 | Tokenizer with indentation, blank-line paragraphs, possessives, sentence periods, contextual aliases |
+| `src/parser.rs` | 3,410 | Recursive-descent + Pratt parser supporting both classic indented syntax and Fluid Prose English v1 |
+| `src/type_check.rs` | 2,091 | Type inference via unification (HM-style; no let-generalization) |
 | `src/borrow_check.rs` | 862 | Ownership, NLL borrowing, iterator invalidation, Send/Sync analysis |
 | `src/optimizer.rs` | 1,663 | Constant folding, DCE, CSE, LICM, inlining, loop unrolling |
-| `src/codegen.rs` | 4,263 | C code generation (runtime lives in `runtime/`, embedded via `include_str!`) |
+| `src/codegen.rs` | 4,279 | C code generation (runtime lives in `runtime/`, embedded via `include_str!`) |
 | `src/llvm_codegen.rs` | 76 | LLVM IR backend (via `clang -emit-llvm`) |
 | `src/lsp.rs` | 1,198 | Language Server Protocol implementation |
 | `src/diagnostics.rs` | 382 | Rich error reporting with ANSI colors |
@@ -371,14 +389,14 @@ Source (.ep)
 | `src/emit_python.rs` | 646 | Ernos → Python emitter |
 | `src/arm64.rs` | 264 | ARM64 machine-code encoder |
 | `src/ast.rs` | 199 | Shared abstract syntax tree definitions |
-| `src/token.rs` | 105 | Token and source-span definitions |
-| **Total** | **30,785** | |
+| `src/token.rs` | 109 | Token and source-span definitions |
+| **Total** | **32,668** | |
 
 ### Shared C runtime — one source of truth, embedded by both compilers
 
 | File | Lines | Description |
 |------|-------|-------------|
-| `runtime/ep_runtime.c` | 5,092 | Generational GC (precise STW + conservative stack scan, `EP_OBJ_ENUM`/`EP_OBJ_CLOSURE` tracing, write barriers, OOM-guarded allocators), pointer-safe object accessors, coroutine/`EpFuture` scheduler, TCP/HTTP, SQLite, pure-C SHA-256/MD5/HMAC, FFI |
+| `runtime/ep_runtime.c` | 5,142 | Generational GC (precise STW + conservative stack scan, `EP_OBJ_ENUM`/`EP_OBJ_CLOSURE` tracing, write barriers, OOM-guarded allocators), pointer-safe object accessors, fluid prose helpers (`ep_len`, `ep_list_last`, `ep_join_text`), coroutine/`EpFuture` scheduler, TCP/HTTP, SQLite, pure-C SHA-256/MD5/HMAC, FFI |
 | `runtime/ep_builtins.c` | 235 | Builtin registration glue |
 
 The reference compiler embeds this via `include_str!`; the self-hosted compiler embeds the **byte-for-byte same source** through the generated `ep_runtime_gen.ep` (regenerate with `tools/gen_runtime_ep.ep`). Both compilers therefore emit the identical GC, accessors, and allocators — there is no "runtime drift" between them.
@@ -389,17 +407,17 @@ The reference compiler embeds this via `include_str!`; the self-hosted compiler 
 
 This is the part most languages never finish. Ernos does — and proves it on every commit.
 
-### The self-hosted compiler (`epc`) — written in Ernos, ~8,000 source lines plus generated runtime
+### The self-hosted compiler (`epc`) — written in Ernos, ~9,700 source lines plus generated runtime
 
 | File | Lines | Description |
 |------|-------|-------------|
-| `ep_lexer.ep` | 835 | Lexer — indentation, f-string desugaring, scientific floats, English keyword aliases |
-| `ep_parser.ep` | 1,510 | Parser — full grammar, `import "x" as alias`, traits, enums, closures, unary negation |
-| `ep_check.ep` | 695 | Semantic checker — reserved-name shadowing, Send-safety (borrows & borrow vars), iterator invalidation, list homogeneity, variable/return/argument/enum-variant type checking |
+| `ep_lexer.ep` | 918 | Lexer — indentation, blank-line paragraphs, possessives, sentence periods, f-string desugaring, scientific floats, English keyword aliases |
+| `ep_parser.ep` | 3,122 | Parser — full classic + Fluid Prose English v1 grammar, implicit `main`, `import`/`use` aliases, traits, enums, closures, unary negation |
+| `ep_check.ep` | 702 | Semantic checker — reserved-name shadowing, Send-safety (borrows & borrow vars), iterator invalidation, list homogeneity, variable/return/argument/enum-variant type checking |
 | `ep_optimizer.ep` | 132 | Integer literal constant folding (overflow-guarded) |
-| `ep_codegen.ep` | 4,388 | C code generator — closures, IEEE-754 floats, traits, iterator protocol, `try`/Result, coroutine async, GC-rooted temporaries, globals |
+| `ep_codegen.ep` | 4,399 | C code generator — closures, IEEE-754 floats, traits, iterator protocol, `try`/Result, coroutine async, GC-rooted temporaries, globals |
 | `epc.ep` | 396 | Compiler driver — module flattening, canonical `realpath` import deduplication, aliased imports, `-O2` builds, `test`/`check` subcommands |
-| `ep_runtime_gen.ep` | 5,514 | Generated: emits the shared C runtime verbatim |
+| `ep_runtime_gen.ep` | 5,569 | Generated: emits the shared C runtime verbatim |
 
 The self-hosted pipeline is a full `lex → parse → **check** → **optimize** → codegen`, not just a lex/parse/emit skeleton.
 
@@ -407,10 +425,11 @@ The self-hosted pipeline is a full `lex → parse → **check** → **optimize**
 
 | Gate | Result | Verified by |
 |------|--------|-------------|
-| Rust unit tests | **49 / 49** | `cargo test --release` |
+| Rust unit tests | **53 / 53** | `cargo test --release` |
 | Reference-compiler suite | **84 / 84** | `./run_tests.sh` |
 | Self-hosted parity (runnable programs `epc` compiles + runs correctly) | **55 / 55** | `bash tests/run_epc_parity.sh` |
 | Compile-error gate (programs `epc`'s checker must reject) | **12 / 12**, 0 wrongly accepted | `bash tests/run_epc_parity.sh` |
+| Fluid Prose English ASan/UBSan parity gate (both compilers, incl. `bakery_prose.ep`) | **12 / 12** | `bash tests/run_prose_gate.sh` |
 | Differential suite (both compilers agree on 43 adversarial programs) | **43 / 43** | `bash tests/run_differential.sh` |
 | ASan/UBSan adversarial audit probes (both compilers, memory + type + optimizer + runtime) | **25 / 25** | `bash tests/run_audit_probes.sh` |
 | 3-stage self-compilation fixpoint (`gen2 == gen3`, byte-identical) | **OK** | `bash tests/run_fixpoint.sh` |
@@ -442,9 +461,10 @@ The Rust compiler builds the same self-hosted compiler and remains the home of t
 ## The Test Matrix
 
 ```bash
-cargo test --release             # Rust unit tests:                49/49
+cargo test --release             # Rust unit tests:                53/53
 ./run_tests.sh                   # reference (Rust) compiler:      84/84
 bash tests/run_epc_parity.sh     # self-hosted: 55/55 runnable + 12/12 rejections
+bash tests/run_prose_gate.sh     # 12/12 Fluid Prose ASan/UBSan parity (ernos + epc)
 bash tests/run_differential.sh   # both compilers agree on 43 adversarial programs
 bash tests/run_audit_probes.sh   # 25/25 ASan/UBSan adversarial probes (ernos + epc)
 bash tests/run_stdlib_gate.sh    # stdlib coherence + all linkable modules

@@ -22,6 +22,9 @@ Ernos is a statically-typed, compiled programming language with plain English sy
 12. [Imports & Modules](#12-imports--modules)
 13. [Standard Library](#13-standard-library)
 14. [Compilation](#14-compilation)
+15. [Iterator Protocol](#15-iterator-protocol)
+16. [Doc Comments & API Documentation](#16-doc-comments--api-documentation)
+17. [Fluid Prose English (Inform 7 Style)](#17-fluid-prose-english-inform-7-style)
 
 ---
 
@@ -618,6 +621,62 @@ Use the `doc` CLI subcommand to automatically scan files and compile markdown AP
 ```bash
 ernos doc my_program.ep -o api_docs.md
 ```
+
+---
+
+## 17. Fluid Prose English (Inform 7 Style)
+
+Ernos supports a **fully backwards-compatible Fluid Prose English** surface syntax alongside its classic indented-colon syntax, implemented identically in both `ernos` (Rust) and `epc` (self-hosted). Programs can be written in natural English sentences and paragraphs — with **no colons, no indentation, and no boilerplate `define main:` required**.
+
+### Implicit Top-Level Scripts
+
+Executable English prose at the top level automatically synthesizes `main` (returning `0` if no explicit return is present). Explicit `define main:` and `To start.` remain supported.
+
+```ernos
+Say "Hello from Fluid Prose Ernos!".
+Let total be 10.
+Add 5 to total.
+Say "Total is " joined with total.
+```
+
+### Sentence & Block Structure
+
+Three equivalent clause/block forms work uniformly across `To`, `If`, `Unless`, `While`, `Until`, `Repeat`, `For`, and `Check`:
+
+| Form | Example | Ends With |
+|------|---------|-----------|
+| **Inline comma clause** | `If stock is zero, say "Empty."; set ok to no.` | Period `.` (clauses chained with `;`, `, then`, or `and then`) |
+| **Flat prose block** | `If stock is below 5.` … `Otherwise.` … `Done.` | `Done.`, `End.`, `End if.`, or `That is all.` |
+| **Paragraph `To` rule** | `To greet with name as Text.` … *(blank line)* | Blank line or `Done.` / `End.` |
+| **Classic indented block** | `if stock < 5:` *(indented)* | Dedent |
+
+### Declarations & English Type Names
+
+English type aliases normalize automatically to Ernos core types (`Number`/`Whole`/`Integer` → `Int`, `Decimal`/`Real` → `Float`, `Text`/`String` → `Str`, `Flag`/`Boolean`/`Truth` → `Bool`, `List [of T]` → `List`, `Map`/`Table`/`Dictionary` → `Int`):
+
+```ernos
+A Pastry has a name as Text, a price as Number, and a stock as Number.
+A Payment can be Cash, or Card with last_four as Text.
+
+To sell on a Pastry with qty as Number returning Number.
+If self's stock is below qty, give back 0.
+Decrease self's stock by qty.
+Give back qty * the price of self.
+Done.
+
+To double with n as Number returning Number, give back n * 2.
+```
+
+### Natural Verbs, Possessives, Predicates & Collections
+
+- **Assignment & mutation**: `Let x be 5.`, `Remember x is 5.`, `Change x to 8.`, `Put 8 into x.`, `Add 3 to x.`, `Increase x by 3.`, `Subtract 2 from x.`, `Decrease x by 2.`, `Multiply x by 4.`, `Divide x by 2.`
+- **Output & I/O**: `Say expr.`, `Show expr.`, `Print expr.`, `Write text to the file "out.txt".`, `read the file "out.txt"`, `the contents of the file "out.txt"`, `read a line`, `read a number`.
+- **Field access & creation**: `a new Pastry with name "Croissant", price 350, and stock 6`, `croissant's stock`, `the price of croissant`, `w's inner's code`.
+- **Lists & strings**: `a list of "a", "b", and "c"`, `an empty list`, `an empty map`, `Append x to list.`, `Put x into the list xs.`, `Remove the item 1 from xs.`, `the length of xs` (`count`/`size`/`number of items in`), `the first item of xs`, `the last item of xs`, `the item 1 of xs`, `a joined with b`, `text contains "sub"`, `the uppercase of s`, `the lowercase of s`, `the trimmed s`.
+- **Control flow & predicates**: `Unless cond, ...`, `Until cond. ... Done.`, `Repeat 5 times, ...`, `For each n from 1 to 10, ...`, `Check x. When Cash, ... When Card with d, ... Otherwise, ... Done.`, `When x is Cash, ...`, `is [not] empty|even|odd|positive|negative|zero|above|over|below|under`, `and` / `or` inside conditions, `yes` / `no` booleans, `Stop.` (`break`), `Skip.` (`continue`), `Give back expr.` (`return`).
+- **Calls & imports**: `Call fn with a and b.`, `Run fn with a, b.`, `Ask obj to method with a.`, `Use "math".`, `Include "string" as s.`
+
+All new prose words are matched contextually so existing variables named `a`, `the`, `add`, `count`, `done`, `end`, `say`, `item`, or `times` continue to work without conflict. See [`examples/bakery_prose.ep`](examples/bakery_prose.ep) for a complete end-to-end program.
 
 ---
 

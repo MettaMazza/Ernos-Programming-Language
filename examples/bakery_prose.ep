@@ -1,0 +1,106 @@
+# ═══════════════════════════════════════════════════════════════════
+#  The Plainville Bakery — Fluid Prose English Edition
+#
+#  Zero colons. Zero indentation. Pure natural English sentences and
+#  paragraphs that compile straight to native C via both `ernos` and `epc`.
+#
+#  Compile and run (identical output on both compilers):
+#      ./target/release/ernos examples/bakery_prose.ep && ./examples/bakery_prose
+#      ./epc examples/bakery_prose.ep && ./examples/bakery_prose
+# ═══════════════════════════════════════════════════════════════════
+
+A Pastry has a name as Text, a price as Number, and a stock as Number.
+A Payment can be Cash, or Card with last_four as Text.
+A SaleOutcome can be Sold with total as Number, or Refused with reason as Text.
+
+To describe on a Pastry returning Text.
+Give back self's name joined with " (" joined with self's price joined with " cents, " joined with self's stock joined with " left)".
+
+To sell on a Pastry with qty as Number returning SaleOutcome.
+If qty is below 1, give back Refused with "must order at least one".
+If self's stock is below qty, give back Refused with "not enough left in the case".
+Decrease self's stock by qty.
+Give back Sold with qty * the price of self.
+Done.
+
+To label_payment with p as Payment returning Text.
+Check p.
+When Cash, give back "cash".
+When Card with digits, give back "card ending " joined with digits.
+Otherwise, give back "other".
+Done.
+
+To loyalty_points with visits as Number returning Number.
+If visits is below 2, give back visits.
+Give back loyalty_points(visits - 1) + loyalty_points(visits - 2).
+Done.
+
+To announce with headline as Text, say "=== " joined with the uppercase of headline joined with " ===".
+
+# ─── Opening time (implicit top-level script, no `define main:` needed) ───
+
+Call announce with "the plainville bakery".
+
+Remember croissant is a new Pastry with name "Croissant", price 350, and stock 6.
+Remember scone is a new Pastry with name "Scone", price 275, and stock 4.
+
+Say "In the case this morning:".
+Say "  " joined with ask croissant to describe.
+Say "  " joined with ask scone to describe.
+
+Let menu be a list of "Croissant", "Scone", and "Brioche".
+Append "Cinnamon Roll" to menu.
+Say "Menu count: " joined with the length of menu.
+Say "First on menu: " joined with the first item of menu.
+Say "Second on menu: " joined with the item 1 of menu.
+Say "Last on menu: " joined with the last item of menu.
+
+If menu is not empty and the length of menu is even, say "The display case is balanced.".
+Otherwise, say "The display case has an odd count.".
+
+Unless croissant's stock is zero, say "Fresh croissants are ready.".
+
+Let first_sale be ask croissant to sell with 2.
+Check first_sale.
+When Sold with total, say "Sold 2 croissants for " joined with total joined with " cents."; say "Remaining croissants: " joined with croissant's stock.
+When Refused with reason, say "Refused: " joined with reason.
+Done.
+
+Let greedy_sale be ask scone to sell with 9.
+Check greedy_sale.
+When Sold with total, say "Unexpected sale: " joined with total.
+When Refused with reason, say "Refused scone order: " joined with reason.
+Done.
+
+Increase scone's stock by 2.
+Decrease the stock of scone by 1.
+Say "Scones after restock: " joined with the stock of scone.
+
+Let pay1 be a Card with "4242".
+Let pay2 be a Cash.
+Say "First payment: " joined with call label_payment with pay1.
+Say "Second payment: " joined with call label_payment with pay2.
+
+Let tips be 0.
+Repeat 3 times, increase tips by 25.
+If tips is over 50, say "Generous tip jar!"; add 10 to tips.
+Say "Tip jar total: " joined with tips.
+
+Let bonus be 0.
+For each n from 1 to 5, add n to bonus.
+Say "Staff bonus points (1..5): " joined with bonus.
+
+Let oven_temp be 190.
+Until oven_temp is at least 220.
+Increase oven_temp by 10.
+Done.
+Say "Oven ready at: " joined with oven_temp.
+
+Let greeting be the trimmed "   Fresh Bread Daily   ".
+If the lowercase of greeting contains "bread", say "Sign reads: " joined with greeting.
+
+Say "Loyalty points at visit 10: " joined with loyalty_points(10).
+
+Write "Plainville Bakery Receipt: " joined with tips to the file "/tmp/ernos_bakery_prose_receipt.txt".
+Let saved_receipt be read the file "/tmp/ernos_bakery_prose_receipt.txt".
+Say "Saved receipt -> " joined with saved_receipt.

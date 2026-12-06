@@ -1868,6 +1868,9 @@ long long channel_select(long long channels_list, long long timeout_ms);
 long long ep_auto_to_string(long long val);
 long long ep_float_to_string(long long bits);
 long long ep_realpath(long long path_ptr);
+long long ep_len(long long val);
+long long ep_list_last(long long list_ptr);
+long long ep_join_text(long long a, long long b);
 
 typedef struct EpChannel_ {
     long long* data;
@@ -4866,6 +4869,53 @@ long long ep_random_int(long long min, long long max) {
         ep_secure_random_bytes((unsigned char*)&r, sizeof(r));
     } while (r >= limit);
     return min + (long long)(r % range);
+}
+
+/* Fluid-English polymorphic length across Lists, Maps, and Strings (GC or static). */
+long long ep_len(long long val) {
+    if (val == 0) return 0;
+    EpGCObject* obj = ep_gc_find((void*)val);
+    if (obj) {
+        if (obj->kind == EP_OBJ_LIST) return ((EpList*)val)->length;
+        if (obj->kind == EP_OBJ_MAP) return ((EpMap*)val)->size;
+        if (obj->kind == EP_OBJ_STRING) return (long long)strlen((const char*)val);
+        return 0;
+    }
+    unsigned char first_byte = 0;
+    if ((unsigned long long)val >= 4096ULL && ep_safe_probe_byte((uintptr_t)val, &first_byte)) {
+        return (long long)strlen((const char*)val);
+    }
+    return 0;
+}
+
+/* Safe last-element accessor for lists without evaluating the list expression twice. */
+long long ep_list_last(long long list_ptr) {
+    if (list_ptr == 0) return 0;
+    EpList* list = (EpList*)list_ptr;
+    if (list->length <= 0) return 0;
+    return list->data[list->length - 1];
+}
+
+/* Concatenate two values as text (auto-formatting numbers or strings safely). */
+long long ep_join_text(long long a, long long b) {
+    long long sa = ep_auto_to_string(a);
+    ep_gc_push_root(&sa);
+    long long sb = ep_auto_to_string(b);
+    ep_gc_push_root(&sb);
+    const char* ca = sa ? (const char*)sa : "";
+    const char* cb = sb ? (const char*)sb : "";
+    size_t la = strlen(ca);
+    size_t lb = strlen(cb);
+    char* out = (char*)malloc(la + lb + 1);
+    if (!out) {
+        ep_gc_pop_roots(2);
+        return (long long)"";
+    }
+    memcpy(out, ca, la);
+    memcpy(out + la, cb, lb + 1);
+    ep_gc_register(out, EP_OBJ_STRING);
+    ep_gc_pop_roots(2);
+    return (long long)out;
 }
 
 // JSON built-in functions

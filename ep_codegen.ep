@@ -795,6 +795,8 @@ define usage_promote_call with name and args and var_keys and var_values:
         set new_t to 4
     if n equals "pop_list":
         set new_t to 4
+    if n equals "ep_list_last":
+        set new_t to 4
     if n equals "map_insert":
         set new_t to 4
     if n equals "map_get_val":
@@ -1067,6 +1069,9 @@ define analyze_return_types with state and program:
     set ok to map_put(keys and values and "ep_http_request" and 3)
     set ok to map_put(keys and values and "ep_sleep_ms" and 1)
     set ok to map_put(keys and values and "ep_realpath" and 3)
+    set ok to map_put(keys and values and "ep_len" and 1)
+    set ok to map_put(keys and values and "ep_list_last" and 1)
+    set ok to map_put(keys and values and "ep_join_text" and 3)
     set ok to map_put(keys and values and "ep_sha256" and 3)
     set ok to map_put(keys and values and "ep_md5" and 3)
     set ok to map_put(keys and values and "ep_sha1" and 3)
@@ -1869,6 +1874,8 @@ define gen_statement with state and stmt and var_keys and var_values:
             if callee equals "get_list":
                 set is_any_call to 1
             if callee equals "pop_list":
+                set is_any_call to 1
+            if callee equals "ep_list_last":
                 set is_any_call to 1
             if callee equals "map_get_val":
                 set is_any_call to 1
@@ -4134,23 +4141,7 @@ define generate_c with program and is_test_mode:
         set ok to emit(state and ml)
         set ci to ci + 1
     set ok to emit(state and "}\n")
-    set ok to emit(state and "void __ep_init_constants(void) {\n")
-    set ok to emit(state and "    ep_gc_mark_globals_major = __ep_mark_globals_major;\n")
-    set ok to emit(state and "    ep_gc_mark_globals_minor = __ep_mark_globals_minor;\n")
-    set gk to create_list()
-    set gv to create_list()
-    set ci to 0
-    repeat while ci < const_n:
-        set cstmt to get_list(constants and ci)
-        set ival to gen_expr(state and get_list(cstmt and 2) and gk and gv)
-        set il to "    "
-        set il to string_concat(il and cg_sanitize_name(get_list(cstmt and 1)))
-        set il to string_concat(il and " = ")
-        set il to string_concat(il and ival)
-        set il to string_concat(il and ";\n")
-        set ok to emit(state and il)
-        set ci to ci + 1
-    set ok to emit(state and "}\n")
+    set ok to emit(state and "void __ep_init_constants(void);\n")
 
     # Emit FFI external prototypes
     set externals to get_list(program and 2)
@@ -4293,6 +4284,26 @@ define generate_c with program and is_test_mode:
     set out_lines to get_list(state and 0)
     set closure_slot to length_list(out_lines)
     set ok to emit(state and "\n/* EP_CLOSURE_BODIES */\n")
+
+    # Emit __ep_init_constants() after prototypes and closure bodies so top-level
+    # initializers may call user functions or capture/define closures.
+    set ok to emit(state and "void __ep_init_constants(void) {\n")
+    set ok to emit(state and "    ep_gc_mark_globals_major = __ep_mark_globals_major;\n")
+    set ok to emit(state and "    ep_gc_mark_globals_minor = __ep_mark_globals_minor;\n")
+    set gk to create_list()
+    set gv to create_list()
+    set ci to 0
+    repeat while ci < const_n:
+        set cstmt to get_list(constants and ci)
+        set ival to gen_expr(state and get_list(cstmt and 2) and gk and gv)
+        set il to "    "
+        set il to string_concat(il and cg_sanitize_name(get_list(cstmt and 1)))
+        set il to string_concat(il and " = ")
+        set il to string_concat(il and ival)
+        set il to string_concat(il and ";\n")
+        set ok to emit(state and il)
+        set ci to ci + 1
+    set ok to emit(state and "}\n")
 
     # Reset spawn index
     set dummy to set_codegen_spawn_index(state and 0)

@@ -162,7 +162,7 @@ define lex_string_body with source and pos0 and source_len and tokens and curren
                         repeat while ei < et_len:
                             set et to get_list(expr_tokens and ei)
                             set ett to get_token_type(et)
-                            if ett != 28 && ett != 29 && ett != 30 && ett != 31:
+                            if ett != 28 && ett != 29 && ett != 30 && ett != 31 && ett != 76:
                                 set okc to append_list(tokens and et)
                             set ei to ei + 1
                         set t9 to create_token(24 and ")" and current_line and col) + 0
@@ -234,6 +234,42 @@ define lex_string_body with source and pos0 and source_len and tokens and curren
     set okr3 to append_list(res and err)
     return res
 
+define lex_is_stmt_start with tokens:
+    set tlen to length_list(tokens)
+    if tlen == 0:
+        return 1
+    set lt to get_token_type(get_list(tokens and tlen - 1))
+    if lt == 28 || lt == 76 || lt == 29 || lt == 30 || lt == 22 || lt == 73 || lt == 74:
+        return 1
+    return 0
+
+define lex_next_nonspace_char with source and start_pos and source_len:
+    set p to start_pos
+    repeat while p < source_len:
+        set ch to get_character(source and p)
+        if ch == 32 || ch == 9:
+            set p to p + 1
+        else:
+            return ch
+    return 0
+
+define lex_is_title_stmt_kw with w:
+    if w equals "define" || w equals "describe" || w equals "set" || w equals "let":
+        return 1
+    if w equals "if" || w equals "else" || w equals "return" || w equals "give":
+        return 1
+    if w equals "display" || w equals "show" || w equals "print" || w equals "repeat":
+        return 1
+    if w equals "loop" || w equals "while" || w equals "for" || w equals "import":
+        return 1
+    if w equals "spawn" || w equals "send" || w equals "check" || w equals "break":
+        return 1
+    if w equals "stop" || w equals "continue" || w equals "skip" || w equals "implement":
+        return 1
+    if w equals "external" || w equals "async":
+        return 1
+    return 0
+
 # Match two consecutive words `w1 w2` starting at `pos`; returns the position
 # after w2 (or 0). Used for `is <w1> <w2>` comparison phrases.
 define lex_is_phrase2 with source and pos and w1 and w2:
@@ -256,6 +292,7 @@ define tokenize_source with source:
     set ok to append_list(indent_stack and 0)
     
     set at_line_start to 1
+    set saw_comment_on_line to 0
     
     repeat while pos is less than source_len:
         # 1. Process line indentation at start of lines
@@ -319,23 +356,27 @@ define tokenize_source with source:
                     if c == 13 && get_character(source and pos) == 10:
                         set pos to pos + 1
                     
-                    # Emit TOK_NEWLINE (28) if the last token wasn't already a newline
+                    # Emit TOK_NEWLINE (28) if the last token wasn't already a newline/blank,
+                    # or TOK_BLANK_LINE (76) on a genuinely empty line (no comment on that line).
                     set tokens_len to length_list(tokens)
-                    set should_emit_nl to 1
                     if tokens_len > 0:
                         set last_tok to get_list(tokens and tokens_len - 1)
-                        if get_token_type(last_tok) == 28:
-                            set should_emit_nl to 0
-                    
-                    if should_emit_nl == 1 && tokens_len > 0:
-                        set tok to create_token(28 and "\n" and current_line and current_col) + 0
-                        set ok to append_list(tokens and tok)
+                        set last_t to get_token_type(last_tok)
+                        if last_t != 28 && last_t != 76:
+                            set tok to create_token(28 and "\n" and current_line and current_col) + 0
+                            set ok to append_list(tokens and tok)
+                        else:
+                            if last_t == 28 && saw_comment_on_line == 0:
+                                set btok to create_token(76 and "\n\n" and current_line and current_col) + 0
+                                set ok to append_list(tokens and btok)
                         
+                    set saw_comment_on_line to 0
                     set current_line to current_line + 1
                     set current_col to 1
                     set at_line_start to 1
                 else:
                     if c == 35: # comment character '#'
+                        set saw_comment_on_line to 1
                         set pos to pos + 1
                         repeat while pos < source_len && get_character(source and pos) != 10 && get_character(source and pos) != 13:
                             set pos to pos + 1
@@ -397,11 +438,25 @@ define tokenize_source with source:
                                 set id_len to pos - id_start
                                 set id_str to substring(source and id_start and id_len)
                                 
-                                # Match keywords
+                                # Match keywords (supporting Title-cased prose statement keywords)
                                 set tok_type to 27 # Default to TOK_IDENTIFIER = 27
                                 set is_multi_phrase to 0
+                                set stmt_start to lex_is_stmt_start(tokens)
+                                set next_ns to lex_next_nonspace_char(source and pos and source_len)
+                                set kw_word to id_str
+                                set skip_kw_match to 0
+                                set first_ch to get_character(id_str and 0)
+                                if first_ch > 64 && first_ch < 91:
+                                    if stmt_start == 1 && next_ns != 40:
+                                        set low_w to string_lower(id_str)
+                                        if lex_is_title_stmt_kw(low_w) == 1:
+                                            set kw_word to low_w
+                                        else:
+                                            set skip_kw_match to 1
+                                    else:
+                                        set skip_kw_match to 1
                                 
-                                if "multiplied" equals id_str:
+                                if skip_kw_match == 0 && "multiplied" equals kw_word:
                                     set next_p to match_next_word(source and pos and "by")
                                     if next_p > 0:
                                         set tok_type to 14 # TOK_MULTIPLY = 14
@@ -410,8 +465,8 @@ define tokenize_source with source:
                                         set pos to next_p
                                         set is_multi_phrase to 1
                                         
-                                if is_multi_phrase == 0:
-                                    if "divided" equals id_str:
+                                if skip_kw_match == 0 && is_multi_phrase == 0:
+                                    if "divided" equals kw_word:
                                         set next_p to match_next_word(source and pos and "by")
                                         if next_p > 0:
                                             set tok_type to 15 # TOK_DIVIDE = 15
@@ -420,8 +475,8 @@ define tokenize_source with source:
                                             set pos to next_p
                                             set is_multi_phrase to 1
                                             
-                                if is_multi_phrase == 0:
-                                    if "is" equals id_str:
+                                if skip_kw_match == 0 && is_multi_phrase == 0:
+                                    if "is" equals kw_word:
                                         set next_p to match_next_word(source and pos and "not")
                                         if next_p > 0:
                                             set next_p2 to match_next_word(source and next_p and "equal")
@@ -548,7 +603,7 @@ define tokenize_source with source:
                                             # Standalone 'is' for struct field defaults
                                             set tok_type to 72
                                             set is_multi_phrase to 1
-                                    if "does" equals id_str:
+                                    if "does" equals kw_word:
                                         # `does not equal` -> !=
                                         set dn to match_next_word(source and pos and "not")
                                         if dn > 0:
@@ -560,8 +615,8 @@ define tokenize_source with source:
                                                 set pos to de
                                                 set is_multi_phrase to 1
                                                     
-                                if is_multi_phrase == 0:
-                                    if "and" equals id_str:
+                                if skip_kw_match == 0 && is_multi_phrase == 0:
+                                    if "and" equals kw_word:
                                         set next_p to match_next_word(source and pos and "also")
                                         if next_p > 0:
                                             set tok_type to 20 # TOK_LOGICAL_AND = 20
@@ -570,8 +625,8 @@ define tokenize_source with source:
                                             set pos to next_p
                                             set is_multi_phrase to 1
                                             
-                                if is_multi_phrase == 0:
-                                    if "give" equals id_str:
+                                if skip_kw_match == 0 && is_multi_phrase == 0:
+                                    if "give" equals kw_word:
                                         set next_p to match_next_word(source and pos and "back")
                                         if next_p > 0:
                                             set tok_type to 6 # TOK_RETURN ("give back" alias)
@@ -580,8 +635,8 @@ define tokenize_source with source:
                                             set pos to next_p
                                             set is_multi_phrase to 1
 
-                                if is_multi_phrase == 0:
-                                    if "or" equals id_str:
+                                if skip_kw_match == 0 && is_multi_phrase == 0:
+                                    if "or" equals kw_word:
                                         set next_p to match_next_word(source and pos and "else")
                                         if next_p > 0:
                                             set tok_type to 21 # TOK_LOGICAL_OR = 21
@@ -590,127 +645,135 @@ define tokenize_source with source:
                                             set pos to next_p
                                             set is_multi_phrase to 1
                                             
-                                if is_multi_phrase == 0:
-                                    if "define" equals id_str:
+                                if skip_kw_match == 0 && is_multi_phrase == 0:
+                                    set is_def_start to stmt_start
+                                    set prev_t to 0
+                                    if length_list(tokens) > 0:
+                                        set prev_t to get_token_type(get_list(tokens and length_list(tokens) - 1))
+                                    if prev_t == 38 || prev_t == 65:
+                                        set is_def_start to 1
+                                    if "define" equals kw_word:
                                         set tok_type to 1
-                                    if "set" equals id_str:
+                                    if "set" equals kw_word:
                                         set tok_type to 2
-                                    if "to" equals id_str:
+                                    if "to" equals kw_word:
                                         set tok_type to 3
-                                    if "if" equals id_str:
+                                    if "if" equals kw_word:
                                         set tok_type to 4
-                                    if "else" equals id_str:
+                                    if "else" equals kw_word:
                                         set tok_type to 5
-                                    if "return" equals id_str:
+                                    if "return" equals kw_word:
                                         set tok_type to 6
-                                    if "display" equals id_str:
+                                    if "display" equals kw_word:
                                         set tok_type to 7
-                                    if "repeat" equals id_str:
+                                    if "repeat" equals kw_word:
                                         set tok_type to 8
-                                    if "while" equals id_str:
+                                    if "while" equals kw_word:
                                         set tok_type to 9
-                                    if "with" equals id_str:
+                                    if "with" equals kw_word:
                                         set tok_type to 10
-                                    if "and" equals id_str:
+                                    if "and" equals kw_word:
                                         set tok_type to 11
-                                    if "plus" equals id_str:
+                                    if "plus" equals kw_word:
                                         set tok_type to 12
-                                    if "minus" equals id_str:
+                                    if "minus" equals kw_word:
                                         set tok_type to 13
-                                    if "equals" equals id_str:
+                                    if "equals" equals kw_word:
                                         set tok_type to 18
-                                    if "import" equals id_str:
+                                    if "import" equals kw_word:
                                         set tok_type to 32
-                                    if "spawn" equals id_str:
+                                    if "spawn" equals kw_word:
                                         set tok_type to 33
-                                    if "channel" equals id_str:
+                                    if "channel" equals kw_word:
                                         set tok_type to 34
-                                    if "send" equals id_str:
+                                    if "send" equals kw_word:
                                         set tok_type to 35
-                                    if "receive" equals id_str:
+                                    if "receive" equals kw_word:
                                         set tok_type to 36
-                                    if "from" equals id_str:
+                                    if "from" equals kw_word:
                                         set tok_type to 37
-                                    if "external" equals id_str:
+                                    if "external" equals kw_word:
                                         set tok_type to 38
-                                    if "borrow" equals id_str:
+                                    if "borrow" equals kw_word:
                                         set tok_type to 39
                                     # New tokens for full language support
-                                    if "structure" equals id_str:
+                                    if "structure" equals kw_word:
                                         set tok_type to 44
-                                    if "field" equals id_str:
+                                    if "field" equals kw_word:
                                         set tok_type to 45
-                                    if "create" equals id_str:
+                                    if "create" equals kw_word:
                                         set tok_type to 46
-                                    if "as" equals id_str:
+                                    if "as" equals kw_word:
                                         set tok_type to 42
-                                    if "returning" equals id_str:
+                                    if "returning" equals kw_word:
                                         set tok_type to 43
-                                    if "for" equals id_str:
+                                    if "for" equals kw_word:
                                         set tok_type to 53
-                                    if "each" equals id_str:
+                                    if "each" equals kw_word:
                                         set tok_type to 54
-                                    if "in" equals id_str:
+                                    if "in" equals kw_word:
                                         set tok_type to 55
-                                    if "range" equals id_str:
+                                    if "range" equals kw_word:
                                         set tok_type to 60
-                                    if "choice" equals id_str:
+                                    if "choice" equals kw_word:
                                         set tok_type to 47
-                                    if "variant" equals id_str:
+                                    if "variant" equals kw_word:
                                         set tok_type to 48
-                                    if "check" equals id_str:
+                                    if "check" equals kw_word:
                                         set tok_type to 49
-                                    if "on" equals id_str:
+                                    if "on" equals kw_word:
                                         set tok_type to 56
-                                    if "trait" equals id_str:
+                                    if "trait" equals kw_word:
                                         set tok_type to 57
-                                    if "implement" equals id_str:
+                                    if "implement" equals kw_word:
                                         set tok_type to 58
-                                    if "not" equals id_str:
+                                    if "not" equals kw_word:
                                         set tok_type to 52
-                                    if "break" equals id_str:
+                                    if "break" equals kw_word:
                                         set tok_type to 61
-                                    if "continue" equals id_str:
+                                    if "continue" equals kw_word:
                                         set tok_type to 62
-                                    if "of" equals id_str:
+                                    if "of" equals kw_word:
                                         set tok_type to 59
-                                    if "try" equals id_str:
+                                    if "try" equals kw_word:
                                         set tok_type to 51
-                                    if "given" equals id_str:
+                                    if "given" equals kw_word:
                                         set tok_type to 50
-                                    if "true" equals id_str:
+                                    if "true" equals kw_word:
                                         set tok_type to 63
-                                    if "false" equals id_str:
+                                    if "false" equals kw_word:
                                         set tok_type to 64
-                                    if "async" equals id_str:
+                                    if "async" equals kw_word:
                                         set tok_type to 65
-                                    if "await" equals id_str:
+                                    if "await" equals kw_word:
                                         set tok_type to 66
-                                    if "modulo" equals id_str:
+                                    if "modulo" equals kw_word:
                                         set tok_type to 41
                                     # English keyword aliases (mirror src/lexer.rs)
-                                    if "describe" equals id_str:
+                                    if "describe" equals kw_word && is_def_start == 1:
                                         set tok_type to 1
-                                    if "let" equals id_str:
+                                    if "let" equals kw_word && stmt_start == 1:
                                         set tok_type to 2
-                                    if "be" equals id_str:
+                                    if "be" equals kw_word:
                                         set tok_type to 3
-                                    if "show" equals id_str:
+                                    if "show" equals kw_word && stmt_start == 1:
                                         set tok_type to 7
-                                    if "print" equals id_str:
+                                    if "print" equals kw_word && stmt_start == 1:
                                         set tok_type to 7
-                                    if "loop" equals id_str:
+                                    if "loop" equals kw_word && stmt_start == 1:
                                         set tok_type to 8
-                                    if "every" equals id_str:
+                                    if "every" equals kw_word && prev_t == 53:
                                         set tok_type to 54
-                                    if "returns" equals id_str:
+                                    if "returns" equals kw_word:
                                         set tok_type to 43
-                                    if "stop" equals id_str:
+                                    if "stop" equals kw_word && stmt_start == 1:
                                         set tok_type to 61
-                                    if "skip" equals id_str:
+                                    if "skip" equals kw_word && stmt_start == 1:
                                         set tok_type to 62
-                                    if "times" equals id_str:
-                                        set tok_type to 14
+                                    if "times" equals kw_word:
+                                        set is_loop_delim to next_ns == 0 || next_ns == 10 || next_ns == 13 || next_ns == 35 || next_ns == 44 || next_ns == 46 || next_ns == 58 || next_ns == 59
+                                        if is_loop_delim == 0:
+                                            set tok_type to 14
 
                                 set tok to create_token(tok_type and id_str and current_line and current_col - id_len) + 0
                                 set ok to append_list(tokens and tok)
@@ -763,6 +826,15 @@ define tokenize_source with source:
                                         set sym_type to 68
                                         set sym_val to ">="
                                         set sym_len to 2
+                                    if c == 39 && (next_c == 115 || next_c == 83): # 's possessive
+                                        set after_s to 0
+                                        if pos + 2 < source_len:
+                                            set after_s to get_character(source and pos + 2)
+                                        set after_is_id to (after_s > 96 && after_s < 123) || (after_s > 64 && after_s < 91) || (after_s > 47 && after_s < 58) || after_s == 95
+                                        if after_is_id == 0:
+                                            set sym_type to 75
+                                            set sym_val to "'s"
+                                            set sym_len to 2
                                     
                                     if sym_type == 0:
                                         # Single-character symbol
@@ -793,9 +865,20 @@ define tokenize_source with source:
                                         if c == 62: # >
                                             set sym_type to 17
                                             set sym_val to ">"
-                                        if c == 46: # .
-                                            set sym_type to 40
+                                        if c == 46: # . (TOK_PERIOD=73 at sentence end, TOK_DOT=40 before ident)
+                                            set is_period to 0
+                                            if pos + 1 >= source_len:
+                                                set is_period to 1
+                                            if next_c == 32 || next_c == 9 || next_c == 10 || next_c == 13 || next_c == 35:
+                                                set is_period to 1
+                                            if is_period == 1:
+                                                set sym_type to 73
+                                            else:
+                                                set sym_type to 40
                                             set sym_val to "."
+                                        if c == 59: # ;
+                                            set sym_type to 74
+                                            set sym_val to ";"
                                         if c == 37: # %
                                             set sym_type to 41
                                             set sym_val to "%"

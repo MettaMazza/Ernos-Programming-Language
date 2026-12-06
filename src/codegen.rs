@@ -181,6 +181,8 @@ pub struct Codegen {
     builtin_c_funcs: std::collections::HashSet<String>,
     /// Set of top-level constant names (emitted as C globals, not re-declared as locals)
     global_constants: std::collections::HashSet<String>,
+    /// Inferred types of top-level globals so functions/methods format & access fields accurately
+    global_constant_types: HashMap<String, Type>,
     is_async_func: bool,
     current_async_func_locals: std::collections::HashSet<String>,
     await_counter: usize,
@@ -207,6 +209,7 @@ impl Codegen {
             closure_captures: HashMap::new(),
             builtin_c_funcs: std::collections::HashSet::new(),
             global_constants: std::collections::HashSet::new(),
+            global_constant_types: HashMap::new(),
             is_async_func: false,
             current_async_func_locals: std::collections::HashSet::new(),
             await_counter: 0,
@@ -487,6 +490,9 @@ impl Codegen {
         self.func_return_types.insert("fs_get_size".to_string(), Type::Int);
         self.func_return_types.insert("ep_http_request".to_string(), Type::DynStr);
         self.func_return_types.insert("ep_realpath".to_string(), Type::DynStr);
+        self.func_return_types.insert("ep_len".to_string(), Type::Int);
+        self.func_return_types.insert("ep_list_last".to_string(), Type::Int);
+        self.func_return_types.insert("ep_join_text".to_string(), Type::DynStr);
         self.func_return_types.insert("ep_sleep_ms".to_string(), Type::Int);
         self.func_return_types.insert("ep_dlopen".to_string(), Type::Int);
         self.func_return_types.insert("ep_dlsym".to_string(), Type::Int);
@@ -3260,10 +3266,16 @@ impl Codegen {
         self.analyze_return_types(program);
         self.analyze_safety(program)?;
 
-        // Register top-level constant names as globals
+        // Register top-level constant names and inferred types as globals
         for stmt in &program.top_level_constants {
-            if let StmtNode::Set(name, _, _) = &stmt.node {
+            if let StmtNode::Set(name, expr, type_ann) = &stmt.node {
                 self.global_constants.insert(name.clone());
+                let ty = if let Some(ann) = type_ann {
+                    self.type_annotation_to_type(ann)
+                } else {
+                    self.infer_type(expr, &self.global_constant_types)
+                };
+                self.global_constant_types.insert(name.clone(), ty);
             }
         }
 
@@ -3457,7 +3469,7 @@ impl Codegen {
             self.out.push_str("\n/* Top-Level Constant Globals (Bridge Libraries) */\n");
             for stmt in &program.top_level_constants {
                 if let StmtNode::Set(name, _, _) = &stmt.node {
-                    self.out.push_str(&format!("long long {} = 0;\n", name));
+                    self.out.push_str(&format!("long long {} = 0;\n", Self::sanitize_c_name(name)));
                 }
             }
             self.out.push_str("\n");
@@ -3602,12 +3614,14 @@ impl Codegen {
                     .collect();
                 self.out.push_str("\nstatic void __ep_mark_globals_major(void) {\n");
                 for name in &global_names {
-                    self.out.push_str(&format!("    if ({} != 0) ep_gc_mark_object((void*){});\n", name, name));
+                    let sname = Self::sanitize_c_name(name);
+                    self.out.push_str(&format!("    if ({} != 0) ep_gc_mark_object((void*){});\n", sname, sname));
                 }
                 self.out.push_str("}\n");
                 self.out.push_str("static void __ep_mark_globals_minor(void) {\n");
                 for name in &global_names {
-                    self.out.push_str(&format!("    if ({} != 0) ep_gc_mark_object_minor((void*){});\n", name, name));
+                    let sname = Self::sanitize_c_name(name);
+                    self.out.push_str(&format!("    if ({} != 0) ep_gc_mark_object_minor((void*){});\n", sname, sname));
                 }
                 self.out.push_str("}\n");
 
@@ -3615,11 +3629,11 @@ impl Codegen {
                 self.out.push_str("\nvoid __ep_init_constants(void) {\n");
                 self.out.push_str("    ep_gc_mark_globals_major = __ep_mark_globals_major;\n");
                 self.out.push_str("    ep_gc_mark_globals_minor = __ep_mark_globals_minor;\n");
+                let global_types = self.global_constant_types.clone();
                 for stmt in &program.top_level_constants {
                     if let StmtNode::Set(name, expr, _) = &stmt.node {
-                        let empty_types: HashMap<String, Type> = HashMap::new();
-                        let val = self.gen_expr(expr, &empty_types)?;
-                        self.out.push_str(&format!("    {} = {};\n", name, val));
+                        let val = self.gen_expr(expr, &global_types)?;
+                        self.out.push_str(&format!("    {} = {};\n", Self::sanitize_c_name(name), val));
                     }
                 }
                 self.out.push_str("}\n\n");
@@ -3712,7 +3726,7 @@ int main(int argc, char** argv) {{
     }
 
     fn gen_function(&mut self, func: &Function) -> Result<(), String> {
-        let mut var_types = HashMap::new();
+        let mut var_types = self.global_constant_types.clone();
 
         /* Clear per-function state that would otherwise leak across functions.
            list_element_types: bare variable names like "votes" collide between
@@ -4114,7 +4128,7 @@ int main(int argc, char** argv) {{
     }
 
     fn gen_method(&mut self, md: &MethodDef) -> Result<(), String> {
-        let mut var_types = HashMap::new();
+        let mut var_types = self.global_constant_types.clone();
         self.list_element_types.clear();
         self.closure_c_names.clear();
 
@@ -4153,7 +4167,8 @@ int main(int argc, char** argv) {{
         // byte-identical parity gate between ernos and epc).
         for var_name in { let mut _sv: Vec<&String> = var_types.keys().collect(); _sv.sort(); _sv } {
             let is_param = var_name == "self" || md.params.iter().any(|p| &p.0 == var_name);
-            if !is_param {
+            let is_global = self.global_constants.contains(var_name);
+            if !is_param && !is_global {
                 let safe_var = Self::sanitize_c_name(var_name);
                 self.out.push_str(&format!("    long long {} = 0;\n", safe_var));
             }
@@ -4167,7 +4182,8 @@ int main(int argc, char** argv) {{
         // byte-identical parity gate between ernos and epc).
         for var_name in { let mut _sv: Vec<&String> = var_types.keys().collect(); _sv.sort(); _sv } {
             let is_param = var_name == "self" || md.params.iter().any(|p| &p.0 == var_name);
-            if !is_param {
+            let is_global = self.global_constants.contains(var_name);
+            if !is_param && !is_global {
                 let t = var_types.get(var_name);
                 let should_root = t.map(|ty| {
                     if !needs_gc_root(ty) {

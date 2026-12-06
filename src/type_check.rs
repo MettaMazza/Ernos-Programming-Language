@@ -840,6 +840,10 @@ impl TypeChecker {
         self.func_types.insert("terminal_columns".into(), (vec![], MonoType::Int));
         self.func_types.insert("terminal_rows".into(), (vec![], MonoType::Int));
         self.func_types.insert("ep_realpath".into(), (vec![MonoType::Str], MonoType::DynStr));
+        self.func_types.insert("ep_len".into(), (vec![MonoType::Any], MonoType::Int));
+        let v_last = self.fresh_var();
+        self.func_types.insert("ep_list_last".into(), (vec![MonoType::List(Box::new(v_last))], MonoType::Any));
+        self.func_types.insert("ep_join_text".into(), (vec![MonoType::Any, MonoType::Any], MonoType::DynStr));
 
         // Concurrency
         self.func_types.insert("create_channel".into(), (vec![], MonoType::Int));
