@@ -66,6 +66,7 @@ Ernos ships **two** complete compilers for the same language:
 
 - [`examples/bakery.ep`](examples/bakery.ep) — **The Plainville Bakery** — exercises every major feature in ~300 lines of classic plain English: structs + methods, traits, enums + pattern matching, `try`/Result error handling, closures, a custom iterator, async ovens on the event loop, spawned worker threads with channels, floats, f-strings, maps, file I/O, SHA-256 receipts, and insertion sort.
 - [`examples/bakery_prose.ep`](examples/bakery_prose.ep) — **The Plainville Bakery (Fluid Prose Edition)** — zero colons, zero indentation, pure Inform 7–style English sentences and paragraphs (structs, enums, flat `Check`/`When`/`Otherwise`/`Done`, possessives, lists, loops, string ops, file I/O, and implicit `main`).
+- [`examples/starlight_citadel.ep`](examples/starlight_citadel.ep) — **Starlight Citadel** — a full 3-floor procedural mobile HTML roguelike RPG web server written in 100% Fluid Prose English (turn-based telegraphed combat, spells, relics, shop, shrines, traps, bosses, and live `/source` viewer; runs on port `8765` for instant play from a phone browser).
 
 ```bash
 ./target/release/ernos examples/bakery_prose.ep && ./examples/bakery_prose

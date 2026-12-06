@@ -1,0 +1,1423 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  STARLIGHT CITADEL — A Complete Mobile HTML Roguelike RPG in Fluid Prose
+#
+#  Written in 100% pure Fluid Prose English Ernos:
+#    • Zero colons. Zero indentation. All game rules & rendering in Ernos.
+#    • Compiles directly to a native C-speed HTTP web game server via BOTH
+#      `ernos` (Rust) and `epc` (self-hosted).
+#    • Play right on your phone browser on the same Wi-Fi, and tap
+#      "Read Plain-English Source" in-game to inspect this file on mobile!
+#
+#  Compile and run:
+#      ./target/release/ernos examples/starlight_citadel.ep && ./examples/starlight_citadel
+#      ./epc examples/starlight_citadel.ep && ./examples/starlight_citadel
+# ═══════════════════════════════════════════════════════════════════════════
+
+Use "http".
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  CHAPTER 1 — THE ENTITIES OF THE CITADEL
+# ═══════════════════════════════════════════════════════════════════════════
+
+A Hero has a hp as Number, a max_hp as Number, a mp as Number, a max_mp as Number, a atk as Number, a def as Number, a level as Number, a xp as Number, a next_xp as Number, a gold as Number, a potions as Number, a bombs as Number, a weapon_tier as Number, a armor_tier as Number, a combo as Number, a guarding as Number, a poison as Number, a empowered as Number, and a phoenix_used as Number.
+
+A Foe has a foe_name as Text, a foe_icon as Text, a foe_hp as Number, a foe_max_hp as Number, a foe_atk as Number, a foe_def as Number, a foe_intent as Number, a foe_burn as Number, a foe_chill as Number, a foe_boss as Number, a foe_enraged as Number, a foe_xp as Number, and a foe_gold as Number.
+
+A Citadel has a hero as Hero, a foe as Foe, a floor as Number, a px as Number, a py as Number, a mode as Number, a turns as Number, a slain as Number, a bosses_slain as Number, a score as Number, a high_score as Number, a rng as Number, a rooms as List, a visited as List, a relics as List, a notes as List, and a banner as Text.
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  CHAPTER 2 — HELPER PHRASES (MATH, LABELS, HTML & HTTP)
+# ═══════════════════════════════════════════════════════════════════════════
+
+To write_html with page as Number and piece as Text.
+Call builder_append with page and piece.
+Done.
+
+To clamp_min with value as Number and floor_val as Number returning Number.
+If value is below floor_val, give back floor_val.
+Give back value.
+Done.
+
+To clamp_max with value as Number and ceil_val as Number returning Number.
+If value is above ceil_val, give back ceil_val.
+Give back value.
+Done.
+
+To percent_of with current as Number and total as Number returning Number.
+If total is at most 0, give back 0.
+Let pct be (current * 100) / total.
+If pct is below 0, give back 0.
+If pct is above 100, give back 100.
+Give back pct.
+Done.
+
+To escape_html with raw as Text returning Text.
+Let s1 be string_replace(raw, "&", "&amp;").
+Let s2 be string_replace(s1, "<", "&lt;").
+Let s3 be string_replace(s2, ">", "&gt;").
+Give back s3.
+Done.
+
+To extract_path with request as Text returning Text.
+Let first_space be string_index_of(request, " ").
+If first_space is below 0, give back "/".
+Let rest_start be first_space + 1.
+Let rest_len be string_length(request) - rest_start.
+If rest_len is at most 0, give back "/".
+Let rest be substring(request, rest_start, rest_len).
+Let second_space be string_index_of(rest, " ").
+Let path be rest.
+If second_space is at least 0, change path to substring(rest, 0, second_space).
+Let qmark be string_index_of(path, "?").
+If qmark is at least 0, change path to substring(path, 0, qmark).
+If string_length(path) is zero, give back "/".
+Give back path.
+Done.
+
+To redirect_home with client_fd as Number.
+Let reply be "HTTP/1.1 303 See Other\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".
+Call net_send with client_fd and reply.
+Call net_close with client_fd.
+Done.
+
+To send_favicon with client_fd as Number.
+Let icon be "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='#0b0f1e'/><text x='50%' y='54%' dominant-baseline='middle' text-anchor='middle' font-size='38'>⚔️</text></svg>".
+Call send_response with client_fd, 200, "image/svg+xml", icon.
+Done.
+
+To weapon_title with tier as Number returning Text.
+If tier is 0, give back "Rusty Shortsword".
+If tier is 1, give back "Tempered Steel Blade".
+If tier is 2, give back "Sunforged Greatsword".
+If tier is 3, give back "Astral Starblade".
+Give back "Mythic Sovereign Edge".
+Done.
+
+To armor_title with tier as Number returning Text.
+If tier is 0, give back "Traveler's Cloak".
+If tier is 1, give back "Silver Chainmail".
+If tier is 2, give back "Runic Plate Armor".
+If tier is 3, give back "Astral Aegis".
+Give back "Celestial Bastion".
+Done.
+
+To floor_title with floor_num as Number returning Text.
+If floor_num is 1, give back "Floor I: The Sunless Courtyard".
+If floor_num is 2, give back "Floor II: The Clockwork Archives".
+Give back "Floor III: The Starlight Spire".
+Done.
+
+To relic_title with slot as Number returning Text.
+If slot is 0, give back "Sunstone Ring".
+If slot is 1, give back "Vampiric Chalice".
+If slot is 2, give back "Chrono Compass".
+If slot is 3, give back "Phoenix Feather".
+If slot is 4, give back "Arcane Lantern".
+Give back "Lucky Coin".
+Done.
+
+To relic_icon with slot as Number returning Text.
+If slot is 0, give back "💍".
+If slot is 1, give back "🍷".
+If slot is 2, give back "🧭".
+If slot is 3, give back "🪶".
+If slot is 4, give back "🏮".
+Give back "🪙".
+Done.
+
+To relic_desc with slot as Number returning Text.
+If slot is 0, give back "+4 Attack".
+If slot is 1, give back "+5 HP per kill".
+If slot is 2, give back "+2 Combo at start".
+If slot is 3, give back "Revive once at 50% HP".
+If slot is 4, give back "+3 MP per room".
+Give back "+50% Gold".
+Done.
+
+To intent_label with intent as Number and dmg_est as Number returning Text.
+If intent is 0, give back "⚔️ Preparing a Strike (~" joined with dmg_est joined with " dmg)".
+If intent is 1, give back "💥 Charging HEAVY SLAM (~" joined with (dmg_est * 2) joined with " dmg) — Guard or Frost Bind!".
+If intent is 2, give back "☠️ Brewing Venom Spit (~" joined with dmg_est joined with " dmg + Poison)".
+If intent is 3, give back "🛡️ Channeling Dark Mend (restores HP)".
+Give back "☄️ Summoning STARFALL (~" joined with (dmg_est * 2 + 5) joined with " dmg) — Guard or Frost Bind!".
+Done.
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  CHAPTER 3 — RANDOMNESS, LOGGING & PROCEDURAL FLOOR GENERATION
+# ═══════════════════════════════════════════════════════════════════════════
+
+To next_roll on a Citadel with max_val as Number returning Number.
+If max_val is at most 1, give back 0.
+Let next_seed be (self's rng * 1103515245 + 12345) modulo 2147483647.
+If next_seed is negative, change next_seed to 0 - next_seed.
+Change self's rng to next_seed.
+Give back (next_seed / 16) modulo max_val.
+Done.
+
+To add_note on a Citadel with text as Text.
+Append text to self's notes.
+If the length of self's notes is above 7, remove the item 0 from self's notes.
+Done.
+
+To has_relic on a Citadel with slot as Number returning Number.
+If slot is below 0 or slot is at least 6, give back 0.
+Give back the item slot of self's relics.
+Done.
+
+To count_relics on a Citadel returning Number.
+Let total be 0.
+For each slot from 0 to 5.
+If ask self to has_relic with slot is 1, increase total by 1.
+Done.
+Give back total.
+Done.
+
+To grant_random_relic on a Citadel returning Text.
+Let missing be an empty list.
+For each slot from 0 to 5.
+If ask self to has_relic with slot is zero, append slot to missing.
+Done.
+If missing is empty, give back "".
+Let pick_idx be ask self to next_roll with the length of missing.
+Let chosen be the item pick_idx of missing.
+Call set_list with self's relics, chosen, 1.
+Increase self's score by 120.
+Let title be call relic_title with chosen.
+Let icon be call relic_icon with chosen.
+Let desc be call relic_desc with chosen.
+Give back icon joined with " " joined with title joined with " (" joined with desc joined with ")".
+Done.
+
+To reveal_around on a Citadel with x as Number and y as Number.
+Let here be y * 5 + x.
+Call set_list with self's visited, here, 2.
+If y is above 0.
+Let n_idx be (y - 1) * 5 + x.
+If the item n_idx of self's visited is zero, call set_list with self's visited, n_idx, 1.
+Done.
+If y is below 4.
+Let s_idx be (y + 1) * 5 + x.
+If the item s_idx of self's visited is zero, call set_list with self's visited, s_idx, 1.
+Done.
+If x is above 0.
+Let w_idx be y * 5 + (x - 1).
+If the item w_idx of self's visited is zero, call set_list with self's visited, w_idx, 1.
+Done.
+If x is below 4.
+Let e_idx be y * 5 + (x + 1).
+If the item e_idx of self's visited is zero, call set_list with self's visited, e_idx, 1.
+Done.
+Done.
+
+To build_floor on a Citadel with floor_num as Number.
+Change self's floor to floor_num.
+Change self's px to 2.
+Change self's py to 4.
+Change self's mode to 0.
+Let new_rooms be an empty list.
+Let new_visited be an empty list.
+For each idx from 0 to 24.
+Let r be ask self to next_roll with 100.
+Let room_type be 0.
+If r is below 42.
+Change room_type to 2.
+Otherwise if r is below 58.
+Change room_type to 3.
+Otherwise if r is below 70.
+Change room_type to 6.
+Otherwise if r is below 80.
+Change room_type to 4.
+Otherwise if r is below 88.
+Change room_type to 5.
+Otherwise.
+Change room_type to 0.
+Done.
+Append room_type to new_rooms.
+Append 0 to new_visited.
+Done.
+# Anchor Entry Arch at bottom-center (2,4), Boss Sanctum at top-center (2,0),
+# and guarantee at least one Merchant, one Shrine, and one Treasure Vault on every floor!
+Call set_list with new_rooms, 22, 1.
+Call set_list with new_rooms, 2, 7.
+Call set_list with new_rooms, 16, 5.
+Call set_list with new_rooms, 18, 4.
+Call set_list with new_rooms, 12, 3.
+Call set_list with new_rooms, 7, 2.
+Change self's rooms to new_rooms.
+Change self's visited to new_visited.
+Ask self to reveal_around with 2 and 4.
+Let title be call floor_title with floor_num.
+Change self's banner to "Entered " joined with title joined with ". Seek the Boss Sanctum to the north!".
+Ask self to add_note with "🗺️ You step into " joined with title joined with ".".
+Done.
+
+To start_expedition on a Citadel.
+Let fresh_hero be a new Hero with hp 44, max_hp 44, mp 18, max_mp 18, atk 8, def 3, level 1, xp 0, next_xp 25, gold 35, potions 2, bombs 1, weapon_tier 0, armor_tier 0, combo 0, guarding 0, poison 0, empowered 0, and phoenix_used 0.
+Let idle_foe be a new Foe with foe_name "", foe_icon "", foe_hp 0, foe_max_hp 1, foe_atk 0, foe_def 0, foe_intent 0, foe_burn 0, foe_chill 0, foe_boss 0, foe_enraged 0, foe_xp 0, and foe_gold 0.
+Change self's hero to fresh_hero.
+Change self's foe to idle_foe.
+Change self's turns to 0.
+Change self's slain to 0.
+Change self's bosses_slain to 0.
+Change self's score to 0.
+Let fresh_relics be a list of 0, 0, 0, 0, 0, and 0.
+Change self's relics to fresh_relics.
+Change self's notes to an empty list.
+Let clock_seed be ep_time_now_ms() + self's high_score * 37 + 1337.
+If clock_seed is negative, change clock_seed to 0 - clock_seed.
+Change self's rng to clock_seed.
+Ask self to build_floor with 1.
+Ask self to add_note with "✨ Your torch flickers against ancient marble. Defeat the Sovereign atop Floor III!".
+Done.
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  CHAPTER 4 — MONSTERS, FLOOR BOSSES & TACTICAL COMBAT ENGINE
+# ═══════════════════════════════════════════════════════════════════════════
+
+To hero_attack_power on a Citadel returning Number.
+Let power be self's hero's atk + self's hero's weapon_tier * 4.
+If ask self to has_relic with 0 is 1, increase power by 4.
+Give back power.
+Done.
+
+To hero_defense_power on a Citadel returning Number.
+Give back self's hero's def + self's hero's armor_tier * 3.
+Done.
+
+To pick_next_intent on a Citadel.
+Let roll be ask self to next_roll with 100.
+If self's foe's foe_boss is 1.
+If roll is below 30.
+Change self's foe's foe_intent to 4.
+Otherwise if roll is below 58.
+Change self's foe's foe_intent to 1.
+Otherwise if roll is below 78.
+Change self's foe's foe_intent to 2.
+Otherwise if roll is below 90 and self's foe's foe_hp is below self's foe's foe_max_hp.
+Change self's foe's foe_intent to 3.
+Otherwise.
+Change self's foe's foe_intent to 0.
+Done.
+Otherwise.
+If roll is below 42.
+Change self's foe's foe_intent to 0.
+Otherwise if roll is below 68.
+Change self's foe's foe_intent to 1.
+Otherwise if roll is below 86.
+Change self's foe's foe_intent to 2.
+Otherwise if self's foe's foe_hp is below self's foe's foe_max_hp.
+Change self's foe's foe_intent to 3.
+Otherwise.
+Change self's foe's foe_intent to 0.
+Done.
+Done.
+Done.
+
+To spawn_foe on a Citadel with is_boss_fight as Number.
+Let f be self's floor.
+Let name be "Shadow Goblin".
+Let icon be "👺".
+Let hp be 24.
+Let atk be 7.
+Let def_v be 1.
+Let xp_v be 14.
+Let gold_v be 16.
+If is_boss_fight is 1.
+If f is 1.
+Change name to "Captain Ironjaw".
+Change icon to "👹".
+Change hp to 62.
+Change atk to 12.
+Change def_v to 3.
+Change xp_v to 45.
+Change gold_v to 55.
+Otherwise if f is 2.
+Change name to "Archivist Vex".
+Change icon to "🧙‍♂️".
+Change hp to 92.
+Change atk to 16.
+Change def_v to 4.
+Change xp_v to 75.
+Change gold_v to 85.
+Otherwise.
+Change name to "The Star-Eater Sovereign".
+Change icon to "👑".
+Change hp to 135.
+Change atk to 21.
+Change def_v to 6.
+Change xp_v to 150.
+Change gold_v to 200.
+Done.
+Otherwise.
+Let pick be ask self to next_roll with 3.
+If f is 1.
+If pick is 0.
+Change name to "Courtyard Goblin".
+Change icon to "👺".
+Change hp to 22.
+Change atk to 7.
+Change def_v to 1.
+Change xp_v to 14.
+Change gold_v to 16.
+Otherwise if pick is 1.
+Change name to "Moss Golem".
+Change icon to "🗿".
+Change hp to 30.
+Change atk to 8.
+Change def_v to 3.
+Change xp_v to 18.
+Change gold_v to 20.
+Otherwise.
+Change name to "Shadow Bat".
+Change icon to "🦇".
+Change hp to 20.
+Change atk to 9.
+Change def_v to 1.
+Change xp_v to 15.
+Change gold_v to 18.
+Done.
+Otherwise if f is 2.
+If pick is 0.
+Change name to "Brass Sentinel".
+Change icon to "🤖".
+Change hp to 44.
+Change atk to 12.
+Change def_v to 4.
+Change xp_v to 26.
+Change gold_v to 28.
+Otherwise if pick is 1.
+Change name to "Ink Wraith".
+Change icon to "👻".
+Change hp to 38.
+Change atk to 14.
+Change def_v to 2.
+Change xp_v to 28.
+Change gold_v to 30.
+Otherwise.
+Change name to "Rune Alchemist".
+Change icon to "🧪".
+Change hp to 40.
+Change atk to 13.
+Change def_v to 3.
+Change xp_v to 30.
+Change gold_v to 34.
+Done.
+Otherwise.
+If pick is 0.
+Change name to "Astral Knight".
+Change icon to "🛡️".
+Change hp to 60.
+Change atk to 17.
+Change def_v to 5.
+Change xp_v to 42.
+Change gold_v to 46.
+Otherwise if pick is 1.
+Change name to "Void Weaver".
+Change icon to "🕷️".
+Change hp to 54.
+Change atk to 19.
+Change def_v to 3.
+Change xp_v to 44.
+Change gold_v to 48.
+Otherwise.
+Change name to "Eclipse Drake".
+Change icon to "🐉".
+Change hp to 68.
+Change atk to 18.
+Change def_v to 4.
+Change xp_v to 48.
+Change gold_v to 55.
+Done.
+Done.
+Done.
+Let spawned be a new Foe with foe_name name, foe_icon icon, foe_hp hp, foe_max_hp hp, foe_atk atk, foe_def def_v, foe_intent 0, foe_burn 0, foe_chill 0, foe_boss is_boss_fight, foe_enraged 0, foe_xp xp_v, and foe_gold gold_v.
+Change self's foe to spawned.
+Change self's mode to 1.
+Change self's hero's guarding to 0.
+Let start_combo be 0.
+If ask self to has_relic with 2 is 1, change start_combo to 2.
+Change self's hero's combo to start_combo.
+Ask self to pick_next_intent.
+If is_boss_fight is 1.
+Change self's banner to "BOSS ENCOUNTER: " joined with icon joined with " " joined with name joined with " blocks the sanctum!".
+Ask self to add_note with "👑 BOSS APPEARS: " joined with name joined with " (" joined with hp joined with " HP)!".
+Otherwise.
+Change self's banner to icon joined with " " joined with name joined with " ambushes you in the hall!".
+Ask self to add_note with "⚔️ Encountered " joined with name joined with " (" joined with hp joined with " HP).".
+Done.
+Done.
+
+To check_level_up on a Citadel.
+Repeat while self's hero's xp is at least self's hero's next_xp.
+Decrease self's hero's xp by self's hero's next_xp.
+Increase self's hero's level by 1.
+Increase self's hero's next_xp by 18.
+Increase self's hero's max_hp by 8.
+Increase self's hero's max_mp by 3.
+Increase self's hero's atk by 2.
+Increase self's hero's def by 1.
+Change self's hero's hp to self's hero's max_hp.
+Change self's hero's mp to self's hero's max_mp.
+Increase self's score by 100.
+Ask self to add_note with "🌟 LEVEL UP! Reached Level " joined with self's hero's level joined with " (+8 HP, +3 MP, +2 ATK, +1 DEF, full restore)!".
+Done.
+Done.
+
+To award_victory on a Citadel.
+Let fname be self's foe's foe_name.
+Let is_boss be self's foe's foe_boss.
+Let xp_gain be self's foe's foe_xp.
+Let gold_gain be self's foe's foe_gold.
+If ask self to has_relic with 5 is 1, change gold_gain to (gold_gain * 3) / 2.
+Increase self's slain by 1.
+Increase self's hero's xp by xp_gain.
+Increase self's hero's gold by gold_gain.
+Increase self's score by xp_gain * 3 + gold_gain.
+Change self's hero's combo to 0.
+Change self's hero's guarding to 0.
+If ask self to has_relic with 1 is 1.
+Let healed be call clamp_max with self's hero's hp + 5 and self's hero's max_hp.
+Change self's hero's hp to healed.
+Ask self to add_note with "🍷 Vampiric Chalice drains +5 HP!".
+Done.
+If ask self to has_relic with 4 is 1.
+Let mp_now be call clamp_max with self's hero's mp + 3 and self's hero's max_mp.
+Change self's hero's mp to mp_now.
+Done.
+Let here be self's py * 5 + self's px.
+Ask self to add_note with "🏆 Defeated " joined with fname joined with "! Gained +" joined with xp_gain joined with " XP and +" joined with gold_gain joined with " gold.".
+If is_boss is 1.
+Increase self's bosses_slain by 1.
+Increase self's score by 350.
+Let drop_relic be ask self to grant_random_relic.
+If string_length(drop_relic) is positive, ask self to add_note with "🎁 Boss Trophy Relic: " joined with drop_relic joined with "!".
+If self's floor is 3.
+Increase self's score by 1000.
+If self's score is above self's high_score, change self's high_score to self's score.
+Change self's mode to 5.
+Change self's banner to "VICTORY! You vanquished The Star-Eater Sovereign and reclaimed the Starlight Citadel!".
+Ask self to check_level_up.
+Give back 0.
+Done.
+Call set_list with self's rooms, here, 8.
+Change self's mode to 0.
+Change self's banner to "👑 " joined with fname joined with " fell! The Starlight Stairway to Floor " joined with (self's floor + 1) joined with " is open!".
+Otherwise.
+Call set_list with self's rooms, here, 0.
+Change self's mode to 0.
+Change self's banner to "Victory over " joined with fname joined with "! (+" joined with xp_gain joined with " XP, +" joined with gold_gain joined with "g)".
+Done.
+Ask self to check_level_up.
+If self's score is above self's high_score, change self's high_score to self's score.
+Give back 0.
+Done.
+
+To hurt_hero on a Citadel with raw_dmg as Number and source_label as Text.
+Let defense be ask self to hero_defense_power.
+Let dmg be call clamp_min with raw_dmg - defense and 1.
+If self's hero's guarding is 1.
+Change dmg to call clamp_min with (dmg * 35) / 100 and 1.
+Ask self to add_note with "🛡️ Guard softened " joined with source_label joined with " to " joined with dmg joined with " dmg!".
+# Riposte counter-strike when guarding in active combat
+If self's mode is 1 and self's foe's foe_hp is positive.
+Let counter be call clamp_min with (ask self to hero_attack_power) / 2 and 3.
+Decrease self's foe's foe_hp by counter.
+Ask self to add_note with "⚡ Riposte counters for " joined with counter joined with " dmg!".
+Done.
+Otherwise.
+Ask self to add_note with "💢 " joined with source_label joined with " hits you for " joined with dmg joined with " dmg!".
+Done.
+Decrease self's hero's hp by dmg.
+If self's hero's hp is at most 0.
+Let has_phoenix be ask self to has_relic with 3.
+If has_phoenix is 1 and self's hero's phoenix_used is zero.
+Change self's hero's phoenix_used to 1.
+Change self's hero's hp to self's hero's max_hp / 2.
+Change self's hero's poison to 0.
+Change self's banner to "🪶 PHOENIX FEATHER ignites! You rise from the ashes with " joined with self's hero's hp joined with " HP!".
+Ask self to add_note with "🪶 Phoenix Feather saved you from death!".
+Otherwise.
+Change self's hero's hp to 0.
+Change self's mode to 6.
+If self's score is above self's high_score, change self's high_score to self's score.
+Change self's banner to "You fell in the Starlight Citadel on Floor " joined with self's floor joined with "...".
+Ask self to add_note with "💀 You were defeated by " joined with source_label joined with ".".
+Done.
+Done.
+Done.
+
+To resolve_foe_turn on a Citadel.
+If self's mode is not 1, give back 0.
+Increase self's turns by 1.
+# 1. Enemy Burn damage over time
+If self's foe's foe_burn is positive.
+Let burn_dmg be 4 + self's floor * 2.
+Decrease self's foe's foe_hp by burn_dmg.
+Decrease self's foe's foe_burn by 1.
+Ask self to add_note with "🔥 Solar Burn scorches " joined with self's foe's foe_name joined with " for " joined with burn_dmg joined with " dmg!".
+Done.
+If self's foe's foe_hp is at most 0.
+Ask self to award_victory.
+Give back 0.
+Done.
+# 2. Boss Phase 2 Enrage below 50% HP
+If self's foe's foe_boss is 1 and self's foe's foe_enraged is zero and self's foe's foe_hp * 2 is at most self's foe's foe_max_hp.
+Change self's foe's foe_enraged to 1.
+Increase self's foe's foe_atk by 4.
+Ask self to add_note with "🔥 PHASE II: " joined with self's foe's foe_name joined with " ENRAGES! (+4 Attack)".
+Done.
+# 3. Execute telegraphed enemy intent
+Let intent be self's foe's foe_intent.
+Let base_atk be self's foe's foe_atk.
+If self's foe's foe_chill is positive.
+Change base_atk to call clamp_min with base_atk / 2 and 2.
+Decrease self's foe's foe_chill by 1.
+Ask self to add_note with "❄️ Frost Chill weakens " joined with self's foe's foe_name joined with "'s strike!".
+Done.
+If intent is 0.
+Ask self to hurt_hero with base_atk and self's foe's foe_name.
+Otherwise if intent is 1.
+Ask self to hurt_hero with base_atk * 2 and self's foe's foe_name joined with "'s Heavy Slam".
+Otherwise if intent is 2.
+Ask self to hurt_hero with base_atk and self's foe's foe_name joined with "'s Venom Spit".
+If self's mode is 1.
+Change self's hero's poison to 3.
+Ask self to add_note with "☠️ You are Poisoned for 3 turns!".
+Done.
+Otherwise if intent is 3.
+Let mend_amt be 8 + self's floor * 4.
+Change self's foe's foe_hp to call clamp_max with self's foe's foe_hp + mend_amt and self's foe's foe_max_hp.
+Ask self to add_note with "🛡️ " joined with self's foe's foe_name joined with " channels Dark Mend (+" joined with mend_amt joined with " HP).".
+Otherwise.
+Ask self to hurt_hero with base_atk * 2 + 5 and self's foe's foe_name joined with "'s STARFALL".
+Done.
+# Check if Riposte killed the foe!
+If self's mode is 1 and self's foe's foe_hp is at most 0.
+Ask self to award_victory.
+Give back 0.
+Done.
+# 4. Hero Poison tick
+If self's mode is 1 and self's hero's poison is positive.
+Let p_dmg be 2 + self's floor.
+Decrease self's hero's poison by 1.
+Decrease self's hero's hp by p_dmg.
+Ask self to add_note with "☠️ Venom deals " joined with p_dmg joined with " poison dmg (" joined with self's hero's poison joined with " turns left).".
+If self's hero's hp is at most 0.
+Change self's hero's hp to 1.
+Ask self to hurt_hero with 99 and "Lethal Venom".
+Done.
+Done.
+Change self's hero's guarding to 0.
+If self's mode is 1, ask self to pick_next_intent.
+Give back 0.
+Done.
+
+To action_strike on a Citadel.
+If self's mode is not 1, give back 0.
+Change self's hero's guarding to 0.
+Let power be ask self to hero_attack_power.
+Let variance be ask self to next_roll with 4.
+Let raw be power + variance.
+Let crit_roll be ask self to next_roll with 100.
+Let is_crit be 0.
+If crit_roll is below 20 or self's hero's empowered is 1.
+Change is_crit to 1.
+Change raw to (raw * 3) / 2.
+Change self's hero's empowered to 0.
+Done.
+Let dmg be call clamp_min with raw - self's foe's foe_def and 2.
+Decrease self's foe's foe_hp by dmg.
+Change self's hero's combo to call clamp_max with self's hero's combo + 1 and 5.
+Change self's hero's mp to call clamp_max with self's hero's mp + 1 and self's hero's max_mp.
+If is_crit is 1.
+Change self's banner to "⚡ CRITICAL STRIKE! You cleave " joined with self's foe's foe_name joined with " for " joined with dmg joined with " dmg!".
+Ask self to add_note with "⚡ Critical Strike dealt " joined with dmg joined with " dmg! (Combo " joined with self's hero's combo joined with ")".
+Otherwise.
+Change self's banner to "⚔️ You strike " joined with self's foe's foe_name joined with " for " joined with dmg joined with " dmg.".
+Ask self to add_note with "⚔️ Strike dealt " joined with dmg joined with " dmg. (Combo " joined with self's hero's combo joined with ")".
+Done.
+If self's foe's foe_hp is at most 0.
+Ask self to award_victory.
+Give back 0.
+Done.
+Ask self to resolve_foe_turn.
+Give back 0.
+Done.
+
+To action_guard on a Citadel.
+If self's mode is not 1, give back 0.
+Change self's hero's guarding to 1.
+Change self's hero's mp to call clamp_max with self's hero's mp + 4 and self's hero's max_mp.
+Change self's hero's combo to call clamp_max with self's hero's combo + 1 and 5.
+Change self's banner to "🛡️ You raise your shield (+4 MP, 65% block + Riposte)!".
+Ask self to add_note with "🛡️ Raised Guard & Riposte stance (+4 MP).".
+Ask self to resolve_foe_turn.
+Give back 0.
+Done.
+
+To action_cast_flare on a Citadel.
+If self's mode is not 1, give back 0.
+If self's hero's mp is below 4.
+Change self's banner to "Not enough Mana for Solar Flare (needs 4 MP)!".
+Give back 0.
+Done.
+Decrease self's hero's mp by 4.
+Change self's hero's guarding to 0.
+Let dmg be 10 + self's hero's level * 3 + self's hero's weapon_tier * 2.
+Decrease self's foe's foe_hp by dmg.
+Change self's foe's foe_burn to 3.
+Change self's banner to "🔥 SOLAR FLARE blasts " joined with self's foe's foe_name joined with " for " joined with dmg joined with " dmg + 3 turns Burn!".
+Ask self to add_note with "🔥 Solar Flare dealt " joined with dmg joined with " dmg and ignited Burn!".
+If self's foe's foe_hp is at most 0.
+Ask self to award_victory.
+Give back 0.
+Done.
+Ask self to resolve_foe_turn.
+Give back 0.
+Done.
+
+To action_cast_frost on a Citadel.
+If self's mode is not 1, give back 0.
+If self's hero's mp is below 5.
+Change self's banner to "Not enough Mana for Frost Bind (needs 5 MP)!".
+Give back 0.
+Done.
+Decrease self's hero's mp by 5.
+Change self's hero's guarding to 0.
+Let dmg be 8 + self's hero's level * 2.
+Decrease self's foe's foe_hp by dmg.
+Change self's foe's foe_chill to 2.
+Change self's banner to "❄️ FROST BIND hits for " joined with dmg joined with " dmg and chills the enemy (halves next 2 attacks)!".
+Ask self to add_note with "❄️ Frost Bind dealt " joined with dmg joined with " dmg and inflicted Chill (2 turns)!".
+If self's foe's foe_hp is at most 0.
+Ask self to award_victory.
+Give back 0.
+Done.
+Ask self to resolve_foe_turn.
+Give back 0.
+Done.
+
+To action_cast_mend on a Citadel.
+If self's mode is above 4, give back 0.
+If self's hero's mp is below 4.
+Change self's banner to "Not enough Mana for Starlight Mend (needs 4 MP)!".
+Give back 0.
+Done.
+Decrease self's hero's mp by 4.
+Let heal be 14 + self's hero's level * 4.
+Change self's hero's hp to call clamp_max with self's hero's hp + heal and self's hero's max_hp.
+Change self's hero's poison to 0.
+Change self's banner to "✨ STARLIGHT MEND restores +" joined with heal joined with " HP and cleanses Poison!".
+Ask self to add_note with "✨ Starlight Mend restored +" joined with heal joined with " HP.".
+If self's mode is 1, ask self to resolve_foe_turn.
+Give back 0.
+Done.
+
+To action_cast_nova on a Citadel.
+If self's mode is not 1, give back 0.
+If self's hero's mp is below 6 or self's hero's combo is below 2.
+Change self's banner to "Astral Nova needs 6 MP and at least 2 Combo stacks!".
+Give back 0.
+Done.
+Decrease self's hero's mp by 6.
+Let stacks be self's hero's combo.
+Change self's hero's combo to 0.
+Change self's hero's guarding to 0.
+Let dmg be (ask self to hero_attack_power) + stacks * 8 + self's hero's level * 2.
+Decrease self's foe's foe_hp by dmg.
+Change self's banner to "🌌 ASTRAL NOVA consumes " joined with stacks joined with " Combo for " joined with dmg joined with " MASSIVE dmg!".
+Ask self to add_note with "🌌 Astral Nova unleashed " joined with stacks joined with " Combo for " joined with dmg joined with " dmg!".
+If self's foe's foe_hp is at most 0.
+Ask self to award_victory.
+Give back 0.
+Done.
+Ask self to resolve_foe_turn.
+Give back 0.
+Done.
+
+To action_drink_potion on a Citadel.
+If self's mode is above 4, give back 0.
+If self's hero's potions is at most 0.
+Change self's banner to "Your belt has no Healing Potions left!".
+Give back 0.
+Done.
+Decrease self's hero's potions by 1.
+Let heal be (self's hero's max_hp * 45) / 100.
+Change self's hero's hp to call clamp_max with self's hero's hp + heal and self's hero's max_hp.
+Change self's hero's poison to 0.
+Change self's banner to "🧪 Drank Healing Potion (+" joined with heal joined with " HP, cured poison)!".
+Ask self to add_note with "🧪 Healing Potion restored +" joined with heal joined with " HP.".
+If self's mode is 1, ask self to resolve_foe_turn.
+Give back 0.
+Done.
+
+To action_smoke_bomb on a Citadel.
+If self's mode is not 1, give back 0.
+If self's foe's foe_boss is 1.
+Change self's banner to "💨 You cannot flee from a Floor Boss sanctum!".
+Give back 0.
+Done.
+If self's hero's bombs is at most 0.
+Change self's banner to "You have no Smoke Bombs left!".
+Give back 0.
+Done.
+Decrease self's hero's bombs by 1.
+Change self's mode to 0.
+Change self's banner to "💨 Smoke Bomb explodes! You slip back into the corridor safely.".
+Ask self to add_note with "💨 Escaped " joined with self's foe's foe_name joined with " using a Smoke Bomb.".
+Give back 0.
+Done.
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  CHAPTER 5 — EXPLORATION, SHRINES, TRAPS, MERCHANT & DESCENDING
+# ═══════════════════════════════════════════════════════════════════════════
+
+To move_hero on a Citadel with dx as Number and dy as Number.
+If self's mode is not 0, give back 0.
+Let nx be self's px + dx.
+Let ny be self's py + dy.
+If nx is below 0 or nx is above 4 or ny is below 0 or ny is above 4.
+Change self's banner to "Solid citadel stone blocks that direction.".
+Give back 0.
+Done.
+Change self's px to nx.
+Change self's py to ny.
+Increase self's turns by 1.
+Ask self to reveal_around with nx and ny.
+# Gentle exploration mana recovery
+Change self's hero's mp to call clamp_max with self's hero's mp + 1 and self's hero's max_mp.
+Let idx be ny * 5 + nx.
+Let rtype be the item idx of self's rooms.
+If rtype is 2.
+Ask self to spawn_foe with 0.
+Otherwise if rtype is 7.
+Ask self to spawn_foe with 1.
+Otherwise if rtype is 3.
+Let chest_gold be 22 + self's floor * 12 + (ask self to next_roll with 15).
+If ask self to has_relic with 5 is 1, change chest_gold to (chest_gold * 3) / 2.
+Increase self's hero's gold by chest_gold.
+Increase self's score by 60.
+Call set_list with self's rooms, idx, 0.
+Let bonus_roll be ask self to next_roll with 100.
+If bonus_roll is below 55.
+Let found_relic be ask self to grant_random_relic.
+If string_length(found_relic) is positive.
+Change self's banner to "💎 TREASURE VAULT! Found +" joined with chest_gold joined with "g and Relic: " joined with found_relic joined with "!".
+Ask self to add_note with "💎 Vault looted: +" joined with chest_gold joined with "g + " joined with found_relic joined with "!".
+Otherwise.
+Increase self's hero's potions by 1.
+Change self's banner to "💎 TREASURE VAULT! Found +" joined with chest_gold joined with "g and +1 Healing Potion!".
+Ask self to add_note with "💎 Vault looted: +" joined with chest_gold joined with "g + 1 Potion.".
+Done.
+Otherwise.
+Increase self's hero's potions by 1.
+Change self's banner to "💎 TREASURE VAULT! Found +" joined with chest_gold joined with "g and +1 Healing Potion!".
+Ask self to add_note with "💎 Vault looted: +" joined with chest_gold joined with "g + 1 Potion.".
+Done.
+Otherwise if rtype is 4.
+Change self's mode to 3.
+Change self's banner to "✨ You discover a glowing Starlight Shrine. Choose a blessing!".
+Ask self to add_note with "✨ Reached a Starlight Shrine.".
+Otherwise if rtype is 5.
+Change self's mode to 2.
+Change self's banner to "🛒 A hooded Starlight Merchant spreads gleaming wares before you.".
+Ask self to add_note with "🛒 Met the Wandering Merchant.".
+Otherwise if rtype is 6.
+Change self's mode to 4.
+Change self's banner to "⚠️ Runic dart plates line this chamber! Disarm carefully or dash across?".
+Ask self to add_note with "⚠️ Entered an Ancient Trap Chamber!".
+Otherwise if rtype is 8.
+Change self's banner to "🌀 The open Starlight Stairway glows before you. Tap Descend when ready!".
+Otherwise.
+Change self's banner to "Quiet starlit corridors stretch ahead. Your mana recovers gently (+1 MP).".
+Done.
+Give back 0.
+Done.
+
+To action_shrine on a Citadel with choice as Number.
+If self's mode is not 3, give back 0.
+Let idx be self's py * 5 + self's px.
+Call set_list with self's rooms, idx, 0.
+Change self's mode to 0.
+If choice is 1.
+Change self's hero's hp to self's hero's max_hp.
+Change self's hero's mp to self's hero's max_mp.
+Change self's hero's poison to 0.
+Change self's banner to "✨ Starlight washes over you! Full HP, full MP, and poison cleansed.".
+Ask self to add_note with "✨ Shrine Restoration: full HP & MP!".
+Otherwise.
+Increase self's hero's max_hp by 5.
+Increase self's hero's hp by 5.
+Increase self's hero's atk by 2.
+Increase self's hero's def by 1.
+Change self's hero's empowered to 1.
+Increase self's score by 80.
+Change self's banner to "🌟 Starlight Blessing! Permanently gained +5 Max HP, +2 ATK, +1 DEF & Empowered next strike!".
+Ask self to add_note with "🌟 Shrine Blessing: +5 Max HP, +2 ATK, +1 DEF!".
+Done.
+Give back 0.
+Done.
+
+To action_trap on a Citadel with choice as Number.
+If self's mode is not 4, give back 0.
+Let idx be self's py * 5 + self's px.
+Call set_list with self's rooms, idx, 0.
+Change self's mode to 0.
+Let roll be ask self to next_roll with 100.
+If choice is 1.
+If roll is below 72.
+Let reward be 20 + self's floor * 10.
+Increase self's hero's gold by reward.
+Increase self's hero's xp by 12.
+Increase self's score by 70.
+Change self's banner to "🔧 Masterful disarm! Claimed +" joined with reward joined with "g and +12 XP from the mechanism.".
+Ask self to add_note with "🔧 Disarmed ancient trap (+12 XP, +" joined with reward joined with "g).".
+Ask self to check_level_up.
+Otherwise.
+Let trap_dmg be 6 + self's floor * 3.
+Ask self to hurt_hero with trap_dmg and "Ancient Dart Trap".
+If self's mode is 0, change self's banner to "⚠️ The spring snapped! You took a grazing dart but cleared the chamber.".
+Done.
+Otherwise.
+If roll is below 55.
+Change self's hero's empowered to 1.
+Increase self's hero's gold by 12.
+Change self's banner to "💨 Clean dash! Dodged every dart, grabbed +12g, and your next strike is Empowered!".
+Ask self to add_note with "💨 Dashed cleanly past the trap (+12g, Empowered)!".
+Otherwise.
+Let graze be 4 + self's floor * 2.
+Ask self to hurt_hero with graze and "Runic Pressure Plate".
+If self's mode is 0, change self's banner to "💨 You dashed through with a minor scratch and grabbed +10g.".
+Increase self's hero's gold by 10.
+Done.
+Done.
+Give back 0.
+Done.
+
+To action_buy on a Citadel with item_code as Number.
+If self's mode is not 2, give back 0.
+If item_code is 1.
+If self's hero's gold is below 20.
+Change self's banner to "Need 20 gold for a Healing Potion!".
+Give back 0.
+Done.
+Decrease self's hero's gold by 20.
+Increase self's hero's potions by 1.
+Change self's banner to "🧪 Purchased +1 Healing Potion!".
+Ask self to add_note with "🛒 Bought Healing Potion (-20g).".
+Otherwise if item_code is 2.
+Let cost be 35 + self's hero's weapon_tier * 25.
+If self's hero's weapon_tier is at least 4.
+Change self's banner to "Your blade is already Mythic Sovereign tier!".
+Give back 0.
+Done.
+If self's hero's gold is below cost.
+Change self's banner to "Need " joined with cost joined with " gold to reforge your blade!".
+Give back 0.
+Done.
+Decrease self's hero's gold by cost.
+Increase self's hero's weapon_tier by 1.
+Let wname be call weapon_title with self's hero's weapon_tier.
+Change self's banner to "⚔️ Blade forged into " joined with wname joined with " (+4 ATK)!".
+Ask self to add_note with "🛒 Forged " joined with wname joined with " (-" joined with cost joined with "g).".
+Otherwise if item_code is 3.
+Let cost be 35 + self's hero's armor_tier * 25.
+If self's hero's armor_tier is at least 4.
+Change self's banner to "Your armor is already Celestial Bastion tier!".
+Give back 0.
+Done.
+If self's hero's gold is below cost.
+Change self's banner to "Need " joined with cost joined with " gold to reinforce your armor!".
+Give back 0.
+Done.
+Decrease self's hero's gold by cost.
+Increase self's hero's armor_tier by 1.
+Let aname be call armor_title with self's hero's armor_tier.
+Change self's banner to "🛡️ Armor upgraded to " joined with aname joined with " (+3 DEF)!".
+Ask self to add_note with "🛒 Upgraded to " joined with aname joined with " (-" joined with cost joined with "g).".
+Otherwise if item_code is 4.
+If self's hero's gold is below 25.
+Change self's banner to "Need 25 gold for a Smoke Bomb!".
+Give back 0.
+Done.
+Decrease self's hero's gold by 25.
+Increase self's hero's bombs by 1.
+Change self's banner to "💨 Purchased +1 Smoke Bomb!".
+Ask self to add_note with "🛒 Bought Smoke Bomb (-25g).".
+Otherwise if item_code is 5.
+If self's hero's gold is below 55.
+Change self's banner to "Need 55 gold for a Mystery Relic!".
+Give back 0.
+Done.
+Let rel be ask self to grant_random_relic.
+If string_length(rel) is zero.
+Change self's banner to "You already own every ancient relic in the Citadel!".
+Give back 0.
+Done.
+Decrease self's hero's gold by 55.
+Change self's banner to "🎁 Unwrapped Mystery Relic: " joined with rel joined with "!".
+Ask self to add_note with "🛒 Bought Relic: " joined with rel joined with " (-55g).".
+Done.
+Give back 0.
+Done.
+
+To action_leave_room on a Citadel.
+If self's mode is 2 or self's mode is 3 or self's mode is 4.
+Change self's mode to 0.
+Change self's banner to "You return to the citadel corridors.".
+Done.
+Give back 0.
+Done.
+
+To action_descend on a Citadel.
+If self's mode is not 0, give back 0.
+Let idx be self's py * 5 + self's px.
+If the item idx of self's rooms is not 8.
+Change self's banner to "Defeat the Floor Boss to open the Starlight Stairway first!".
+Give back 0.
+Done.
+If self's floor is below 3.
+Change self's hero's hp to call clamp_max with self's hero's hp + 12 and self's hero's max_hp.
+Change self's hero's mp to self's hero's max_mp.
+Ask self to build_floor with self's floor + 1.
+Done.
+Give back 0.
+Done.
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  CHAPTER 6 — MOBILE-FIRST HTML & CSS RENDERER
+# ═══════════════════════════════════════════════════════════════════════════
+
+To render_map_html on a Citadel with page as Number.
+Call write_html with page and "<div class='map-grid'>".
+For each y from 0 to 4.
+For each x from 0 to 4.
+Let idx be y * 5 + x.
+Let vis be the item idx of self's visited.
+Let rtype be the item idx of self's rooms.
+Let cls be "tile fog".
+Let glyph be "·".
+If x is self's px and y is self's py.
+Change cls to "tile hero".
+Change glyph to "🧙".
+Otherwise if vis is zero.
+Change cls to "tile fog".
+Change glyph to "?".
+Otherwise.
+If vis is 2, change cls to "tile seen".
+Otherwise, change cls to "tile scout".
+If rtype is 1, change glyph to "🚪".
+If rtype is 2, change glyph to "⚔️".
+If rtype is 3, change glyph to "💎".
+If rtype is 4, change glyph to "✨".
+If rtype is 5, change glyph to "🛒".
+If rtype is 6, change glyph to "⚠️".
+If rtype is 7.
+Change cls to "tile boss".
+Change glyph to "👑".
+Done.
+If rtype is 8.
+Change cls to "tile stairs".
+Change glyph to "🌀".
+Done.
+Done.
+Call write_html with page and "<div class='" joined with cls joined with "'>" joined with glyph joined with "</div>".
+Done.
+Done.
+Call write_html with page and "</div>".
+Done.
+
+To render_explore_html on a Citadel with page as Number.
+Call write_html with page and "<div class='card'>".
+Call write_html with page and "<div class='section-row'><span class='section-title'>" joined with (call floor_title with self's floor) joined with "</span><span class='pill'>Turn " joined with self's turns joined with "</span></div>".
+Ask self to render_map_html with page.
+Call write_html with page and "<div class='legend'>🧙 You · ⚔️ Foe · 💎 Vault · ✨ Shrine · 🛒 Shop · ⚠️ Trap · 👑 Boss</div>".
+Let here be self's py * 5 + self's px.
+If the item here of self's rooms is 8.
+Call write_html with page and "<a class='btn btn-gold full' href='/descend'>🌀 Ascend to Floor " joined with (self's floor + 1) joined with " (+12 HP, Full MP)</a>".
+Done.
+Call write_html with page and "<div class='dpad'>".
+Call write_html with page and "<div></div><a class='btn btn-nav' href='/move/north'>▲ North</a><div></div>".
+Call write_html with page and "<a class='btn btn-nav' href='/move/west'>◀ West</a><div class='coord'>" joined with self's px joined with "," joined with self's py joined with "</div><a class='btn btn-nav' href='/move/east'>East ▶</a>".
+Call write_html with page and "<div></div><a class='btn btn-nav' href='/move/south'>▼ South</a><div></div>".
+Call write_html with page and "</div>".
+Call write_html with page and "<div class='btn-grid' style='margin-top:10px'>".
+Call write_html with page and "<a class='btn btn-green' href='/potion'>🧪 Drink Potion (" joined with self's hero's potions joined with ")</a>".
+Call write_html with page and "<a class='btn btn-blue' href='/spell/mend'>✨ Starlight Mend (4 MP)</a>".
+Call write_html with page and "</div></div>".
+Done.
+
+To render_combat_html on a Citadel with page as Number.
+Let fhp_pct be call percent_of with self's foe's foe_hp and self's foe's foe_max_hp.
+Let est be call clamp_min with self's foe's foe_atk - (ask self to hero_defense_power) and 1.
+Let intent_txt be call intent_label with self's foe's foe_intent and est.
+Let card_cls be "card foe-card".
+If self's foe's foe_boss is 1, change card_cls to "card boss-card".
+Call write_html with page and "<div class='" joined with card_cls joined with "'>".
+Call write_html with page and "<div class='foe-head'><div class='foe-emblem'>" joined with self's foe's foe_icon joined with "</div><div>".
+Call write_html with page and "<div class='foe-name'>" joined with self's foe's foe_name joined with "</div>".
+Call write_html with page and "<div class='foe-sub'>ATK " joined with self's foe's foe_atk joined with " · DEF " joined with self's foe's foe_def joined with "</div>".
+Call write_html with page and "</div></div>".
+Call write_html with page and "<div class='bar-label'><span>Enemy HP</span><span>" joined with self's foe's foe_hp joined with " / " joined with self's foe's foe_max_hp joined with "</span></div>".
+Call write_html with page and "<div class='bar'><div class='fill hp' style='width:" joined with fhp_pct joined with "%'></div></div>".
+Call write_html with page and "<div class='pills'>".
+If self's foe's foe_boss is 1, call write_html with page and "<span class='pill gold'>👑 FLOOR BOSS</span>".
+If self's foe's foe_enraged is 1, call write_html with page and "<span class='pill red'>🔥 ENRAGED</span>".
+If self's foe's foe_burn is positive, call write_html with page and "<span class='pill red'>🔥 Burning (" joined with self's foe's foe_burn joined with ")</span>".
+If self's foe's foe_chill is positive, call write_html with page and "<span class='pill blue'>❄️ Chilled (" joined with self's foe's foe_chill joined with ")</span>".
+Call write_html with page and "</div>".
+Call write_html with page and "<div class='intent-box'>" joined with intent_txt joined with "</div>".
+Call write_html with page and "<div class='combo-row'><span>⚡ Combo Stacks: <b>" joined with self's hero's combo joined with " / 5</b></span>".
+If self's hero's empowered is 1, call write_html with page and "<span class='pill gold'>✨ EMPOWERED</span>".
+If self's hero's poison is positive, call write_html with page and "<span class='pill red'>☠️ Poison (" joined with self's hero's poison joined with ")</span>".
+Call write_html with page and "</div>".
+Call write_html with page and "<div class='btn-grid'>".
+Call write_html with page and "<a class='btn btn-red' href='/attack'>⚔️ Strike<small>+1 Combo · +1 MP</small></a>".
+Call write_html with page and "<a class='btn btn-slate' href='/guard'>🛡️ Guard &amp; Riposte<small>-65% dmg · +4 MP</small></a>".
+Call write_html with page and "<a class='btn btn-orange' href='/spell/flare'>🔥 Solar Flare<small>4 MP · High + Burn</small></a>".
+Call write_html with page and "<a class='btn btn-blue' href='/spell/frost'>❄️ Frost Bind<small>5 MP · Halves Atk</small></a>".
+Call write_html with page and "<a class='btn btn-green' href='/spell/mend'>✨ Starlight Mend<small>4 MP · Heal + Cure</small></a>".
+Call write_html with page and "<a class='btn btn-purple' href='/spell/nova'>🌌 Astral Nova<small>6 MP · Needs 2+ Combo</small></a>".
+Call write_html with page and "<a class='btn btn-teal' href='/potion'>🧪 Potion (" joined with self's hero's potions joined with ")<small>Restore 45% HP</small></a>".
+If self's foe's foe_boss is zero.
+Call write_html with page and "<a class='btn btn-slate' href='/bomb'>💨 Smoke Bomb (" joined with self's hero's bombs joined with ")<small>Escape Battle</small></a>".
+Otherwise.
+Call write_html with page and "<div class='btn btn-disabled'>👑 Boss Fight<small>No Escape</small></div>".
+Done.
+Call write_html with page and "</div></div>".
+Done.
+
+To render_merchant_html on a Citadel with page as Number.
+Let w_cost be 35 + self's hero's weapon_tier * 25.
+Let a_cost be 35 + self's hero's armor_tier * 25.
+Call write_html with page and "<div class='card'>".
+Call write_html with page and "<div class='section-title'>🛒 Wandering Starlight Merchant</div>".
+Call write_html with page and "<p class='flavor'>\"Coin buys steel, and steel buys tomorrow. Choose wisely, traveler.\"</p>".
+Call write_html with page and "<div class='btn-grid'>".
+Call write_html with page and "<a class='btn btn-green' href='/buy/potion'>🧪 Healing Potion<small>20 gold</small></a>".
+Call write_html with page and "<a class='btn btn-slate' href='/buy/bomb'>💨 Smoke Bomb<small>25 gold</small></a>".
+Call write_html with page and "<a class='btn btn-red' href='/buy/blade'>⚔️ Forge Blade (+4 ATK)<small>" joined with w_cost joined with " gold</small></a>".
+Call write_html with page and "<a class='btn btn-blue' href='/buy/armor'>🛡️ Upgrade Armor (+3 DEF)<small>" joined with a_cost joined with " gold</small></a>".
+Call write_html with page and "<a class='btn btn-gold full' href='/buy/relic'>🎁 Mystery Ancient Relic (55 gold)<small>Permanent passive power!</small></a>".
+Call write_html with page and "<a class='btn btn-nav full' href='/leave'>← Leave Shop &amp; Continue Exploring</a>".
+Call write_html with page and "</div></div>".
+Done.
+
+To render_shrine_html on a Citadel with page as Number.
+Call write_html with page and "<div class='card'>".
+Call write_html with page and "<div class='section-title'>✨ Ancient Starlight Shrine</div>".
+Call write_html with page and "<p class='flavor'>Silver light pools inside a carved basin. Kneel and claim one celestial gift.</p>".
+Call write_html with page and "<div class='btn-grid'>".
+Call write_html with page and "<a class='btn btn-green full' href='/shrine/heal'>💚 Prayer of Restoration<small>Full HP, Full MP &amp; Cleanse Poison</small></a>".
+Call write_html with page and "<a class='btn btn-gold full' href='/shrine/power'>🌟 Prayer of Power<small>+5 Max HP, +2 ATK, +1 DEF &amp; Empowered Strike</small></a>".
+Call write_html with page and "</div></div>".
+Done.
+
+To render_trap_html on a Citadel with page as Number.
+Call write_html with page and "<div class='card'>".
+Call write_html with page and "<div class='section-title'>⚠️ Ancient Runic Trap Chamber</div>".
+Call write_html with page and "<p class='flavor'>Bronze pressure plates click beneath the dust, guarding a glint of buried gold.</p>".
+Call write_html with page and "<div class='btn-grid'>".
+Call write_html with page and "<a class='btn btn-gold full' href='/trap/disarm'>🔧 Disarm Mechanism (72% success)<small>Big Gold + XP reward; dart risk on failure</small></a>".
+Call write_html with page and "<a class='btn btn-blue full' href='/trap/dash'>💨 Dash Straight Across (55% dodge)<small>Lower risk, Empowered strike on clean dodge</small></a>".
+Call write_html with page and "</div></div>".
+Done.
+
+To render_endgame_html on a Citadel with page as Number.
+Call write_html with page and "<div class='card endgame'>".
+If self's mode is 5.
+Call write_html with page and "<div class='end-icon'>🏆</div><div class='end-title gold-text'>CITADEL CONQUERED!</div>".
+Call write_html with page and "<p class='flavor'>The Star-Eater Sovereign shatters into stardust. Dawn returns to the realm!</p>".
+Otherwise.
+Call write_html with page and "<div class='end-icon'>💀</div><div class='end-title red-text'>EXPEDITION FALLEN</div>".
+Call write_html with page and "<p class='flavor'>The corridors grow quiet, yet another hero will lift your lantern.</p>".
+Done.
+Call write_html with page and "<div class='stats-box'>".
+Call write_html with page and "<div><span>Final Score</span><b>" joined with self's score joined with "</b></div>".
+Call write_html with page and "<div><span>High Score</span><b>" joined with self's high_score joined with "</b></div>".
+Call write_html with page and "<div><span>Floor Reached</span><b>" joined with self's floor joined with " / 3</b></div>".
+Call write_html with page and "<div><span>Hero Level</span><b>" joined with self's hero's level joined with "</b></div>".
+Call write_html with page and "<div><span>Foes Slain</span><b>" joined with self's slain joined with "</b></div>".
+Call write_html with page and "<div><span>Relics Found</span><b>" joined with (ask self to count_relics) joined with " / 6</b></div>".
+Call write_html with page and "</div>".
+Call write_html with page and "<a class='btn btn-gold full' href='/new'>✨ Begin New Expedition</a>".
+Call write_html with page and "</div>".
+Done.
+
+To render_full_page on a Citadel returning Text.
+Let page be call create_builder.
+Let hp_pct be call percent_of with self's hero's hp and self's hero's max_hp.
+Let mp_pct be call percent_of with self's hero's mp and self's hero's max_mp.
+Let xp_pct be call percent_of with self's hero's xp and self's hero's next_xp.
+Let atk_now be ask self to hero_attack_power.
+Let def_now be ask self to hero_defense_power.
+Let w_name be call weapon_title with self's hero's weapon_tier.
+Let a_name be call armor_title with self's hero's armor_tier.
+Call write_html with page and "<!doctype html><html lang='en'><head><meta charset='utf-8'>".
+Call write_html with page and "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>".
+Call write_html with page and "<title>Starlight Citadel — Fluid Prose Ernos</title><style>".
+Call write_html with page and "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}".
+Call write_html with page and "body{margin:0;padding:12px 12px 28px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:radial-gradient(circle at top,#1b2448,#090d1a 70%);color:#eef2ff;min-height:100vh}".
+Call write_html with page and ".wrap{max-width:480px;margin:0 auto;display:flex;flex-direction:column;gap:10px}".
+Call write_html with page and ".hdr{display:flex;justify-content:space-between;align-items:center;padding:4px 2px}".
+Call write_html with page and ".title{font-size:19px;font-weight:800;letter-spacing:.3px;color:#fbbf24}".
+Call write_html with page and ".sub{font-size:11px;color:#94a3b8}".
+Call write_html with page and ".top-links{display:flex;gap:6px}".
+Call write_html with page and ".mini-btn{text-decoration:none;font-size:12px;font-weight:700;padding:7px 10px;border-radius:10px;background:#1e2949;color:#e2e8f0;border:1px solid #33416e}".
+Call write_html with page and ".card{background:rgba(21,27,50,.92);border:1px solid rgba(148,163,184,.2);border-radius:16px;padding:13px;box-shadow:0 8px 24px rgba(0,0,0,.35)}".
+Call write_html with page and ".boss-card{border-color:rgba(251,191,36,.6);box-shadow:0 0 24px rgba(251,191,36,.18)}".
+Call write_html with page and ".banner{background:linear-gradient(90deg,rgba(56,189,248,.16),rgba(251,191,36,.14));border:1px solid rgba(251,191,36,.35);border-radius:12px;padding:10px 12px;font-size:13.5px;line-height:1.35;font-weight:600;color:#fef3c7}".
+Call write_html with page and ".hud-top{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;font-size:12.5px;font-weight:700}".
+Call write_html with page and ".bars{display:grid;grid-template-columns:1fr 1fr;gap:8px}".
+Call write_html with page and ".bar-label{display:flex;justify-content:space-between;font-size:11.5px;color:#cbd5e1;margin-bottom:3px;font-weight:600}".
+Call write_html with page and ".bar{height:9px;background:#0f172a;border-radius:99px;overflow:hidden;border:1px solid rgba(255,255,255,.08)}".
+Call write_html with page and ".fill{height:100%;border-radius:99px;transition:width .25s}".
+Call write_html with page and ".hp{background:linear-gradient(90deg,#e11d48,#fb7185)}".
+Call write_html with page and ".mp{background:linear-gradient(90deg,#0284c7,#38bdf8)}".
+Call write_html with page and ".xp{background:linear-gradient(90deg,#059669,#34d399)}".
+Call write_html with page and ".gear{margin-top:8px;font-size:11.5px;color:#94a3b8;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px}".
+Call write_html with page and ".relics{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}".
+Call write_html with page and ".pill{display:inline-block;padding:3px 8px;border-radius:99px;font-size:11px;font-weight:700;background:#1e2949;color:#cbd5e1;border:1px solid rgba(255,255,255,.1)}".
+Call write_html with page and ".pill.gold{background:rgba(251,191,36,.18);color:#fcd34d;border-color:rgba(251,191,36,.4)}".
+Call write_html with page and ".pill.red{background:rgba(244,63,94,.2);color:#fda4af;border-color:rgba(244,63,94,.4)}".
+Call write_html with page and ".pill.blue{background:rgba(56,189,248,.2);color:#7dd3fc;border-color:rgba(56,189,248,.4)}".
+Call write_html with page and ".section-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}".
+Call write_html with page and ".section-title{font-size:15px;font-weight:800;color:#f8fafc}".
+Call write_html with page and ".map-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:8px}".
+Call write_html with page and ".tile{aspect-ratio:1;border-radius:11px;display:flex;align-items:center;justify-content:center;font-size:21px;font-weight:800;border:1px solid rgba(255,255,255,.08)}".
+Call write_html with page and ".tile.fog{background:#0b1022;color:#334155}".
+Call write_html with page and ".tile.scout{background:#151f3d;border-color:#33416e;opacity:.82}".
+Call write_html with page and ".tile.seen{background:#1b284d;border-color:#475585}".
+Call write_html with page and ".tile.hero{background:linear-gradient(135deg,#2563eb,#7c3aed);border-color:#93c5fd;box-shadow:0 0 14px rgba(96,165,250,.55)}".
+Call write_html with page and ".tile.boss{background:linear-gradient(135deg,#7f1d1d,#b45309);border-color:#fbbf24}".
+Call write_html with page and ".tile.stairs{background:linear-gradient(135deg,#065f46,#0284c7);border-color:#34d399}".
+Call write_html with page and ".legend{font-size:11px;color:#94a3b8;text-align:center;margin-bottom:10px}".
+Call write_html with page and ".dpad{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;align-items:center}".
+Call write_html with page and ".coord{text-align:center;font-size:12px;color:#64748b;font-weight:700}".
+Call write_html with page and ".btn-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}".
+Call write_html with page and ".btn{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;text-decoration:none;min-height:48px;padding:9px 8px;border-radius:12px;font-size:13.5px;font-weight:800;color:#fff;border:1px solid rgba(255,255,255,.16);box-shadow:0 3px 10px rgba(0,0,0,.25)}".
+Call write_html with page and ".btn:active{transform:scale(.97);opacity:.9}".
+Call write_html with page and ".btn small{font-size:10.5px;font-weight:600;opacity:.88;margin-top:2px}".
+Call write_html with page and ".full{grid-column:1 / -1;margin-bottom:8px}".
+Call write_html with page and ".btn-nav{background:linear-gradient(180deg,#26345c,#1b2544)}".
+Call write_html with page and ".btn-red{background:linear-gradient(180deg,#e11d48,#9f1239)}".
+Call write_html with page and ".btn-orange{background:linear-gradient(180deg,#ea580c,#9a3412)}".
+Call write_html with page and ".btn-blue{background:linear-gradient(180deg,#0284c7,#075985)}".
+Call write_html with page and ".btn-green{background:linear-gradient(180deg,#059669,#065f46)}".
+Call write_html with page and ".btn-teal{background:linear-gradient(180deg,#0d9488,#115e59)}".
+Call write_html with page and ".btn-purple{background:linear-gradient(180deg,#7c3aed,#4c1d95)}".
+Call write_html with page and ".btn-gold{background:linear-gradient(180deg,#d97706,#92400e);color:#fffbeb}".
+Call write_html with page and ".btn-slate{background:linear-gradient(180deg,#475569,#334155)}".
+Call write_html with page and ".btn-disabled{background:#1e293b;color:#64748b;border-color:#334155}".
+Call write_html with page and ".foe-head{display:flex;align-items:center;gap:12px;margin-bottom:10px}".
+Call write_html with page and ".foe-emblem{width:54px;height:54px;border-radius:14px;background:#0f172a;display:flex;align-items:center;justify-content:center;font-size:32px;border:1px solid rgba(255,255,255,.12)}".
+Call write_html with page and ".foe-name{font-size:18px;font-weight:800}".
+Call write_html with page and ".foe-sub{font-size:12px;color:#94a3b8;font-weight:600}".
+Call write_html with page and ".pills{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0}".
+Call write_html with page and ".intent-box{background:rgba(244,63,94,.14);border:1px solid rgba(244,63,94,.4);border-radius:10px;padding:8px 10px;font-size:12.5px;font-weight:700;color:#fecdd3;margin-bottom:8px}".
+Call write_html with page and ".combo-row{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#cbd5e1;margin-bottom:9px}".
+Call write_html with page and ".flavor{font-size:13px;color:#cbd5e1;margin:6px 0 12px;line-height:1.45}".
+Call write_html with page and ".log-list{margin:6px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px}".
+Call write_html with page and ".log-list li{font-size:12px;color:#cbd5e1;background:rgba(15,23,42,.65);padding:6px 9px;border-radius:8px;border-left:3px solid #38bdf8}".
+Call write_html with page and ".endgame{text-align:center}".
+Call write_html with page and ".end-icon{font-size:48px;margin-bottom:4px}".
+Call write_html with page and ".end-title{font-size:22px;font-weight:900;margin-bottom:6px}".
+Call write_html with page and ".gold-text{color:#fbbf24}.red-text{color:#fb7185}".
+Call write_html with page and ".stats-box{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 14px;text-align:left}".
+Call write_html with page and ".stats-box div{background:#0f172a;padding:8px 10px;border-radius:10px;display:flex;justify-content:space-between;font-size:12.5px}".
+Call write_html with page and ".foot{text-align:center;font-size:11.5px;color:#64748b;margin-top:4px}".
+Call write_html with page and ".foot a{color:#7dd3fc;text-decoration:none;font-weight:700}".
+Call write_html with page and "</style></head><body><div class='wrap'>".
+# Header
+Call write_html with page and "<div class='hdr'><div><div class='title'>⚔️ Starlight Citadel</div><div class='sub'>100% Fluid Prose English Ernos</div></div>".
+Call write_html with page and "<div class='top-links'><a class='mini-btn' href='/source'>📖 Source</a><a class='mini-btn' href='/new'>↻ New</a></div></div>".
+# Hero HUD Card
+Call write_html with page and "<div class='card'><div class='hud-top'>".
+Call write_html with page and "<span>🧙 Lv." joined with self's hero's level joined with "</span>".
+Call write_html with page and "<span>⚔️ " joined with atk_now joined with " · 🛡️ " joined with def_now joined with "</span>".
+Call write_html with page and "<span>🪙 " joined with self's hero's gold joined with "g</span>".
+Call write_html with page and "<span>🏆 " joined with self's score joined with "</span>".
+Call write_html with page and "</div><div class='bars'>".
+Call write_html with page and "<div><div class='bar-label'><span>HP</span><span>" joined with self's hero's hp joined with "/" joined with self's hero's max_hp joined with "</span></div><div class='bar'><div class='fill hp' style='width:" joined with hp_pct joined with "%'></div></div></div>".
+Call write_html with page and "<div><div class='bar-label'><span>Mana</span><span>" joined with self's hero's mp joined with "/" joined with self's hero's max_mp joined with "</span></div><div class='bar'><div class='fill mp' style='width:" joined with mp_pct joined with "%'></div></div></div>".
+Call write_html with page and "</div><div style='margin-top:7px'><div class='bar-label'><span>XP to Next Level</span><span>" joined with self's hero's xp joined with "/" joined with self's hero's next_xp joined with "</span></div><div class='bar'><div class='fill xp' style='width:" joined with xp_pct joined with "%'></div></div></div>".
+Call write_html with page and "<div class='gear'><span>🗡️ " joined with w_name joined with "</span><span>🛡️ " joined with a_name joined with "</span></div>".
+# Relics Shelf
+Let owned_count be ask self to count_relics.
+If owned_count is positive.
+Call write_html with page and "<div class='relics'>".
+For each slot from 0 to 5.
+If ask self to has_relic with slot is 1.
+Let r_icon be call relic_icon with slot.
+Let r_name be call relic_title with slot.
+Let r_d be call relic_desc with slot.
+Call write_html with page and "<span class='pill gold'>" joined with r_icon joined with " " joined with r_name joined with " · " joined with r_d joined with "</span>".
+Done.
+Done.
+Call write_html with page and "</div>".
+Done.
+Call write_html with page and "</div>".
+# Event Banner
+Call write_html with page and "<div class='banner'>" joined with self's banner joined with "</div>".
+# Active Stage (Explore / Combat / Merchant / Shrine / Trap / Endgame)
+If self's mode is 0.
+Ask self to render_explore_html with page.
+Otherwise if self's mode is 1.
+Ask self to render_combat_html with page.
+Otherwise if self's mode is 2.
+Ask self to render_merchant_html with page.
+Otherwise if self's mode is 3.
+Ask self to render_shrine_html with page.
+Otherwise if self's mode is 4.
+Ask self to render_trap_html with page.
+Otherwise.
+Ask self to render_endgame_html with page.
+Done.
+# Chronicle Log (newest first)
+Call write_html with page and "<div class='card'><div class='section-title'>📜 Citadel Chronicle</div><ul class='log-list'>".
+Let n_count be the length of self's notes.
+Let rev be n_count - 1.
+Repeat while rev is at least 0.
+Let entry be the item rev of self's notes.
+Call write_html with page and "<li>" joined with entry joined with "</li>".
+Decrease rev by 1.
+Done.
+Call write_html with page and "</ul></div>".
+# Footer
+Call write_html with page and "<div class='foot'>Served live by compiled plain-English Ernos · High Score: " joined with self's high_score joined with " · <a href='/source'>Read the .ep source file</a></div>".
+Call write_html with page and "</div><script>(function(){var busy=false;document.addEventListener('click',function(e){var a=e.target.closest('a[href]');if(!a)return;var href=a.getAttribute('href');if(!href||href==='/source'||href.indexOf('http')===0)return;e.preventDefault();if(busy)return;busy=true;var y=window.scrollY;fetch(href,{credentials:'same-origin',cache:'no-store'}).then(function(r){return r.text();}).then(function(html){var doc=new DOMParser().parseFromString(html,'text/html');var nw=doc.querySelector('.wrap');var cw=document.querySelector('.wrap');if(nw&&cw){cw.innerHTML=nw.innerHTML;requestAnimationFrame(function(){window.scrollTo(0,y);});}else{location.href='/';}busy=false;}).catch(function(){busy=false;location.href=href;});});})();</script></body></html>".
+Give back call builder_to_string with page.
+Done.
+
+To render_source_page returning Text.
+Let raw be read the file "examples/starlight_citadel.ep".
+If string_length(raw) is zero, change raw to read the file "starlight_citadel.ep".
+If string_length(raw) is zero, change raw to "# Launch from the repository root to view examples/starlight_citadel.ep here.".
+Let safe be call escape_html with raw.
+Let page be call create_builder.
+Call write_html with page and "<!doctype html><html lang='en'><head><meta charset='utf-8'>".
+Call write_html with page and "<meta name='viewport' content='width=device-width,initial-scale=1'>".
+Call write_html with page and "<title>Starlight Citadel — Plain-English Ernos Source</title><style>".
+Call write_html with page and "body{margin:0;padding:14px;background:#090d1a;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,sans-serif}".
+Call write_html with page and ".bar{display:flex;justify-content:space-between;align-items:center;max-width:860px;margin:0 auto 12px}".
+Call write_html with page and ".btn{text-decoration:none;background:#2563eb;color:#fff;padding:9px 14px;border-radius:10px;font-weight:700;font-size:13px}".
+Call write_html with page and "pre{max-width:860px;margin:0 auto;background:#11182d;border:1px solid #26345c;border-radius:14px;padding:14px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.55;color:#fde68a;white-space:pre-wrap;word-break:break-word}".
+Call write_html with page and "</style></head><body>".
+Call write_html with page and "<div class='bar'><strong>📖 examples/starlight_citadel.ep (100% Fluid Prose Ernos)</strong><a class='btn' href='/'>← Back to Game</a></div>".
+Call write_html with page and "<pre>" joined with safe joined with "</pre></body></html>".
+Give back call builder_to_string with page.
+Done.
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  CHAPTER 7 — STARTING THE STARLIGHT CITADEL SERVER (IMPLICIT MAIN)
+# ═══════════════════════════════════════════════════════════════════════════
+
+Let dummy_hero be a new Hero.
+Let dummy_foe be a new Foe.
+Remember citadel is a new Citadel with hero dummy_hero, foe dummy_foe, floor 1, px 2, py 4, mode 0, turns 0, slain 0, bosses_slain 0, score 0, high_score 0, rng 42, rooms an empty list, visited an empty list, relics an empty list, notes an empty list, and banner "".
+Ask citadel to start_expedition.
+
+Let port be 8765.
+Let server be call start_server with port.
+If server is zero.
+Say "Could not bind port 8765 (check if another server is already using it).".
+Give back 1.
+Done.
+
+Say "════════════════════════════════════════════════════════".
+Say "  ⚔️  STARLIGHT CITADEL — Fluid Prose Ernos Web RPG".
+Say "  Local:  http://localhost:8765".
+Say "  Phone:  http://<your-Mac-Wi-Fi-IP>:8765".
+Say "  Source: http://localhost:8765/source".
+Say "════════════════════════════════════════════════════════".
+
+Repeat while 1 equals 1.
+Let packet be receive from server.
+Let client_fd be the first item of packet.
+Let raw_request be the item 1 of packet.
+Let path be call extract_path with raw_request.
+
+If path is "/favicon.ico".
+Call send_favicon with client_fd.
+Otherwise if path is "/source".
+Let src_html be call render_source_page.
+Call send_response with client_fd, 200, "text/html; charset=utf-8", src_html.
+Otherwise if path is "/".
+Let html be ask citadel to render_full_page.
+Call send_response with client_fd, 200, "text/html; charset=utf-8", html.
+Otherwise if path is "/move/north".
+Ask citadel to move_hero with 0 and -1.
+Call redirect_home with client_fd.
+Otherwise if path is "/move/south".
+Ask citadel to move_hero with 0 and 1.
+Call redirect_home with client_fd.
+Otherwise if path is "/move/west".
+Ask citadel to move_hero with -1 and 0.
+Call redirect_home with client_fd.
+Otherwise if path is "/move/east".
+Ask citadel to move_hero with 1 and 0.
+Call redirect_home with client_fd.
+Otherwise if path is "/attack".
+Ask citadel to action_strike.
+Call redirect_home with client_fd.
+Otherwise if path is "/guard".
+Ask citadel to action_guard.
+Call redirect_home with client_fd.
+Otherwise if path is "/spell/flare".
+Ask citadel to action_cast_flare.
+Call redirect_home with client_fd.
+Otherwise if path is "/spell/frost".
+Ask citadel to action_cast_frost.
+Call redirect_home with client_fd.
+Otherwise if path is "/spell/mend".
+Ask citadel to action_cast_mend.
+Call redirect_home with client_fd.
+Otherwise if path is "/spell/nova".
+Ask citadel to action_cast_nova.
+Call redirect_home with client_fd.
+Otherwise if path is "/potion".
+Ask citadel to action_drink_potion.
+Call redirect_home with client_fd.
+Otherwise if path is "/bomb".
+Ask citadel to action_smoke_bomb.
+Call redirect_home with client_fd.
+Otherwise if path is "/shrine/heal".
+Ask citadel to action_shrine with 1.
+Call redirect_home with client_fd.
+Otherwise if path is "/shrine/power".
+Ask citadel to action_shrine with 2.
+Call redirect_home with client_fd.
+Otherwise if path is "/trap/disarm".
+Ask citadel to action_trap with 1.
+Call redirect_home with client_fd.
+Otherwise if path is "/trap/dash".
+Ask citadel to action_trap with 2.
+Call redirect_home with client_fd.
+Otherwise if path is "/buy/potion".
+Ask citadel to action_buy with 1.
+Call redirect_home with client_fd.
+Otherwise if path is "/buy/blade".
+Ask citadel to action_buy with 2.
+Call redirect_home with client_fd.
+Otherwise if path is "/buy/armor".
+Ask citadel to action_buy with 3.
+Call redirect_home with client_fd.
+Otherwise if path is "/buy/bomb".
+Ask citadel to action_buy with 4.
+Call redirect_home with client_fd.
+Otherwise if path is "/buy/relic".
+Ask citadel to action_buy with 5.
+Call redirect_home with client_fd.
+Otherwise if path is "/leave".
+Ask citadel to action_leave_room.
+Call redirect_home with client_fd.
+Otherwise if path is "/descend".
+Ask citadel to action_descend.
+Call redirect_home with client_fd.
+Otherwise if path is "/new".
+Ask citadel to start_expedition.
+Call redirect_home with client_fd.
+Otherwise.
+Call redirect_home with client_fd.
+Done.
+Done.
