@@ -27,6 +27,9 @@ pub struct Optimizer {
     /// Variable names assigned closures in the current function body.
     /// Prevents inlining a global function when the call target is shadowed.
     closure_vars: HashSet<String>,
+    /// Top-level global variable names (assignments to globals are observable
+    /// side effects and must not be dropped during inlining or hoisted in LICM/CSE).
+    global_vars: HashSet<String>,
 }
 
 /// A function eligible for inlining
@@ -92,24 +95,112 @@ fn expr_eq(a: &ExprNode, b: &ExprNode) -> bool {
         (ExprNode::FieldAccess(o1, f1), ExprNode::FieldAccess(o2, f2)) => {
             f1 == f2 && expr_eq(&o1.node, &o2.node)
         }
+        (ExprNode::UnaryNot(a), ExprNode::UnaryNot(b))
+        | (ExprNode::UnaryNeg(a), ExprNode::UnaryNeg(b)) => expr_eq(&a.node, &b.node),
         _ => false,
     }
 }
 
-/// Check if an expression has side effects (calls, mutations)
+/// Check if an expression has side effects or reads mutable heap memory
 fn has_side_effects(expr: &ExprNode) -> bool {
     match expr {
         ExprNode::Integer(_) | ExprNode::FloatLiteral(_) | ExprNode::BoolLiteral(_) 
-        | ExprNode::StringLiteral(_) | ExprNode::Identifier(_) | ExprNode::Channel => false,
-        ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
+        | ExprNode::StringLiteral(_) | ExprNode::Identifier(_) => false,
+        ExprNode::Binary(l, op, r) => {
+            // Division/modulo can trap with SIGFPE on zero, so treat non-const divisors as effectful
+            let div_risk = matches!(op, Op::Div | Op::Mod) && !matches!(r.node, ExprNode::Integer(n) if n != 0);
+            div_risk || has_side_effects(&l.node) || has_side_effects(&r.node)
+        }
+        ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
             has_side_effects(&l.node) || has_side_effects(&r.node)
         }
-        ExprNode::UnaryNot(inner) | ExprNode::Borrow(inner) => has_side_effects(&inner.node),
-        ExprNode::FieldAccess(obj, _) => has_side_effects(&obj.node),
-        // Calls always have potential side effects
-        ExprNode::Call(_, _) | ExprNode::MethodCall(_, _, _) => true,
-        // Everything else: conservative = has side effects
+        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) => has_side_effects(&inner.node),
+        // FieldAccess reads mutable heap memory (can change across FieldSet or calls)
+        ExprNode::FieldAccess(_, _) => true,
+        // Channel allocates a new channel; calls/allocations/closures have side effects
+        ExprNode::Channel | ExprNode::Call(_, _) | ExprNode::MethodCall(_, _, _) => true,
         _ => true,
+    }
+}
+
+fn is_boolean_expr(expr: &ExprNode) -> bool {
+    matches!(
+        expr,
+        ExprNode::BoolLiteral(_) | ExprNode::Comparison(_, _, _) | ExprNode::Logical(_, _, _) | ExprNode::UnaryNot(_)
+    )
+}
+
+fn count_var_uses_expr(expr: &ExprNode, var_name: &str) -> usize {
+    match expr {
+        ExprNode::Identifier(name) => usize::from(name == var_name),
+        ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
+            count_var_uses_expr(&l.node, var_name) + count_var_uses_expr(&r.node, var_name)
+        }
+        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner)
+        | ExprNode::FieldAccess(inner, _) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
+            count_var_uses_expr(&inner.node, var_name)
+        }
+        ExprNode::Call(name, args) => {
+            usize::from(name == var_name) + args.iter().map(|a| count_var_uses_expr(&a.node, var_name)).sum::<usize>()
+        }
+        ExprNode::MethodCall(obj, _, args) => {
+            count_var_uses_expr(&obj.node, var_name) + args.iter().map(|a| count_var_uses_expr(&a.node, var_name)).sum::<usize>()
+        }
+        ExprNode::StructCreate(_, fields) => fields.iter().map(|(_, e)| count_var_uses_expr(&e.node, var_name)).sum(),
+        ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
+            args.iter().map(|a| count_var_uses_expr(&a.node, var_name)).sum()
+        }
+        // Conservative: closures may execute multiple times or zero times
+        ExprNode::Closure(_, _) => 2,
+        _ => 0,
+    }
+}
+
+fn expr_contains_closure(expr: &ExprNode) -> bool {
+    match expr {
+        ExprNode::Closure(_, _) => true,
+        ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
+            expr_contains_closure(&l.node) || expr_contains_closure(&r.node)
+        }
+        ExprNode::UnaryNot(i) | ExprNode::UnaryNeg(i) | ExprNode::Borrow(i)
+        | ExprNode::FieldAccess(i, _) | ExprNode::TryExpr(i) | ExprNode::Await(i) | ExprNode::Receive(i) => {
+            expr_contains_closure(&i.node)
+        }
+        ExprNode::Call(_, args) | ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
+            args.iter().any(|a| expr_contains_closure(&a.node))
+        }
+        ExprNode::MethodCall(o, _, args) => {
+            expr_contains_closure(&o.node) || args.iter().any(|a| expr_contains_closure(&a.node))
+        }
+        ExprNode::StructCreate(_, fields) => fields.iter().any(|(_, e)| expr_contains_closure(&e.node)),
+        _ => false,
+    }
+}
+
+fn stmt_contains_closure(stmt: &StmtNode) -> bool {
+    match stmt {
+        StmtNode::Set(_, e, _) | StmtNode::Return(e) | StmtNode::Display(e) | StmtNode::ExprStmt(e) => {
+            expr_contains_closure(&e.node)
+        }
+        StmtNode::If(c, tb, eb) => {
+            expr_contains_closure(&c.node)
+                || tb.iter().any(|s| stmt_contains_closure(&s.node))
+                || eb.as_ref().is_some_and(|b| b.iter().any(|s| stmt_contains_closure(&s.node)))
+        }
+        StmtNode::RepeatWhile(c, b) => {
+            expr_contains_closure(&c.node) || b.iter().any(|s| stmt_contains_closure(&s.node))
+        }
+        StmtNode::ForEach(_, it, b) => {
+            expr_contains_closure(&it.node) || b.iter().any(|s| stmt_contains_closure(&s.node))
+        }
+        StmtNode::Match(e, arms) => {
+            expr_contains_closure(&e.node)
+                || arms.iter().any(|(_, _, b)| b.iter().any(|s| stmt_contains_closure(&s.node)))
+        }
+        StmtNode::Send(c, v) => expr_contains_closure(&c.node) || expr_contains_closure(&v.node),
+        StmtNode::FieldSet(o, _, v) => expr_contains_closure(&o.node) || expr_contains_closure(&v.node),
+        StmtNode::Spawn(_, args) => args.iter().any(|a| expr_contains_closure(&a.node)),
+        StmtNode::Break | StmtNode::Continue => false,
     }
 }
 
@@ -120,11 +211,20 @@ fn reads_var(expr: &ExprNode, var_name: &str) -> bool {
         ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
             reads_var(&l.node, var_name) || reads_var(&r.node, var_name)
         }
-        ExprNode::UnaryNot(inner) | ExprNode::Borrow(inner) 
-        | ExprNode::FieldAccess(inner, _) => reads_var(&inner.node, var_name),
-        ExprNode::Call(_, args) => args.iter().any(|a| reads_var(&a.node, var_name)),
+        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) 
+        | ExprNode::FieldAccess(inner, _) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
+            reads_var(&inner.node, var_name)
+        }
+        ExprNode::Call(name, args) => name == var_name || args.iter().any(|a| reads_var(&a.node, var_name)),
         ExprNode::MethodCall(obj, _, args) => {
             reads_var(&obj.node, var_name) || args.iter().any(|a| reads_var(&a.node, var_name))
+        }
+        ExprNode::StructCreate(_, fields) => fields.iter().any(|(_, e)| reads_var(&e.node, var_name)),
+        ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
+            args.iter().any(|a| reads_var(&a.node, var_name))
+        }
+        ExprNode::Closure(params, body) => {
+            !params.iter().any(|p| p == var_name) && body.iter().any(|s| stmt_reads_var(s, var_name))
         }
         _ => false,
     }
@@ -136,17 +236,29 @@ fn writes_vars(stmts: &[Stmt]) -> Vec<String> {
     for stmt in stmts {
         match &stmt.node {
             StmtNode::Set(name, _, _) => vars.push(name.clone()),
+            StmtNode::FieldSet(obj, _, _) => {
+                if let ExprNode::Identifier(name) = &obj.node {
+                    vars.push(name.clone());
+                }
+            }
             StmtNode::If(_, then_b, else_b) => {
                 vars.extend(writes_vars(then_b));
                 if let Some(eb) = else_b {
                     vars.extend(writes_vars(eb));
                 }
             }
-            StmtNode::RepeatWhile(_, body) | StmtNode::ForEach(_, _, body) => {
+            StmtNode::RepeatWhile(_, body) => {
+                vars.extend(writes_vars(body));
+            }
+            StmtNode::ForEach(loop_var, _, body) => {
+                vars.push(loop_var.clone());
                 vars.extend(writes_vars(body));
             }
             StmtNode::Match(_, arms) => {
-                for (_, _, body) in arms {
+                for (_, bindings, body) in arms {
+                    for b in bindings {
+                        vars.push(b.clone());
+                    }
                     vars.extend(writes_vars(body));
                 }
             }
@@ -214,10 +326,17 @@ impl Optimizer {
             stats: OptStats::default(),
             inline_candidates: HashMap::new(),
             closure_vars: HashSet::new(),
+            global_vars: HashSet::new(),
         }
     }
 
     pub fn optimize_program(&mut self, program: &mut Program) {
+        self.global_vars.clear();
+        for stmt in &program.top_level_constants {
+            if let StmtNode::Set(name, _, _) = &stmt.node {
+                self.global_vars.insert(name.clone());
+            }
+        }
         // Pre-pass: collect inline candidates (small, non-recursive, non-builtin functions)
         self.collect_inline_candidates(program);
 
@@ -302,7 +421,7 @@ impl Optimizer {
             ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
                 self.expr_calls_func(name, l) || self.expr_calls_func(name, r)
             }
-            ExprNode::UnaryNot(inner) | ExprNode::Borrow(inner) 
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) 
             | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
                 self.expr_calls_func(name, inner)
             }
@@ -311,7 +430,7 @@ impl Optimizer {
                 self.expr_calls_func(name, obj) || args.iter().any(|a| self.expr_calls_func(name, a))
             }
             ExprNode::StructCreate(_, fields) => fields.iter().any(|(_, e)| self.expr_calls_func(name, e)),
-            ExprNode::EnumCreate(_, _, args) => args.iter().any(|a| self.expr_calls_func(name, a)),
+            ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => args.iter().any(|a| self.expr_calls_func(name, a)),
             ExprNode::Closure(_, body) => body.iter().any(|s| self.stmt_calls_func(name, s)),
             _ => false,
         }
@@ -534,12 +653,15 @@ impl Optimizer {
                 self.inline_in_expr(l);
                 self.inline_in_expr(r);
             }
-            ExprNode::UnaryNot(inner) | ExprNode::Borrow(inner) 
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) 
             | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
                 self.inline_in_expr(inner);
             }
             ExprNode::FieldAccess(obj, _) => {
                 self.inline_in_expr(obj);
+            }
+            ExprNode::Call(_, args) => {
+                for a in args.iter_mut() { self.inline_in_expr(a); }
             }
             ExprNode::MethodCall(obj, _, args) => {
                 self.inline_in_expr(obj);
@@ -548,7 +670,7 @@ impl Optimizer {
             ExprNode::StructCreate(_, fields) => {
                 for (_, e) in fields.iter_mut() { self.inline_in_expr(e); }
             }
-            ExprNode::EnumCreate(_, _, args) => {
+            ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
                 for a in args.iter_mut() { self.inline_in_expr(a); }
             }
             _ => {}
@@ -561,43 +683,52 @@ impl Optimizer {
                 return;
             }
             if let Some(candidate) = self.inline_candidates.get(fn_name).cloned() {
-                // Only inline if the function body is a single return expression
-                // (multi-statement inlining requires more complex transformation)
-                if candidate.body.len() == 1 {
+                // Only inline into an expression if no side-effectful argument would be
+                // duplicated (used > 1 time) or dropped (used 0 times), and no closures
+                // inside the candidate capture parameters.
+                let body_expr_opt: Option<&Expr> = if candidate.body.len() == 1 {
                     if let StmtNode::Return(ret_expr) = &candidate.body[0].node {
-                        if candidate.params.len() == args.len() {
-                            // Build substitution map: param_name → argument_expr
+                        Some(ret_expr)
+                    } else { None }
+                } else if candidate.body.len() == 2 {
+                    if let (StmtNode::Set(tmp_name, tmp_expr, _), StmtNode::Return(ret_expr)) =
+                        (&candidate.body[0].node, &candidate.body[1].node)
+                    {
+                        if !self.global_vars.contains(tmp_name)
+                            && matches!(&ret_expr.node, ExprNode::Identifier(ret_name) if ret_name == tmp_name)
+                        {
+                            Some(tmp_expr)
+                        } else { None }
+                    } else { None }
+                } else {
+                    None
+                };
+
+                if let Some(body_expr) = body_expr_opt {
+                    if candidate.params.len() == args.len() && !expr_contains_closure(&body_expr.node) {
+                        let any_arg_effectful = args.iter().any(|a| has_side_effects(&a.node));
+                        let safe_to_inline = if any_arg_effectful {
+                            // Never duplicate, drop, or reorder side-effectful arguments:
+                            // only allow if at most 1 arg has side effects AND every effectful
+                            // arg is evaluated exactly once (not under short-circuit/logical).
+                            let effectful_count = args.iter().filter(|a| has_side_effects(&a.node)).count();
+                            effectful_count <= 1
+                                && !matches!(body_expr.node, ExprNode::Logical(_, _, _))
+                                && candidate.params.iter().zip(args.iter()).all(|((pname, _, _), arg)| {
+                                    !has_side_effects(&arg.node) || count_var_uses_expr(&body_expr.node, pname) == 1
+                                })
+                        } else {
+                            true
+                        };
+                        if safe_to_inline {
                             let mut subst: HashMap<String, ExprNode> = HashMap::new();
                             for ((param_name, _, _), arg) in candidate.params.iter().zip(args.iter()) {
                                 subst.insert(param_name.clone(), arg.node.clone());
                             }
-                            // Substitute parameters in the return expression
-                            let mut inlined = ret_expr.clone();
+                            let mut inlined = body_expr.clone();
                             self.substitute_expr(&mut inlined, &subst);
                             expr.node = inlined.node;
                             self.stats.functions_inlined += 1;
-                        }
-                    }
-                }
-                // Multi-statement inlining: if function body is `set + return`
-                // We can inline if there are exactly 2 statements: a set and a return
-                // that references that set variable
-                else if candidate.body.len() == 2 {
-                    if let (StmtNode::Set(tmp_name, tmp_expr, _), StmtNode::Return(ret_expr)) = 
-                        (&candidate.body[0].node, &candidate.body[1].node)
-                    {
-                        // If the return just returns the temp variable, inline the temp expression
-                        if let ExprNode::Identifier(ret_name) = &ret_expr.node {
-                            if ret_name == tmp_name && candidate.params.len() == args.len() {
-                                let mut subst: HashMap<String, ExprNode> = HashMap::new();
-                                for ((param_name, _, _), arg) in candidate.params.iter().zip(args.iter()) {
-                                    subst.insert(param_name.clone(), arg.node.clone());
-                                }
-                                let mut inlined = tmp_expr.clone();
-                                self.substitute_expr(&mut inlined, &subst);
-                                expr.node = inlined.node;
-                                self.stats.functions_inlined += 1;
-                            }
                         }
                     }
                 }
@@ -617,7 +748,7 @@ impl Optimizer {
                 self.substitute_expr(l, subst);
                 self.substitute_expr(r, subst);
             }
-            ExprNode::UnaryNot(inner) | ExprNode::Borrow(inner) 
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) 
             | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
                 self.substitute_expr(inner, subst);
             }
@@ -639,7 +770,7 @@ impl Optimizer {
             ExprNode::StructCreate(_, fields) => {
                 for (_, e) in fields.iter_mut() { self.substitute_expr(e, subst); }
             }
-            ExprNode::EnumCreate(_, _, args) => {
+            ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
                 for a in args.iter_mut() { self.substitute_expr(a, subst); }
             }
             _ => {} // literals, channel — no substitution needed
@@ -707,6 +838,10 @@ impl Optimizer {
             let last = *indices.last().unwrap();
             let written_in_range = writes_vars(&body[first..=last]);
             if written_in_range.iter().any(|v| reads_var(expr_node, v)) {
+                continue;
+            }
+            // Don't CSE expressions reading global variables (calls in range may mutate them).
+            if self.global_vars.iter().any(|g| reads_var(expr_node, g)) {
                 continue;
             }
 
@@ -800,6 +935,19 @@ impl Optimizer {
                             k != j && stmt_reads_var(other_stmt, var_name)
                         });
                         if var_read_elsewhere { continue; }
+
+                        // Never hoist an assignment to or reading a global variable
+                        if self.global_vars.contains(var_name)
+                            || self.global_vars.iter().any(|g| reads_var(&expr.node, g))
+                        {
+                            continue;
+                        }
+
+                        // Never hoist an assignment out of a `while` loop that may execute
+                        // 0 times if the variable was defined earlier or read after the loop.
+                        let written_before = writes_vars(&body[..i]).iter().any(|v| v == var_name);
+                        let read_after = body[i + 1..].iter().any(|s| stmt_reads_var(s, var_name));
+                        if written_before || read_after { continue; }
 
                         to_hoist.push(j);
                     }
@@ -935,6 +1083,15 @@ impl Optimizer {
         // Body without the increment (we'll substitute the counter value instead)
         let body_without_increment = &loop_body[..loop_body.len() - 1];
 
+        // Do not unroll if the loop body modifies loop_var itself or contains a closure
+        // (which could capture loop_var across iterations).
+        if writes_vars(body_without_increment).iter().any(|v| v == &loop_var) {
+            return None;
+        }
+        if body_without_increment.iter().any(|s| stmt_contains_closure(&s.node)) {
+            return None;
+        }
+
         // Generate unrolled body
         let mut unrolled: Vec<Stmt> = Vec::new();
         for iteration in 0..limit {
@@ -966,6 +1123,11 @@ impl Optimizer {
                     if self.has_break_continue(then_b) { return true; }
                     if let Some(eb) = else_b {
                         if self.has_break_continue(eb) { return true; }
+                    }
+                }
+                StmtNode::Match(_, arms) => {
+                    for (_, _, arm_body) in arms {
+                        if self.has_break_continue(arm_body) { return true; }
                     }
                 }
                 _ => {}
@@ -1029,7 +1191,7 @@ impl Optimizer {
                 self.substitute_var_in_expr(l, var_name, value);
                 self.substitute_var_in_expr(r, var_name, value);
             }
-            ExprNode::UnaryNot(inner) | ExprNode::Borrow(inner) 
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) 
             | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
                 self.substitute_var_in_expr(inner, var_name, value);
             }
@@ -1046,7 +1208,7 @@ impl Optimizer {
             ExprNode::StructCreate(_, fields) => {
                 for (_, e) in fields.iter_mut() { self.substitute_var_in_expr(e, var_name, value); }
             }
-            ExprNode::EnumCreate(_, _, args) => {
+            ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
                 for a in args.iter_mut() { self.substitute_var_in_expr(a, var_name, value); }
             }
             _ => {}
@@ -1126,7 +1288,7 @@ impl Optimizer {
                 self.fold_expr(left);
                 self.fold_expr(right);
 
-                // Constant folding for integer arithmetic
+                // Constant folding for integer arithmetic (overflow-safe)
                 if let (ExprNode::Integer(lv), ExprNode::Integer(rv)) = (&left.node, &right.node) {
                     let lv = *lv;
                     let rv = *rv;
@@ -1134,8 +1296,8 @@ impl Optimizer {
                         Op::Add => Some(lv.wrapping_add(rv)),
                         Op::Sub => Some(lv.wrapping_sub(rv)),
                         Op::Mul => Some(lv.wrapping_mul(rv)),
-                        Op::Div => if rv != 0 { Some(lv / rv) } else { None },
-                        Op::Mod => if rv != 0 { Some(lv % rv) } else { None },
+                        Op::Div => lv.checked_div(rv),
+                        Op::Mod => lv.checked_rem(rv),
                     };
                     if let Some(val) = result {
                         self.stats.constants_folded += 1;
@@ -1144,45 +1306,16 @@ impl Optimizer {
                     }
                 }
 
-                // Identity eliminations
+                // Sound, type-preserving identity/strength rewrites only:
+                // - Never drop or duplicate side effects
+                // - Never assume unknown expressions aren't Float (NaN, -0.0, bit-punned layout)
                 match op {
-                    Op::Add => {
-                        // x + 0 → x, 0 + x → x
-                        if matches!(right.node, ExprNode::Integer(0)) {
-                            self.stats.identity_eliminations += 1;
-                            expr.node = left.node.clone();
-                            return;
-                        }
-                        if matches!(left.node, ExprNode::Integer(0)) {
-                            self.stats.identity_eliminations += 1;
-                            expr.node = right.node.clone();
-                            return;
-                        }
-                    }
+                    Op::Add => {}
                     Op::Sub => {
-                        // x - 0 → x
-                        if matches!(right.node, ExprNode::Integer(0)) {
-                            self.stats.identity_eliminations += 1;
-                            expr.node = left.node.clone();
-                            return;
-                        }
-                        // x - x → 0 (if same identifier)
-                        if let (ExprNode::Identifier(a), ExprNode::Identifier(b)) = (&left.node, &right.node) {
-                            if a == b {
-                                self.stats.constants_folded += 1;
-                                expr.node = ExprNode::Integer(0);
-                                return;
-                            }
-                        }
+                        // x - 0 → x only safe for non-Float; leave for C compiler when type is unknown
                     }
                     Op::Mul => {
-                        // x * 0 → 0, 0 * x → 0
-                        if matches!(right.node, ExprNode::Integer(0)) || matches!(left.node, ExprNode::Integer(0)) {
-                            self.stats.constants_folded += 1;
-                            expr.node = ExprNode::Integer(0);
-                            return;
-                        }
-                        // x * 1 → x, 1 * x → x
+                        // x * 1 → x, 1 * x → x (sound for both Int and Float including NaN/-0.0)
                         if matches!(right.node, ExprNode::Integer(1)) {
                             self.stats.identity_eliminations += 1;
                             expr.node = left.node.clone();
@@ -1193,77 +1326,28 @@ impl Optimizer {
                             expr.node = right.node.clone();
                             return;
                         }
-                        // Strength reduction: x * 2 → x + x
-                        if matches!(right.node, ExprNode::Integer(2)) {
+                        // Strength reduction only for pure Identifiers (never duplicate calls/side effects)
+                        if matches!(left.node, ExprNode::Identifier(_)) && matches!(right.node, ExprNode::Integer(2)) {
                             self.stats.strength_reductions += 1;
                             *op = Op::Add;
                             right.node = left.node.clone();
                             return;
                         }
-                        // Strength reduction: x * (power of 2) → x << log2(n)
-                        // We emit this as a Binary(x, Mul, n) with a comment for now
-                        // since we don't have a shift operator in the AST.
-                        // The C backend will handle this via compiler optimization.
-                        // But we CAN decompose: x * 4 → (x + x) + (x + x)
-                        // Only do this for small powers: 4, 8
-                        if let ExprNode::Integer(rv) = &right.node {
-                            if *rv == 4 {
-                                // x * 4 → (x + x) + (x + x) → 2 additions instead of multiply
-                                self.stats.strength_reductions += 1;
-                                let x_plus_x = ExprNode::Binary(
-                                    Box::new(Expr::with_span(left.node.clone(), left.span)),
-                                    Op::Add,
-                                    Box::new(Expr::with_span(left.node.clone(), left.span)),
-                                );
-                                expr.node = ExprNode::Binary(
-                                    Box::new(Expr::with_span(x_plus_x.clone(), expr.span)),
-                                    Op::Add,
-                                    Box::new(Expr::with_span(x_plus_x, expr.span)),
-                                );
-                                return;
-                            }
-                        }
                     }
                     Op::Div => {
-                        // x / 1 → x
+                        // x / 1 → x (sound for Int and Float)
                         if matches!(right.node, ExprNode::Integer(1)) {
                             self.stats.identity_eliminations += 1;
                             expr.node = left.node.clone();
                             return;
                         }
-                        // 0 / x → 0 (if x is known non-zero)
-                        if matches!(left.node, ExprNode::Integer(0)) {
-                            if let ExprNode::Integer(rv) = right.node {
-                                if rv != 0 {
-                                    self.stats.constants_folded += 1;
-                                    expr.node = ExprNode::Integer(0);
-                                    return;
-                                }
-                            }
-                        }
-                        // x / x → 1 (if same identifier, assumed non-zero)
-                        if let (ExprNode::Identifier(a), ExprNode::Identifier(b)) = (&left.node, &right.node) {
-                            if a == b {
-                                self.stats.constants_folded += 1;
-                                expr.node = ExprNode::Integer(1);
-                                return;
-                            }
-                        }
                     }
                     Op::Mod => {
-                        // x % 1 → 0
-                        if matches!(right.node, ExprNode::Integer(1)) {
+                        // x % 1 → 0 only if left is side-effect-free (and Mod is integer-only)
+                        if matches!(right.node, ExprNode::Integer(1)) && !has_side_effects(&left.node) {
                             self.stats.constants_folded += 1;
                             expr.node = ExprNode::Integer(0);
                             return;
-                        }
-                        // x % x → 0 (if same identifier)
-                        if let (ExprNode::Identifier(a), ExprNode::Identifier(b)) = (&left.node, &right.node) {
-                            if a == b {
-                                self.stats.constants_folded += 1;
-                                expr.node = ExprNode::Integer(0);
-                                return;
-                            }
                         }
                     }
                 }
@@ -1313,74 +1397,62 @@ impl Optimizer {
                     expr.node = ExprNode::Integer(if result { 1 } else { 0 });
                     return;
                 }
-
-                // Self-comparison: x == x → true, x != x → false
-                if let (ExprNode::Identifier(a), ExprNode::Identifier(b)) = (&left.node, &right.node) {
-                    if a == b {
-                        let result = match op {
-                            CompOp::Equals | CompOp::LessEqual | CompOp::GreaterEqual => true,
-                            CompOp::NotEquals | CompOp::LessThan | CompOp::GreaterThan => false,
-                        };
-                        self.stats.constants_folded += 1;
-                        expr.node = ExprNode::Integer(if result { 1 } else { 0 });
-                        return;
-                    }
-                }
+                // NOTE: Do NOT fold `x == x -> true`: IEEE-754 NaN == NaN is false.
             }
 
             ExprNode::Logical(left, op, right) => {
                 self.fold_expr(left);
                 self.fold_expr(right);
 
-                // Constant folding for logical ops
+                // Constant folding for logical ops (preserving short-circuiting, side effects, and 0/1 coercion)
                 match op {
                     LogicalOp::And => {
-                        // false and X → false
+                        // false and X → false (short-circuit: X is never evaluated)
                         if matches!(left.node, ExprNode::BoolLiteral(false) | ExprNode::Integer(0)) {
                             self.stats.constants_folded += 1;
                             expr.node = ExprNode::BoolLiteral(false);
                             return;
                         }
-                        // true and X → X
-                        if matches!(left.node, ExprNode::BoolLiteral(true)) {
+                        // true and X → X (only if X is already boolean 0/1)
+                        if matches!(left.node, ExprNode::BoolLiteral(true)) && is_boolean_expr(&right.node) {
                             self.stats.identity_eliminations += 1;
                             expr.node = right.node.clone();
                             return;
                         }
-                        // X and false → false
-                        if matches!(right.node, ExprNode::BoolLiteral(false) | ExprNode::Integer(0)) {
+                        // X and false → false (only if X has no side effects)
+                        if matches!(right.node, ExprNode::BoolLiteral(false) | ExprNode::Integer(0)) && !has_side_effects(&left.node) {
                             self.stats.constants_folded += 1;
                             expr.node = ExprNode::BoolLiteral(false);
                             return;
                         }
-                        // X and true → X
-                        if matches!(right.node, ExprNode::BoolLiteral(true)) {
+                        // X and true → X (only if X is already boolean 0/1)
+                        if matches!(right.node, ExprNode::BoolLiteral(true)) && is_boolean_expr(&left.node) {
                             self.stats.identity_eliminations += 1;
                             expr.node = left.node.clone();
                             return;
                         }
                     }
                     LogicalOp::Or => {
-                        // true or X → true
+                        // true or X → true (short-circuit: X is never evaluated)
                         if matches!(left.node, ExprNode::BoolLiteral(true)) {
                             self.stats.constants_folded += 1;
                             expr.node = ExprNode::BoolLiteral(true);
                             return;
                         }
-                        // false or X → X
-                        if matches!(left.node, ExprNode::BoolLiteral(false) | ExprNode::Integer(0)) {
+                        // false or X → X (only if X is already boolean 0/1)
+                        if matches!(left.node, ExprNode::BoolLiteral(false) | ExprNode::Integer(0)) && is_boolean_expr(&right.node) {
                             self.stats.identity_eliminations += 1;
                             expr.node = right.node.clone();
                             return;
                         }
-                        // X or true → true
-                        if matches!(right.node, ExprNode::BoolLiteral(true)) {
+                        // X or true → true (only if X has no side effects)
+                        if matches!(right.node, ExprNode::BoolLiteral(true)) && !has_side_effects(&left.node) {
                             self.stats.constants_folded += 1;
                             expr.node = ExprNode::BoolLiteral(true);
                             return;
                         }
-                        // X or false → X
-                        if matches!(right.node, ExprNode::BoolLiteral(false) | ExprNode::Integer(0)) {
+                        // X or false → X (only if X is already boolean 0/1)
+                        if matches!(right.node, ExprNode::BoolLiteral(false) | ExprNode::Integer(0)) && is_boolean_expr(&left.node) {
                             self.stats.identity_eliminations += 1;
                             expr.node = left.node.clone();
                             return;
@@ -1401,10 +1473,26 @@ impl Optimizer {
                         expr.node = ExprNode::BoolLiteral(!v);
                         self.stats.constants_folded += 1;
                     }
-                    // Double negation: !!x → x
-                    ExprNode::UnaryNot(inner2) => {
-                        self.stats.identity_eliminations += 1;
-                        expr.node = inner2.node.clone();
+                    ExprNode::Integer(v) => {
+                        expr.node = ExprNode::BoolLiteral(*v == 0);
+                        self.stats.constants_folded += 1;
+                    }
+                    // NOTE: Do NOT fold `!!x -> x`: `not (not 5)` must evaluate to 1, not 5.
+                    _ => {}
+                }
+            }
+            ExprNode::UnaryNeg(inner) => {
+                self.fold_expr(inner);
+                match &inner.node {
+                    ExprNode::Integer(v) => {
+                        if let Some(neg) = v.checked_neg() {
+                            expr.node = ExprNode::Integer(neg);
+                            self.stats.constants_folded += 1;
+                        }
+                    }
+                    ExprNode::FloatLiteral(f) => {
+                        expr.node = ExprNode::FloatLiteral(-*f);
+                        self.stats.constants_folded += 1;
                     }
                     _ => {}
                 }
@@ -1527,28 +1615,26 @@ mod tests {
     }
 
     #[test]
-    fn test_self_subtraction() {
-        // x - x → 0 (when x is the same identifier)
-        let (program, stats) = optimize_source(
-            "define main:\n    set a to 42\n    set b to a - a\n    return b"
+    fn test_self_subtraction_preserves_nan_safety() {
+        // Untyped `a - a` must NOT be folded to Integer(0) because `a` could be a Float (NaN).
+        let (program, _stats) = optimize_source(
+            "define main:\n    set a to 0.0 / 0.0\n    set b to a - a\n    return 0"
         );
-        assert!(stats.constants_folded > 0, "Expected x - x to be folded to 0");
         if let StmtNode::Set(_, expr, _) = &program.functions[0].body[1].node {
-            assert!(matches!(expr.node, ExprNode::Integer(0)),
-                "Expected a - a to be folded to 0, got {:?}", expr.node);
+            assert!(matches!(expr.node, ExprNode::Binary(_, Op::Sub, _)),
+                "Expected untyped a - a to be preserved for NaN safety, got {:?}", expr.node);
         }
     }
 
     #[test]
-    fn test_self_comparison() {
-        // x == x → 1 (true)
-        let (program, stats) = optimize_source(
-            "define main:\n    set a to 42\n    set b to a == a\n    return b"
+    fn test_self_comparison_preserves_nan_safety() {
+        // Untyped `a == a` must NOT be folded to 1 because IEEE-754 NaN == NaN is false.
+        let (program, _stats) = optimize_source(
+            "define main:\n    set a to 0.0 / 0.0\n    set b to a == a\n    return 0"
         );
-        assert!(stats.constants_folded > 0, "Expected x == x to be folded");
         if let StmtNode::Set(_, expr, _) = &program.functions[0].body[1].node {
-            assert!(matches!(expr.node, ExprNode::Integer(1)),
-                "Expected a == a to be folded to 1, got {:?}", expr.node);
+            assert!(matches!(expr.node, ExprNode::Comparison(_, CompOp::Equals, _)),
+                "Expected untyped a == a to be preserved for NaN safety, got {:?}", expr.node);
         }
     }
 

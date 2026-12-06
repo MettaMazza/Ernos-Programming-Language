@@ -151,7 +151,7 @@ define lex_string_body with source and pos0 and source_len and tokens and curren
                     set looping to 0
                 else:
                     set expr_src to string_from_list(expr_chars)
-                    set expr_tokens to tokenize_source(expr_src) + 0
+                    set expr_tokens to tokenize_source(expr_src)
                     if expr_tokens == 0:
                         display "Lexer Error: Invalid expression inside f-string interpolation"
                         set err to 1
@@ -357,6 +357,24 @@ define tokenize_source with source:
                                         repeat while pos < source_len && get_character(source and pos) > 47 && get_character(source and pos) < 58:
                                             set pos to pos + 1
                                             set current_col to current_col + 1
+                            # Optional scientific notation exponent (e.g. 1e-5, 1.5E+2)
+                            if pos < source_len:
+                                set exp_ch to get_character(source and pos)
+                                if exp_ch == 101 || exp_ch == 69: # 'e' or 'E'
+                                    set exp_p to pos + 1
+                                    if exp_p < source_len:
+                                        set sign_ch to get_character(source and exp_p)
+                                        if sign_ch == 43 || sign_ch == 45: # '+' or '-'
+                                            set exp_p to exp_p + 1
+                                    if exp_p < source_len:
+                                        set dig_ch to get_character(source and exp_p)
+                                        if dig_ch > 47 && dig_ch < 58:
+                                            set num_type to 70 # TOK_FLOAT
+                                            set current_col to current_col + (exp_p - pos)
+                                            set pos to exp_p
+                                            repeat while pos < source_len && get_character(source and pos) > 47 && get_character(source and pos) < 58:
+                                                set pos to pos + 1
+                                                set current_col to current_col + 1
                             set num_len to pos - num_start
                             set num_str to substring(source and num_start and num_len)
                             set tok to create_token(num_type and num_str and current_line and current_col - num_len) + 0

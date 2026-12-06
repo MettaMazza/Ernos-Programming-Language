@@ -281,6 +281,12 @@ define make_node_unary_not with expr:
     set ok to append_list(node and expr)
     return node
 
+define make_node_unary_neg with expr:
+    set node to create_list()
+    set ok to append_list(node and 43)
+    set ok to append_list(node and expr)
+    return node
+
 define make_node_try with expr:
     set node to create_list()
     set ok to append_list(node and 33)
@@ -769,15 +775,19 @@ define parse_method_def with state:
     set tok_struct to advance_token(state)
     set struct_name to get_token_value(tok_struct)
     set params to parse_param_list(state) + 0
-    # Skip optional returning Type
+    # Optional returning Type (captured at index 5)
+    set ret_type to ""
     set next_ret to peek_token(state)
     if get_token_type(next_ret) == 43: # returning
         set dummy to advance_token(state)
-        set dummy to advance_token(state)
+        set ret_tok to advance_token(state)
+        set ret_type to get_token_value(ret_tok)
     set ok to expect_token_type(state and 22) # :
     set ok to skip_newlines(state)
     set body to parse_block(state) + 0
-    return make_node_method_def(method_name and struct_name and params and body)
+    set mnode to make_node_method_def(method_name and struct_name and params and body) + 0
+    set ok to append_list(mnode and ret_type)
+    return mnode
 
 # define trait Name:
 #     define method_name with params:
@@ -1312,7 +1322,7 @@ define parse_prefix with state:
     
     if t == 13: # minus (unary negative)
         set operand to parse_expr(state and 6) + 0
-        return make_node_binary(make_node_int(0) and 2 and operand) + 0
+        return make_node_unary_neg(operand) + 0
     
     if t == 50: # TOK_GIVEN (closure)
         return parse_closure(state) + 0

@@ -37,14 +37,24 @@ define opt_fold_expr with expr:
                     set folded to 1
                 if op == 4:
                     if rv != 0:
-                        set res to lv / rv
-                        set folded to 1
+                        if lv > (0 - 9223372036854775807) || rv != (0 - 1):
+                            set res to lv / rv
+                            set folded to 1
                 if op == 5:
                     if rv != 0:
-                        set res to lv - ((lv / rv) * rv)
-                        set folded to 1
+                        if lv > (0 - 9223372036854775807) || rv != (0 - 1):
+                            set res to lv - ((lv / rv) * rv)
+                            set folded to 1
                 if folded == 1:
                     return make_node_int(res) + 0
+        return expr
+    if t == 43: # NODE_UNARY_NEG — fold integer literal negation only (preserve float -0.0)
+        set inner to opt_fold_expr(get_list(expr and 1))
+        set oku to set_list(expr and 1 and inner)
+        if get_list(inner and 0) == 1:
+            set iv to get_list(inner and 1)
+            if iv > (0 - 9223372036854775807):
+                return make_node_int(0 - iv) + 0
         return expr
     if t == 5 || t == 14: # COMP / LOGICAL — fold children only
         set ok5l to set_list(expr and 1 and opt_fold_expr(get_list(expr and 1)))

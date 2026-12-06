@@ -578,6 +578,14 @@ impl X86_64Codegen {
                 }
             }
 
+            ExprNode::UnaryNeg(inner) => {
+                self.gen_expr(inner, "rax", frame_size)?;
+                self.emit("    neg rax");
+                if dest != "rax" {
+                    self.emit(&format!("    mov {}, rax", dest));
+                }
+            }
+
             ExprNode::BoolLiteral(b) => {
                 self.emit(&format!("    mov {}, {}", dest, if *b { 1 } else { 0 }));
             }

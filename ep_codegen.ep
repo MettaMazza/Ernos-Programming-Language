@@ -48,7 +48,7 @@ define collect_idents_expr with expr and out_names:
             set oka to collect_idents_expr(get_list(args and a_i) and out_names)
             set a_i to a_i + 1
         return 0
-    if t == 18 || t == 20 || t == 21 || t == 32 || t == 33: # RECEIVE/BORROW/AWAIT/NOT/TRY
+    if t == 18 || t == 20 || t == 21 || t == 32 || t == 33 || t == 43: # RECEIVE/BORROW/AWAIT/NOT/TRY/NEG
         return collect_idents_expr(get_list(expr and 1) and out_names)
     if t == 22: # FIELD_ACCESS
         return collect_idents_expr(get_list(expr and 1) and out_names)
@@ -367,6 +367,8 @@ define create_codegen_state:
     set ok to append_list(state and (create_list() + 0)) # async_locals (21): names rewritten to args-> in the step body
     set ok to append_list(state and (create_list() + 0)) # prim_param_fn_names (22): user functions, for the GC-root analysis
     set ok to append_list(state and (create_list() + 0)) # prim_param_flags (23): per-function list of per-param "declared Int/Float/Bool" flags
+    set ok to append_list(state and (create_list() + 0)) # global_names (24): declared top-level constant names
+    set ok to append_list(state and (create_list() + 0)) # global_types (25): inferred type code per global constant
     return state
 
 # Count await expressions in a statement list / expression (each becomes a
@@ -379,7 +381,7 @@ define count_awaits_expr with expr:
         return 1 + count_awaits_expr(get_list(expr and 1))
     if t == 4 || t == 5 || t == 14: # BINARY/COMP/LOGICAL
         return count_awaits_expr(get_list(expr and 1)) + count_awaits_expr(get_list(expr and 3))
-    if t == 20 || t == 32 || t == 33 || t == 18: # BORROW/NOT/TRY/RECEIVE
+    if t == 20 || t == 32 || t == 33 || t == 18 || t == 43: # BORROW/NOT/TRY/RECEIVE/NEG
         return count_awaits_expr(get_list(expr and 1))
     if t == 6: # CALL
         set args to get_list(expr and 2)
@@ -582,7 +584,7 @@ define cg_expr_has_var with expr and vname:
                 return 1
             set a_i to a_i + 1
         return 0
-    if t == 18 || t == 20 || t == 21 || t == 32 || t == 33: # RECEIVE/BORROW/AWAIT/NOT/TRY
+    if t == 18 || t == 20 || t == 21 || t == 32 || t == 33 || t == 43: # RECEIVE/BORROW/AWAIT/NOT/TRY/NEG
         return cg_expr_has_var(get_list(expr and 1) and vname)
     if t == 22: # FIELD_ACCESS
         return cg_expr_has_var(get_list(expr and 1) and vname)
@@ -645,7 +647,7 @@ define cg_is_prim_expr with state and expr and pname:
         if cg_is_prim_expr(state and get_list(expr and 1) and pname) == 0:
             return 0
         return cg_is_prim_expr(state and get_list(expr and 3) and pname)
-    if t == 32: # UNARY_NOT
+    if t == 32 || t == 43: # UNARY_NOT / UNARY_NEG
         return cg_is_prim_expr(state and get_list(expr and 1) and pname)
     if t == 6: # CALL
         set name to string_concat(get_list(expr and 1) and "")
@@ -1064,6 +1066,15 @@ define analyze_return_types with state and program:
     set ok to map_put(keys and values and "fs_get_size" and 1)
     set ok to map_put(keys and values and "ep_http_request" and 3)
     set ok to map_put(keys and values and "ep_sleep_ms" and 1)
+    set ok to map_put(keys and values and "ep_realpath" and 3)
+    set ok to map_put(keys and values and "ep_sha256" and 3)
+    set ok to map_put(keys and values and "ep_md5" and 3)
+    set ok to map_put(keys and values and "ep_sha1" and 3)
+    set ok to map_put(keys and values and "ep_read_file" and 3)
+    set ok to map_put(keys and values and "ep_get_cwd" and 3)
+    set ok to map_put(keys and values and "ep_format_time" and 3)
+    set ok to map_put(keys and values and "ep_list_directory" and 3)
+    set ok to map_put(keys and values and "json_get_string" and 3)
     # String builtins from the shared runtime (TYPE_DYNSTR = 3 unless noted)
     set ok to map_put(keys and values and "concat" and 3)
     set ok to map_put(keys and values and "ep_auto_to_string" and 3)
@@ -1276,9 +1287,14 @@ define infer_type with state and expr and var_keys and var_values:
         set t to map_get(var_keys and var_values and name)
         if t != 0:
             return t
+        set gt to map_get(get_list(state and 24) and get_list(state and 25) and name)
+        if gt != 0:
+            return gt
         return 1
     if type == 42: # NODE_FLOAT -> TYPE_FLOAT = 8
         return 8
+    if type == 43: # NODE_UNARY_NEG -> same type as operand
+        return infer_type(state and get_list(expr and 1) and var_keys and var_values)
     if type == 4: # NODE_BINARY: float-typed when either operand is float, else int
         set fl to infer_type(state and get_list(expr and 1) and var_keys and var_values)
         set fr to infer_type(state and get_list(expr and 3) and var_keys and var_values)
@@ -1316,24 +1332,25 @@ define infer_type with state and expr and var_keys and var_values:
 
 # Variable offset collection is no longer needed for C transpilation
 
-define is_global_var with name:
-    # A global constant is ALL_CAPS: no lowercase letters AND at least one
-    # uppercase letter. Names like "_" (the discard variable) are ordinary
-    # locals — without the uppercase requirement they were misclassified as
-    # globals and never declared.
-    set len to string_length(name)
-    if len == 0:
-        return 0
-    set has_upper to 0
-    set idx to 0
-    repeat while idx < len:
-        set ch to get_character(name and idx)
-        if ch >= 97 && ch <= 122:
-            return 0
-        if ch >= 65 && ch <= 90:
-            set has_upper to 1
-        set idx to idx + 1
-    return has_upper
+define collect_global_names with state and program:
+    if length_list(program) > 9:
+        set constants to get_list(program and 9)
+        set cn to length_list(constants)
+        set gk to get_list(state and 24)
+        set gv to get_list(state and 25)
+        set ek to create_list()
+        set ev to create_list()
+        set ci to 0
+        repeat while ci < cn:
+            set cstmt to get_list(constants and ci)
+            set gname to get_list(cstmt and 1)
+            set gt to infer_type(state and get_list(cstmt and 2) and ek and ev)
+            set ok to map_put(gk and gv and gname and gt)
+            set ci to ci + 1
+    return 0
+
+define is_global_var with state and name:
+    return contains_string_val(get_list(state and 24) and name)
 
 define cg_string_contains with s and sub:
     set len to string_length(s)
@@ -1518,8 +1535,8 @@ define gen_function with state and func:
     set ret_t to map_get(func_keys and func_values and name)
     set ok to set_list(state and 5 and ret_t)
     
-    set var_types_keys to create_list() + 0
-    set var_types_values to create_list() + 0
+    set var_types_keys to create_list()
+    set var_types_values to create_list()
     
     # Initialize parameters in var_types (annotations honored — `text as Str`
     # dispatches display/equals as a string and gets a GC root)
@@ -1543,7 +1560,7 @@ define gen_function with state and func:
         set vi to 0
         repeat while vi < length_list(var_types_keys):
             set sd to string_concat(sd and "    long long ")
-            set sd to string_concat(sd and get_list(var_types_keys and vi))
+            set sd to string_concat(sd and cg_sanitize_name(get_list(var_types_keys and vi)))
             set sd to string_concat(sd and ";\n")
             set vi to vi + 1
         set awi to 1
@@ -1597,14 +1614,13 @@ define gen_function with state and func:
         set pj to 0
         repeat while pj < p_len:
             set pf to string_concat(pf and "long long ")
-            set pf to string_concat(pf and get_list(get_list(params and pj) and 0))
+            set pf to string_concat(pf and cg_sanitize_name(get_list(get_list(params and pj) and 0)))
             if pj < p_len - 1:
                 set pf to string_concat(pf and ", ")
             set pj to pj + 1
         set pf to string_concat(pf and ") {\n")
-        set pf to string_concat(pf and "    EpFuture* fut = (EpFuture*)malloc(sizeof(EpFuture));\n")
-        set pf to string_concat(pf and "    fut->completed = 0; fut->value = 0; fut->waiting_task = NULL; fut->chan = 0;\n")
-        set pf to string_concat(pf and "    { EpGCObject* _go = ep_gc_register(fut, EP_OBJ_STRUCT); if(_go) _go->num_fields = 3; }\n")
+        set pf to string_concat(pf and "    EpFuture* fut = (EpFuture*)calloc(1, sizeof(EpFuture));\n")
+        set pf to string_concat(pf and "    ep_gc_register_fields(fut, EP_OBJ_STRUCT, 3);\n")
         set pf to string_concat(pf and "    ")
         set pf to string_concat(pf and cname)
         set pf to string_concat(pf and "_async_args* args = (")
@@ -1616,7 +1632,7 @@ define gen_function with state and func:
         set pf to string_concat(pf and "_async_args));\n    args->state = 0;\n    args->fut = fut;\n")
         set pj to 0
         repeat while pj < p_len:
-            set pnm to get_list(get_list(params and pj) and 0)
+            set pnm to cg_sanitize_name(get_list(get_list(params and pj) and 0))
             set pf to string_concat(pf and "    args->")
             set pf to string_concat(pf and pnm)
             set pf to string_concat(pf and " = ")
@@ -1644,7 +1660,7 @@ define gen_function with state and func:
         set p_node to get_list(params and p_idx)
         set p_name to get_list(p_node and 0)
         set header to string_concat(header and "long long ")
-        set header to string_concat(header and p_name)
+        set header to string_concat(header and cg_sanitize_name(p_name))
         if p_idx < p_len - 1:
             set header to string_concat(header and ", ")
         set p_idx to p_idx + 1
@@ -1672,16 +1688,16 @@ define gen_function with state and func:
             set p_i to p_i + 1
             
         if is_param == 0:
-            set is_global to is_global_var(var_name)
+            set is_global to is_global_var(state and var_name)
             if is_global == 0:
                 # Declare: long long var_name = 0;
                 set decl to "    long long "
-                set decl to string_concat(decl and var_name)
+                set decl to string_concat(decl and cg_sanitize_name(var_name))
                 set decl to string_concat(decl and " = 0;\n")
                 set ok to emit(state and decl)
         set idx to idx + 1
         
-    set ok to emit(state and "    long long ret_val = 0;\n\n")
+    set ok to emit(state and "    long long ret_val = 0;\n    int _ep_saved_root_sp = ep_gc_root_sp;\n\n")
     
     # Push GC roots — mirror of the Rust compiler's needs_gc_root analysis:
     # root anything whose type can hold a heap pointer, and root Int/Float/Bool
@@ -1700,7 +1716,7 @@ define gen_function with state and func:
                 set is_p to 1
             set p_i to p_i + 1
         if is_p == 0:
-            set is_global to is_global_var(var_name)
+            set is_global to is_global_var(state and var_name)
             if is_global == 0:
                 set t to map_get(var_types_keys and var_types_values and var_name)
                 set should_root to 1
@@ -1708,7 +1724,7 @@ define gen_function with state and func:
                     set should_root to cg_stmts_have_nonprim(state and body and string_concat(var_name and ""))
                 if should_root == 1:
                     set root_line to "    ep_gc_push_root(&"
-                    set root_line to string_concat(root_line and var_name)
+                    set root_line to string_concat(root_line and cg_sanitize_name(var_name))
                     set root_line to string_concat(root_line and ");\n")
                     set ok to emit(state and root_line)
                     set gc_root_count to gc_root_count + 1
@@ -1727,7 +1743,7 @@ define gen_function with state and func:
             set should_root to cg_stmts_have_nonprim(state and body and string_concat(p_name and ""))
         if should_root == 1:
             set root_line to "    ep_gc_push_root(&"
-            set root_line to string_concat(root_line and p_name)
+            set root_line to string_concat(root_line and cg_sanitize_name(p_name))
             set root_line to string_concat(root_line and ");\n")
             set ok to emit(state and root_line)
             set gc_root_count to gc_root_count + 1
@@ -1743,14 +1759,10 @@ define gen_function with state and func:
         set ok to gen_statement(state and stmt and var_types_keys and var_types_values)
         set idx to idx + 1
         
-    # Emit cleanup label and deallocations
+    # Emit cleanup label and exact root-stack restoration (safe even on early
+    # goto L_cleanup from try or for-each loops).
     set ok to emit(state and "L_cleanup:\n")
-    if gc_root_count > 0:
-        set gc_count_str to cg_int_to_str(gc_root_count)
-        set root_pop to "    ep_gc_pop_roots("
-        set root_pop to string_concat(root_pop and gc_count_str)
-        set root_pop to string_concat(root_pop and ");\n")
-        set ok to emit(state and root_pop)
+    set ok to emit(state and "    if (ep_gc_root_sp != _ep_saved_root_sp) ep_gc_restore_root_sp(_ep_saved_root_sp);\n")
         
     set idx to 0
     repeat while idx < num_vars:
@@ -1791,7 +1803,7 @@ define gen_statement with state and stmt and var_keys and var_values:
         if get_list(state and 19) == 1:
             if contains_string_val(get_list(state and 21) and name) == 1:
                 set al to "    args->"
-                set al to string_concat(al and name)
+                set al to string_concat(al and cg_sanitize_name(name))
                 set al to string_concat(al and " = ")
                 set al to string_concat(al and expr_str)
                 set al to string_concat(al and ";\n")
@@ -1806,7 +1818,7 @@ define gen_statement with state and stmt and var_keys and var_values:
         # generational GC reclaims genuinely-unreachable lists after their roots
         # go out of scope, which is correct without ownership tracking.
         set line to "    "
-        set line to string_concat(line and name)
+        set line to string_concat(line and cg_sanitize_name(name))
         set line to string_concat(line and " = ")
         set line to string_concat(line and expr_str)
         set line to string_concat(line and ";\n")
@@ -1837,7 +1849,7 @@ define gen_statement with state and stmt and var_keys and var_values:
             set t to map_get(var_keys and var_values and name)
             if t == 4: # TYPE_LIST
                 set null_line to "    "
-                set null_line to string_concat(null_line and name)
+                set null_line to string_concat(null_line and cg_sanitize_name(name))
                 set null_line to string_concat(null_line and " = 0;\n")
                 set ok to emit(state and null_line)
                 
@@ -2005,7 +2017,7 @@ define gen_statement with state and stmt and var_keys and var_values:
             set t to map_get(var_keys and var_values and name)
             if t == 4: # TYPE_LIST = 4
                 set null_line to "    "
-                set null_line to string_concat(null_line and name)
+                set null_line to string_concat(null_line and cg_sanitize_name(name))
                 set null_line to string_concat(null_line and " = 0;\n")
                 set ok to emit(state and null_line)
         return 0
@@ -2016,16 +2028,20 @@ define gen_statement with state and stmt and var_keys and var_values:
         set val to get_list(stmt and 3)
         set obj_str to gen_expr(state and obj and var_keys and var_values)
         set val_str to gen_expr(state and val and var_keys and var_values)
-        # The write barrier keeps young values stored into old structs alive
-        # across minor collections (mirrors Rust FieldSet). Temps evaluate the
-        # object and value exactly once.
-        set line to "    { long long* _ep_fo = (long long*)("
+        set val_t to infer_type(state and val and var_keys and var_values)
+        # Root the receiver across RHS evaluation so a GC triggered by the RHS
+        # cannot sweep an unrooted receiver expression; emit a write barrier for
+        # non-Float values so young stores into old structs survive minor GC.
+        set line to "    { long long _ep_for = (long long)("
         set line to string_concat(line and obj_str)
-        set line to string_concat(line and "); long long _ep_fv = ")
+        set line to string_concat(line and "); ep_gc_push_root(&_ep_for); long long _ep_fv = (long long)(")
         set line to string_concat(line and val_str)
-        set line to string_concat(line and "; _ep_fo[EP_FIELD_")
+        set line to string_concat(line and "); ep_gc_pop_roots(1); ((long long*)_ep_for)[EP_FIELD_")
         set line to string_concat(line and field_name)
-        set line to string_concat(line and "] = _ep_fv; ep_gc_write_barrier((void*)_ep_fo, _ep_fv); }\n")
+        set line to string_concat(line and "] = _ep_fv;")
+        if val_t != 8:
+            set line to string_concat(line and " ep_gc_write_barrier((void*)_ep_for, _ep_fv);")
+        set line to string_concat(line and " }\n")
         set ok to emit(state and line)
         return 0
 
@@ -2036,7 +2052,7 @@ define gen_statement with state and stmt and var_keys and var_values:
         set ok to emit(state and "    {\n")
         set line to "        long long _match_val = "
         set line to string_concat(line and expr_str)
-        set line to string_concat(line and ";\n")
+        set line to string_concat(line and ";\n        ep_gc_push_root(&_match_val);\n")
         set ok to emit(state and line)
         set arm_len to length_list(arms)
         set arm_idx to 0
@@ -2048,24 +2064,35 @@ define gen_statement with state and stmt and var_keys and var_values:
             set pat_kind to 0
             if length_list(arm) > 3:
                 set pat_kind to get_list(arm and 3)
-            set kw to "if"
-            if arm_idx > 0:
-                set kw to "} else if"
-            set line to "        "
-            set line to string_concat(line and kw)
-            if pat_kind == 26: # string literal pattern -> strcmp
-                set line to string_concat(line and " (strcmp((char*)_match_val, \"")
-                set line to string_concat(line and escape_string(vname))
-                set line to string_concat(line and "\") == 0) {\n")
+            set vn_s to string_concat(vname and "")
+            set is_wild to 0
+            if pat_kind != 25 && pat_kind != 26:
+                if vn_s equals "_" || vn_s equals "default":
+                    set is_wild to 1
+            if is_wild == 1:
+                if arm_idx == 0:
+                    set line to "        if (1) {\n"
+                else:
+                    set line to "        } else {\n"
             else:
-                if pat_kind == 25: # integer literal pattern -> equality
-                    set line to string_concat(line and " (_match_val == ")
-                    set line to string_concat(line and vname)
-                    set line to string_concat(line and "LL) {\n")
-                else: # enum variant pattern -> tag comparison
-                    set line to string_concat(line and " (((long long*)_match_val)[0] == EP_TAG_")
-                    set line to string_concat(line and vname)
-                    set line to string_concat(line and ") {\n")
+                set kw to "if"
+                if arm_idx > 0:
+                    set kw to "} else if"
+                set line to "        "
+                set line to string_concat(line and kw)
+                if pat_kind == 26: # string literal pattern -> NULL-safe ep_str_equals
+                    set line to string_concat(line and " (ep_str_equals(_match_val, (long long)\"")
+                    set line to string_concat(line and escape_string(vname))
+                    set line to string_concat(line and "\")) {\n")
+                else:
+                    if pat_kind == 25: # integer literal pattern -> equality
+                        set line to string_concat(line and " (_match_val == ")
+                        set line to string_concat(line and vname)
+                        set line to string_concat(line and "LL) {\n")
+                    else: # enum variant pattern -> tag comparison
+                        set line to string_concat(line and " (((long long*)_match_val)[0] == EP_TAG_")
+                        set line to string_concat(line and vname)
+                        set line to string_concat(line and ") {\n")
             set ok to emit(state and line)
             # Extract bindings
             set b_len to length_list(bindings)
@@ -2083,7 +2110,7 @@ define gen_statement with state and stmt and var_keys and var_values:
             repeat while b_idx < b_len:
                 set bname to get_list(bindings and b_idx)
                 set line to "            long long "
-                set line to string_concat(line and bname)
+                set line to string_concat(line and cg_sanitize_name(bname))
                 set line to string_concat(line and " = ((long long*)_match_val)[")
                 set line to string_concat(line and cg_int_to_str(b_idx + 1))
                 set line to string_concat(line and "];\n")
@@ -2103,7 +2130,7 @@ define gen_statement with state and stmt and var_keys and var_values:
                 set ok to gen_statement(state and s and var_keys and var_values)
                 set ab_idx to ab_idx + 1
             set arm_idx to arm_idx + 1
-        set ok to emit(state and "        }\n")
+        set ok to emit(state and "        }\n        ep_gc_pop_roots(1);\n")
         set ok to emit(state and "    }\n")
         return 0
 
@@ -2121,14 +2148,14 @@ define gen_statement with state and stmt and var_keys and var_values:
             set ok to emit(state and "    {\n")
             set il to "        long long _it = "
             set il to string_concat(il and iter_str)
-            set il to string_concat(il and ";\n")
+            set il to string_concat(il and ";\n        ep_gc_push_root(&_it);\n")
             set ok to emit(state and il)
             set ok to emit(state and "        while (1) {\n")
             set ok to emit(state and "            long long _res = next(_it);\n")
             set ok to emit(state and "            if (_res == 0) break;\n")
             set ok to emit(state and "            if (((long long*)_res)[0] == EP_TAG_Done) break;\n")
             set bl to "            long long "
-            set bl to string_concat(bl and var_name)
+            set bl to string_concat(bl and cg_sanitize_name(var_name))
             set bl to string_concat(bl and " = ((long long*)_res)[1];\n")
             set ok to emit(state and bl)
             set ib_len to length_list(body)
@@ -2136,19 +2163,19 @@ define gen_statement with state and stmt and var_keys and var_values:
             repeat while ib_i < ib_len:
                 set ok to gen_statement(state and get_list(body and ib_i) and var_keys and var_values)
                 set ib_i to ib_i + 1
-            set ok to emit(state and "        }\n")
+            set ok to emit(state and "        }\n        ep_gc_pop_roots(1);\n")
             set ok to emit(state and "    }\n")
             return 0
         set ok to emit(state and "    {\n")
         set line to "        long long _iter = "
         set line to string_concat(line and iter_str)
-        set line to string_concat(line and ";\n")
+        set line to string_concat(line and ";\n        ep_gc_push_root(&_iter);\n")
         set ok to emit(state and line)
         set ok to emit(state and "        long long _iter_len = length_list(_iter);\n")
         set ok to emit(state and "        long long _iter_i = 0;\n")
         set ok to emit(state and "        while (_iter_i < _iter_len) {\n")
         set line to "            long long "
-        set line to string_concat(line and var_name)
+        set line to string_concat(line and cg_sanitize_name(var_name))
         set line to string_concat(line and " = get_list(_iter, _iter_i);\n")
         set ok to emit(state and line)
         set b_len to length_list(body)
@@ -2158,7 +2185,7 @@ define gen_statement with state and stmt and var_keys and var_values:
             set ok to gen_statement(state and s and var_keys and var_values)
             set b_idx to b_idx + 1
         set ok to emit(state and "            _iter_i++;\n")
-        set ok to emit(state and "        }\n")
+        set ok to emit(state and "        }\n        ep_gc_pop_roots(1);\n")
         set ok to emit(state and "    }\n")
         return 0
 
@@ -2186,6 +2213,8 @@ define gen_expr with state and expr and var_keys and var_values:
     
     if type == 1: # NODE_INT
         set val to get_list(expr and 1)
+        if val < (0 - 9223372036854775807):
+            return "(-9223372036854775807LL - 1LL)"
         set num_str to cg_int_to_str(val)
         return string_concat(num_str and "LL")
 
@@ -2194,6 +2223,20 @@ define gen_expr with state and expr and var_keys and var_values:
         set fres to string_concat(fres and get_list(expr and 1))
         set fres to string_concat(fres and "; long long _fv; memcpy(&_fv, &_fl, sizeof(double)); _fv; })")
         return fres
+
+    if type == 43: # NODE_UNARY_NEG — IEEE-754 double negation preserves -0.0
+        set inner to get_list(expr and 1)
+        set inner_str to gen_expr(state and inner and var_keys and var_values)
+        set it to infer_type(state and inner and var_keys and var_values)
+        if it == 8:
+            set un_res to "({ double _un = -ep_ll_to_double("
+            set un_res to string_concat(un_res and inner_str)
+            set un_res to string_concat(un_res and "); ep_double_to_ll(_un); })")
+            return un_res
+        set un_res to "(-("
+        set un_res to string_concat(un_res and inner_str)
+        set un_res to string_concat(un_res and "))")
+        return un_res
         
     if type == 2: # NODE_STR
         set val to get_list(expr and 1)
@@ -2208,14 +2251,14 @@ define gen_expr with state and expr and var_keys and var_values:
         # Inside an async step body, params and locals live in the args struct.
         if get_list(state and 19) == 1:
             if contains_string_val(get_list(state and 21) and name) == 1:
-                return string_concat("args->" and name)
+                return string_concat("args->" and cg_sanitize_name(name))
         # A bare enum variant (e.g. `North`) constructs the zero-payload
         # variant. Local variables shadow variant names.
         if map_contains_key(var_keys and name) == 0:
             if map_contains_key(get_list(state and 12) and name) == 1:
-                set eres to "({ long long* _v = (long long*)malloc(sizeof(long long) * 1); _v[0] = EP_TAG_"
+                set eres to "({ long long* _v = (long long*)calloc(1, sizeof(long long)); _v[0] = EP_TAG_"
                 set eres to string_concat(eres and name)
-                set eres to string_concat(eres and "; ep_gc_register(_v, EP_OBJ_STRUCT); (long long)_v; })")
+                set eres to string_concat(eres and "; ep_gc_register_fields(_v, EP_OBJ_ENUM, 0); (long long)_v; })")
                 return eres
         # A bare function name used as a value (HOF argument, `set f to double`)
         # becomes its function pointer. Local variables shadow function names.
@@ -2225,7 +2268,7 @@ define gen_expr with state and expr and var_keys and var_values:
                 set fres to "(long long)"
                 set fres to string_concat(fres and cg_sanitize_name(name))
                 return fres
-        return name
+        return cg_sanitize_name(name)
         
     if type == 4: # NODE_BINARY
         set left to get_list(expr and 1)
@@ -2269,6 +2312,21 @@ define gen_expr with state and expr and var_keys and var_values:
             set fr2 to string_concat(fr2 and "; long long _v; memcpy(&_v, &_r, sizeof(double)); _v; })")
             return fr2
 
+        if op == 4:
+            set dres to "ep_div("
+            set dres to string_concat(dres and left_str)
+            set dres to string_concat(dres and ", ")
+            set dres to string_concat(dres and right_str)
+            set dres to string_concat(dres and ")")
+            return dres
+        if op == 5:
+            set mres to "ep_mod("
+            set mres to string_concat(mres and left_str)
+            set mres to string_concat(mres and ", ")
+            set mres to string_concat(mres and right_str)
+            set mres to string_concat(mres and ")")
+            return mres
+
         set op_str to ""
         if op == 1:
             set op_str to "+"
@@ -2276,10 +2334,6 @@ define gen_expr with state and expr and var_keys and var_values:
             set op_str to "-"
         if op == 3:
             set op_str to "*"
-        if op == 4:
-            set op_str to "/"
-        if op == 5:
-            set op_str to "%"
             
         set res to "("
         set res to string_concat(res and left_str)
@@ -2299,55 +2353,126 @@ define gen_expr with state and expr and var_keys and var_values:
         set right_str to gen_expr(state and right and var_keys and var_values)
         
         set lt to infer_type(state and left and var_keys and var_values)
+        set rt to infer_type(state and right and var_keys and var_values)
         set is_string to 0
-        if lt == 2 || lt == 3: # TYPE_STR or TYPE_DYNSTR
+        if lt == 2 || lt == 3 || rt == 2 || rt == 3: # TYPE_STR or TYPE_DYNSTR on either side
             set is_string to 1
-            
+
+        # Comparing a string pointer against literal 0 is a null check (e.g. `if s == 0:`)
         if is_string == 1:
-            set cmp_op to ""
-            if op == 1:
-                set cmp_op to "< 0"
-            if op == 2:
-                set cmp_op to "> 0"
-            if op == 3:
-                set cmp_op to "== 0"
-            if op == 4:
-                set cmp_op to "!= 0"
-            if op == 5:
-                set cmp_op to "<= 0"
-            if op == 6:
-                set cmp_op to ">= 0"
-            
-            set res to "(strcmp((char*)"
+            if op == 3 || op == 4:
+                set is_null_cmp to 0
+                if get_list(left and 0) == 1:
+                    if get_list(left and 1) == 0:
+                        set is_null_cmp to 1
+                if get_list(right and 0) == 1:
+                    if get_list(right and 1) == 0:
+                        set is_null_cmp to 1
+                if is_null_cmp == 1:
+                    set is_string to 0
+
+        if is_string == 1:
+            set scid to get_list(state and 13)
+            set dummy to set_list(state and 13 and scid + 1)
+            set scs to cg_int_to_str(scid)
+            set res to "({ long long _sl_"
+            set res to string_concat(res and scs)
+            set res to string_concat(res and " = (long long)(")
             set res to string_concat(res and left_str)
-            set res to string_concat(res and ", (char*)")
+            set res to string_concat(res and "); ep_gc_push_root(&_sl_")
+            set res to string_concat(res and scs)
+            set res to string_concat(res and "); long long _sr_")
+            set res to string_concat(res and scs)
+            set res to string_concat(res and " = (long long)(")
             set res to string_concat(res and right_str)
+            set res to string_concat(res and "); long long _sc_")
+            set res to string_concat(res and scs)
+            set res to string_concat(res and " = ")
+            if op == 3:
+                set res to string_concat(res and "ep_str_equals(_sl_")
+                set res to string_concat(res and scs)
+                set res to string_concat(res and ", _sr_")
+                set res to string_concat(res and scs)
+                set res to string_concat(res and ")")
+            else:
+                if op == 4:
+                    set res to string_concat(res and "!ep_str_equals(_sl_")
+                    set res to string_concat(res and scs)
+                    set res to string_concat(res and ", _sr_")
+                    set res to string_concat(res and scs)
+                    set res to string_concat(res and ")")
+                else:
+                    set cmp_op to ""
+                    if op == 1:
+                        set cmp_op to "< 0"
+                    if op == 2:
+                        set cmp_op to "> 0"
+                    if op == 5:
+                        set cmp_op to "<= 0"
+                    if op == 6:
+                        set cmp_op to ">= 0"
+                    set res to string_concat(res and "(strcmp(_sl_")
+                    set res to string_concat(res and scs)
+                    set res to string_concat(res and " ? (const char*)_sl_")
+                    set res to string_concat(res and scs)
+                    set res to string_concat(res and " : \"\", _sr_")
+                    set res to string_concat(res and scs)
+                    set res to string_concat(res and " ? (const char*)_sr_")
+                    set res to string_concat(res and scs)
+                    set res to string_concat(res and " : \"\") ")
+                    set res to string_concat(res and cmp_op)
+                    set res to string_concat(res and ")")
+            set res to string_concat(res and "; ep_gc_pop_roots(1); _sc_")
+            set res to string_concat(res and scs)
+            set res to string_concat(res and "; })")
+            return res
+
+        set op_str to ""
+        if op == 1:
+            set op_str to "<"
+        if op == 2:
+            set op_str to ">"
+        if op == 3:
+            set op_str to "=="
+        if op == 4:
+            set op_str to "!="
+        if op == 5:
+            set op_str to "<="
+        if op == 6:
+            set op_str to ">="
+
+        # IEEE-754 float comparison: unbox Float operands (and widen Int to double)
+        if lt == 8 || rt == 8:
+            set flu to ""
+            if lt == 8:
+                set flu to string_concat("ep_ll_to_double(" and left_str)
+                set flu to string_concat(flu and ")")
+            else:
+                set flu to string_concat("(double)(" and left_str)
+                set flu to string_concat(flu and ")")
+            set fru to ""
+            if rt == 8:
+                set fru to string_concat("ep_ll_to_double(" and right_str)
+                set fru to string_concat(fru and ")")
+            else:
+                set fru to string_concat("(double)(" and right_str)
+                set fru to string_concat(fru and ")")
+            set res to "(("
+            set res to string_concat(res and flu)
             set res to string_concat(res and ") ")
-            set res to string_concat(res and cmp_op)
-            set res to string_concat(res and ")")
-            return res
-        else:
-            set op_str to ""
-            if op == 1:
-                set op_str to "<"
-            if op == 2:
-                set op_str to ">"
-            if op == 3:
-                set op_str to "=="
-            if op == 4:
-                set op_str to "!="
-            if op == 5:
-                set op_str to "<="
-            if op == 6:
-                set op_str to ">="
-                
-            set res to ""
-            set res to string_concat(res and left_str)
-            set res to string_concat(res and " ")
             set res to string_concat(res and op_str)
-            set res to string_concat(res and " ")
-            set res to string_concat(res and right_str)
+            set res to string_concat(res and " (")
+            set res to string_concat(res and fru)
+            set res to string_concat(res and "))")
             return res
+
+        set res to ""
+        set res to string_concat(res and left_str)
+        set res to string_concat(res and " ")
+        set res to string_concat(res and op_str)
+        set res to string_concat(res and " ")
+        set res to string_concat(res and right_str)
+        return res
             
     if type == 14: # NODE_LOGICAL
         set left to get_list(expr and 1)
@@ -2388,8 +2513,135 @@ define gen_expr with state and expr and var_keys and var_values:
                     return fres
 
         set args_len to length_list(args)
+        set func_keys to get_list(state and 3)
+        set is_indirect to 0
+        if map_contains_key(func_keys and name) == 0:
+            if map_contains_key(var_keys and name) == 1:
+                set is_indirect to 1
+
+        # Multi-argument calls evaluate arguments left-to-right into GC-rooted
+        # temporaries so an allocation/GC in a later argument cannot collect an
+        # earlier temporary argument before the callee runs.
+        if args_len >= 2:
+            set cid to get_list(state and 13)
+            set dummy to set_list(state and 13 and cid + 1)
+            set cids to cg_int_to_str(cid)
+            set pre to "({ "
+            set pushed to 0
+            set call_args_list to create_list()
+            set idx to 0
+            repeat while idx < args_len:
+                set arg to get_list(args and idx)
+                set arg_val to gen_expr(state and arg and var_keys and var_values)
+                set tname to string_concat("_ca_" and cids)
+                set tname to string_concat(tname and "_")
+                set tname to string_concat(tname and cg_int_to_str(idx))
+                set pre to string_concat(pre and "long long ")
+                set pre to string_concat(pre and tname)
+                set pre to string_concat(pre and " = (long long)(")
+                set pre to string_concat(pre and arg_val)
+                set pre to string_concat(pre and "); ")
+                set arg_nt to get_list(arg and 0)
+                if arg_nt != 1 && arg_nt != 42 && arg_nt != 31:
+                    set pre to string_concat(pre and "ep_gc_push_root(&")
+                    set pre to string_concat(pre and tname)
+                    set pre to string_concat(pre and "); ")
+                    set pushed to pushed + 1
+                set needs_cast to 0
+                if "read_file_content" equals name || "string_length" equals name || "display_string" equals name || "screen_write" equals name || "run_command" equals name || "ep_md5" equals name || "ep_sha256" equals name || "ep_net_connect" equals name:
+                    if idx == 0:
+                        set needs_cast to 1
+                else:
+                    if "get_character" equals name || "substring" equals name:
+                        if idx == 0:
+                            set needs_cast to 1
+                    else:
+                        if "write_file_content" equals name:
+                            if idx == 0 || idx == 1:
+                                set needs_cast to 1
+                        else:
+                            if "ep_net_send" equals name:
+                                if idx == 1:
+                                    set needs_cast to 1
+                if needs_cast == 1:
+                    set ok to append_list(call_args_list and string_concat("(char*)" and tname))
+                else:
+                    set ok to append_list(call_args_list and tname)
+                if idx < args_len - 1:
+                    set ok to append_list(call_args_list and ", ")
+                set idx to idx + 1
+            set args_joined to join_strings(call_args_list)
+            if is_indirect == 1:
+                set cl_sig to "long long(*)(long long"
+                set rw_sig to "long long(*)("
+                set sg_i to 0
+                repeat while sg_i < args_len:
+                    set cl_sig to string_concat(cl_sig and ", long long")
+                    if sg_i > 0:
+                        set rw_sig to string_concat(rw_sig and ", long long")
+                    else:
+                        set rw_sig to string_concat(rw_sig and "long long")
+                    set sg_i to sg_i + 1
+                set cl_sig to string_concat(cl_sig and ")")
+                set rw_sig to string_concat(rw_sig and ")")
+                set res to string_concat(pre and "long long _fv_")
+                set res to string_concat(res and cids)
+                set res to string_concat(res and " = ")
+                set res to string_concat(res and cg_sanitize_name(name))
+                set res to string_concat(res and "; EpClosure* _cl_")
+                set res to string_concat(res and cids)
+                set res to string_concat(res and " = (EpClosure*)_fv_")
+                set res to string_concat(res and cids)
+                set res to string_concat(res and "; long long _cr_")
+                set res to string_concat(res and cids)
+                set res to string_concat(res and " = (_fv_")
+                set res to string_concat(res and cids)
+                set res to string_concat(res and " != 0 && _cl_")
+                set res to string_concat(res and cids)
+                set res to string_concat(res and "->magic == EP_CLOSURE_MAGIC) ? ((")
+                set res to string_concat(res and cl_sig)
+                set res to string_concat(res and ")_cl_")
+                set res to string_concat(res and cids)
+                set res to string_concat(res and "->fn_ptr)((long long)_cl_")
+                set res to string_concat(res and cids)
+                set res to string_concat(res and "->env, ")
+                set res to string_concat(res and args_joined)
+                set res to string_concat(res and ") : ((")
+                set res to string_concat(res and rw_sig)
+                set res to string_concat(res and ")_fv_")
+                set res to string_concat(res and cids)
+                set res to string_concat(res and ")(")
+                set res to string_concat(res and args_joined)
+                set res to string_concat(res and "); ")
+                if pushed > 0:
+                    set res to string_concat(res and "ep_gc_pop_roots(")
+                    set res to string_concat(res and cg_int_to_str(pushed))
+                    set res to string_concat(res and "); ")
+                set res to string_concat(res and "_cr_")
+                set res to string_concat(res and cids)
+                set res to string_concat(res and "; })")
+                return res
+            set call_str to cg_sanitize_name(name)
+            set call_str to string_concat(call_str and "(")
+            set call_str to string_concat(call_str and args_joined)
+            set call_str to string_concat(call_str and ")")
+            if "read_file_content" equals name || "get_argument" equals name || "substring" equals name || "string_from_list" equals name || "ep_net_recv" equals name || "ep_md5" equals name || "ep_sha256" equals name:
+                set call_str to string_concat("(long long)" and call_str)
+            set res to string_concat(pre and "long long _cr_")
+            set res to string_concat(res and cids)
+            set res to string_concat(res and " = ")
+            set res to string_concat(res and call_str)
+            set res to string_concat(res and "; ")
+            if pushed > 0:
+                set res to string_concat(res and "ep_gc_pop_roots(")
+                set res to string_concat(res and cg_int_to_str(pushed))
+                set res to string_concat(res and "); ")
+            set res to string_concat(res and "_cr_")
+            set res to string_concat(res and cids)
+            set res to string_concat(res and "; })")
+            return res
+
         set formatted_args to create_list()
-        
         set idx to 0
         repeat while idx < args_len:
             set arg to get_list(args and idx)
@@ -2434,37 +2686,35 @@ define gen_expr with state and expr and var_keys and var_values:
         # Indirect call through a variable (not a known function): the value
         # may be an EpClosure or a raw function pointer — dispatch on the
         # magic number, mirroring the Rust compiler.
-        set func_keys to get_list(state and 3)
-        if map_contains_key(func_keys and name) == 0:
-            if map_contains_key(var_keys and name) == 1:
-                set cl_sig to "long long(*)(long long"
-                set rw_sig to "long long(*)("
-                set sg_i to 0
-                repeat while sg_i < args_len:
-                    set cl_sig to string_concat(cl_sig and ", long long")
-                    if sg_i > 0:
-                        set rw_sig to string_concat(rw_sig and ", long long")
-                    else:
-                        set rw_sig to string_concat(rw_sig and "long long")
-                    set sg_i to sg_i + 1
-                if args_len == 0:
-                    set rw_sig to string_concat(rw_sig and "void")
-                set cl_sig to string_concat(cl_sig and ")")
-                set rw_sig to string_concat(rw_sig and ")")
-                set res to "({ long long _fv = "
-                set res to string_concat(res and name)
-                set res to string_concat(res and "; EpClosure* _cl = (EpClosure*)_fv; (_fv != 0 && _cl->magic == EP_CLOSURE_MAGIC) ? ((")
-                set res to string_concat(res and cl_sig)
-                set res to string_concat(res and ")_cl->fn_ptr)((long long)_cl->env")
-                if args_len > 0:
-                    set res to string_concat(res and ", ")
-                    set res to string_concat(res and args_joined)
-                set res to string_concat(res and ") : ((")
-                set res to string_concat(res and rw_sig)
-                set res to string_concat(res and ")_fv)(")
+        if is_indirect == 1:
+            set cl_sig to "long long(*)(long long"
+            set rw_sig to "long long(*)("
+            set sg_i to 0
+            repeat while sg_i < args_len:
+                set cl_sig to string_concat(cl_sig and ", long long")
+                if sg_i > 0:
+                    set rw_sig to string_concat(rw_sig and ", long long")
+                else:
+                    set rw_sig to string_concat(rw_sig and "long long")
+                set sg_i to sg_i + 1
+            if args_len == 0:
+                set rw_sig to string_concat(rw_sig and "void")
+            set cl_sig to string_concat(cl_sig and ")")
+            set rw_sig to string_concat(rw_sig and ")")
+            set res to "({ long long _fv = "
+            set res to string_concat(res and cg_sanitize_name(name))
+            set res to string_concat(res and "; EpClosure* _cl = (EpClosure*)_fv; (_fv != 0 && _cl->magic == EP_CLOSURE_MAGIC) ? ((")
+            set res to string_concat(res and cl_sig)
+            set res to string_concat(res and ")_cl->fn_ptr)((long long)_cl->env")
+            if args_len > 0:
+                set res to string_concat(res and ", ")
                 set res to string_concat(res and args_joined)
-                set res to string_concat(res and "); })")
-                return res
+            set res to string_concat(res and ") : ((")
+            set res to string_concat(res and rw_sig)
+            set res to string_concat(res and ")_fv)(")
+            set res to string_concat(res and args_joined)
+            set res to string_concat(res and "); })")
+            return res
 
         set call_str to cg_sanitize_name(name)
         set call_str to string_concat(call_str and "(")
@@ -2530,25 +2780,46 @@ define gen_expr with state and expr and var_keys and var_values:
         set struct_name to get_list(expr and 1)
         set fields to get_list(expr and 2)
         set field_count to length_list(fields)
-        # Allocate enough slots for any global field index (see EP_STRUCT_MAX_SLOTS).
-        # calloc, not malloc: the GC scans all EP_STRUCT_MAX_SLOTS slots via
-        # num_fields, so unset slots must be zero, not heap garbage.
-        set res to "({ long long* _s = (long long*)calloc(EP_STRUCT_MAX_SLOTS, sizeof(long long)); "
+        set sid to get_list(state and 13)
+        set dummy to set_list(state and 13 and sid + 1)
+        set sids to cg_int_to_str(sid)
+        # Zero-init, register with GC + num_fields, and root BEFORE evaluating
+        # any field expressions so GC triggered while evaluating later fields
+        # keeps both the struct and all already-stored field values alive.
+        set res to "({ long long* _s_"
+        set res to string_concat(res and sids)
+        set res to string_concat(res and " = (long long*)calloc(EP_STRUCT_MAX_SLOTS, sizeof(long long)); ep_gc_register_fields(_s_")
+        set res to string_concat(res and sids)
+        set res to string_concat(res and ", EP_OBJ_STRUCT, EP_STRUCT_MAX_SLOTS); long long _sr_")
+        set res to string_concat(res and sids)
+        set res to string_concat(res and " = (long long)_s_")
+        set res to string_concat(res and sids)
+        set res to string_concat(res and "; ep_gc_push_root(&_sr_")
+        set res to string_concat(res and sids)
+        set res to string_concat(res and "); ")
         set f_idx to 0
         repeat while f_idx < field_count:
             set fpair to get_list(fields and f_idx)
             set fname to get_list(fpair and 0)
             set fval to get_list(fpair and 1)
             set fval_str to gen_expr(state and fval and var_keys and var_values)
-            set res to string_concat(res and "_s[EP_FIELD_")
-            set res to string_concat(res and fname)
-            set res to string_concat(res and "] = ")
+            set fval_t to infer_type(state and fval and var_keys and var_values)
+            set res to string_concat(res and "{ long long _fv = (long long)(")
             set res to string_concat(res and fval_str)
-            set res to string_concat(res and "; ")
+            set res to string_concat(res and "); _s_")
+            set res to string_concat(res and sids)
+            set res to string_concat(res and "[EP_FIELD_")
+            set res to string_concat(res and fname)
+            set res to string_concat(res and "] = _fv;")
+            if fval_t != 8:
+                set res to string_concat(res and " ep_gc_write_barrier(_s_")
+                set res to string_concat(res and sids)
+                set res to string_concat(res and ", _fv);")
+            set res to string_concat(res and " } ")
             set f_idx to f_idx + 1
-        # num_fields makes the GC trace field slots — without it, heap strings
-        # stored in fields are collected while still reachable (use-after-free).
-        set res to string_concat(res and "{ EpGCObject* _go = ep_gc_register(_s, EP_OBJ_STRUCT); if(_go) _go->num_fields = EP_STRUCT_MAX_SLOTS; } (long long)_s; })")
+        set res to string_concat(res and "ep_gc_pop_roots(1); _sr_")
+        set res to string_concat(res and sids)
+        set res to string_concat(res and "; })")
         return res
 
     if type == 25: # NODE_METHOD_CALL
@@ -2557,17 +2828,51 @@ define gen_expr with state and expr and var_keys and var_values:
         set args to get_list(expr and 3)
         set obj_str to gen_expr(state and obj and var_keys and var_values)
         set args_len to length_list(args)
-        set res to method_name
-        set res to string_concat(res and "(")
+        set mid to get_list(state and 13)
+        set dummy to set_list(state and 13 and mid + 1)
+        set mids to cg_int_to_str(mid)
+        set res to "({ long long _mr_"
+        set res to string_concat(res and mids)
+        set res to string_concat(res and " = (long long)(")
         set res to string_concat(res and obj_str)
+        set res to string_concat(res and "); ep_gc_push_root(&_mr_")
+        set res to string_concat(res and mids)
+        set res to string_concat(res and "); ")
+        set mpushed to 1
+        set margs_call to create_list()
+        set ok to append_list(margs_call and string_concat("_mr_" and mids))
         set idx to 0
         repeat while idx < args_len:
             set arg to get_list(args and idx)
             set arg_str to gen_expr(state and arg and var_keys and var_values)
-            set res to string_concat(res and ", ")
+            set tname to string_concat("_ma_" and mids)
+            set tname to string_concat(tname and "_")
+            set tname to string_concat(tname and cg_int_to_str(idx))
+            set res to string_concat(res and "long long ")
+            set res to string_concat(res and tname)
+            set res to string_concat(res and " = (long long)(")
             set res to string_concat(res and arg_str)
+            set res to string_concat(res and "); ")
+            set arg_nt to get_list(arg and 0)
+            if arg_nt != 1 && arg_nt != 42 && arg_nt != 31:
+                set res to string_concat(res and "ep_gc_push_root(&")
+                set res to string_concat(res and tname)
+                set res to string_concat(res and "); ")
+                set mpushed to mpushed + 1
+            set ok to append_list(margs_call and ", ")
+            set ok to append_list(margs_call and tname)
             set idx to idx + 1
-        set res to string_concat(res and ")")
+        set res to string_concat(res and "long long _mc_")
+        set res to string_concat(res and mids)
+        set res to string_concat(res and " = ")
+        set res to string_concat(res and cg_sanitize_name(method_name))
+        set res to string_concat(res and "(")
+        set res to string_concat(res and join_strings(margs_call))
+        set res to string_concat(res and "); ep_gc_pop_roots(")
+        set res to string_concat(res and cg_int_to_str(mpushed))
+        set res to string_concat(res and "); _mc_")
+        set res to string_concat(res and mids)
+        set res to string_concat(res and "; })")
         return res
 
     if type == 26: # NODE_ENUM_CREATE
@@ -2575,22 +2880,49 @@ define gen_expr with state and expr and var_keys and var_values:
         set args to get_list(expr and 2)
         set args_len to length_list(args)
         set alloc_size to args_len + 1
-        set res to "({ long long* _v = (long long*)malloc(sizeof(long long) * "
+        set eid to get_list(state and 13)
+        set dummy to set_list(state and 13 and eid + 1)
+        set eids to cg_int_to_str(eid)
+        set res to "({ long long* _v_"
+        set res to string_concat(res and eids)
+        set res to string_concat(res and " = (long long*)calloc(")
         set res to string_concat(res and cg_int_to_str(alloc_size))
-        set res to string_concat(res and "); _v[0] = EP_TAG_")
+        set res to string_concat(res and ", sizeof(long long)); _v_")
+        set res to string_concat(res and eids)
+        set res to string_concat(res and "[0] = EP_TAG_")
         set res to string_concat(res and variant_name)
-        set res to string_concat(res and "; ")
+        set res to string_concat(res and "; ep_gc_register_fields(_v_")
+        set res to string_concat(res and eids)
+        set res to string_concat(res and ", EP_OBJ_ENUM, ")
+        set res to string_concat(res and cg_int_to_str(args_len))
+        set res to string_concat(res and "); long long _vr_")
+        set res to string_concat(res and eids)
+        set res to string_concat(res and " = (long long)_v_")
+        set res to string_concat(res and eids)
+        set res to string_concat(res and "; ep_gc_push_root(&_vr_")
+        set res to string_concat(res and eids)
+        set res to string_concat(res and "); ")
         set a_idx to 0
         repeat while a_idx < args_len:
             set arg to get_list(args and a_idx)
             set arg_str to gen_expr(state and arg and var_keys and var_values)
-            set res to string_concat(res and "_v[")
-            set res to string_concat(res and cg_int_to_str(a_idx + 1))
-            set res to string_concat(res and "] = ")
+            set arg_t to infer_type(state and arg and var_keys and var_values)
+            set res to string_concat(res and "{ long long _ev = (long long)(")
             set res to string_concat(res and arg_str)
-            set res to string_concat(res and "; ")
+            set res to string_concat(res and "); _v_")
+            set res to string_concat(res and eids)
+            set res to string_concat(res and "[")
+            set res to string_concat(res and cg_int_to_str(a_idx + 1))
+            set res to string_concat(res and "] = _ev;")
+            if arg_t != 8:
+                set res to string_concat(res and " ep_gc_write_barrier(_v_")
+                set res to string_concat(res and eids)
+                set res to string_concat(res and ", _ev);")
+            set res to string_concat(res and " } ")
             set a_idx to a_idx + 1
-        set res to string_concat(res and "ep_gc_register(_v, EP_OBJ_STRUCT); (long long)_v; })")
+        set res to string_concat(res and "ep_gc_pop_roots(1); _vr_")
+        set res to string_concat(res and eids)
+        set res to string_concat(res and "; })")
         return res
 
     if type == 31: # NODE_BOOL_LIT
@@ -2708,17 +3040,20 @@ define gen_expr with state and expr and var_keys and var_values:
         repeat while hp_i < p_len:
             set p_node to get_list(params and hp_i)
             set hdr to string_concat(hdr and ", long long ")
-            set hdr to string_concat(hdr and get_list(p_node and 0))
+            set hdr to string_concat(hdr and cg_sanitize_name(get_list(p_node and 0)))
             set hp_i to hp_i + 1
-        set hdr to string_concat(hdr and ") {\n    long long ret_val = 0;\n")
+        set hdr to string_concat(hdr and ") {\n    long long ret_val = 0;\n    int _ep_saved_root_sp = ep_gc_root_sp;\n")
         set okh to emit(state and hdr)
         set cp_i to 0
         repeat while cp_i < n_caps:
+            set cap_c to cg_sanitize_name(get_list(captured and cp_i))
             set unp to "    long long "
-            set unp to string_concat(unp and get_list(captured and cp_i))
+            set unp to string_concat(unp and cap_c)
             set unp to string_concat(unp and " = ((long long*)_ep_env)[")
             set unp to string_concat(unp and cg_int_to_str(cp_i))
-            set unp to string_concat(unp and "];\n")
+            set unp to string_concat(unp and "];\n    ep_gc_push_root(&")
+            set unp to string_concat(unp and cap_c)
+            set unp to string_concat(unp and ");\n")
             set oku to emit(state and unp)
             set cp_i to cp_i + 1
 
@@ -2734,6 +3069,11 @@ define gen_expr with state and expr and var_keys and var_values:
         repeat while pv_i < p_len:
             set p_node to get_list(params and pv_i)
             set okpv to map_put(c_keys and c_values and get_list(p_node and 0) and 1)
+            set p_c to cg_sanitize_name(get_list(p_node and 0))
+            set proot to "    ep_gc_push_root(&"
+            set proot to string_concat(proot and p_c)
+            set proot to string_concat(proot and ");\n")
+            set okpr to emit(state and proot)
             set pv_i to pv_i + 1
         set b_keys to create_list()
         set b_values to create_list()
@@ -2755,9 +3095,12 @@ define gen_expr with state and expr and var_keys and var_values:
                     if bname equals "ret_val":
                         set is_p to 1
                     else:
+                        set b_c to cg_sanitize_name(bname)
                         set dec to "    long long "
-                        set dec to string_concat(dec and bname)
-                        set dec to string_concat(dec and " = 0;\n")
+                        set dec to string_concat(dec and b_c)
+                        set dec to string_concat(dec and " = 0;\n    ep_gc_push_root(&")
+                        set dec to string_concat(dec and b_c)
+                        set dec to string_concat(dec and ");\n")
                         set okd to emit(state and dec)
             set okbm to map_put(c_keys and c_values and bname and get_list(b_values and bv_i))
             set bv_i to bv_i + 1
@@ -2767,17 +3110,17 @@ define gen_expr with state and expr and var_keys and var_values:
         repeat while bs_i < bs_len:
             set okst to gen_statement(state and get_list(body and bs_i) and c_keys and c_values)
             set bs_i to bs_i + 1
-        set okft to emit(state and "L_cleanup:\n    return ret_val;\n}\n\n")
+        set okft to emit(state and "L_cleanup:\n    if (ep_gc_root_sp != _ep_saved_root_sp) ep_gc_restore_root_sp(_ep_saved_root_sp);\n    return ret_val;\n}\n\n")
 
         set closure_text to join_strings(fresh)
         set dummy3 to set_list(state and 0 and saved_lines)
         set cbodies to get_list(state and 11)
         set okcb to append_list(cbodies and closure_text)
 
-        # ---- creation expression ----
+        # ---- creation expression (GC-registered EP_OBJ_CLOSURE so captures are traced) ----
         set res to "({ EpClosure* _cl_"
         set res to string_concat(res and cg_int_to_str(cidx))
-        set res to string_concat(res and " = (EpClosure*)malloc(sizeof(EpClosure) + ")
+        set res to string_concat(res and " = (EpClosure*)calloc(1, sizeof(EpClosure) + ")
         set res to string_concat(res and cg_int_to_str(n_caps))
         set res to string_concat(res and " * sizeof(long long)); _cl_")
         set res to string_concat(res and cg_int_to_str(cidx))
@@ -2793,10 +3136,14 @@ define gen_expr with state and expr and var_keys and var_values:
             set res to string_concat(res and "->env[")
             set res to string_concat(res and cg_int_to_str(ce_i))
             set res to string_concat(res and "] = ")
-            set res to string_concat(res and get_list(captured and ce_i))
+            set res to string_concat(res and cg_sanitize_name(get_list(captured and ce_i)))
             set res to string_concat(res and ";")
             set ce_i to ce_i + 1
-        set res to string_concat(res and " (long long)_cl_")
+        set res to string_concat(res and " ep_gc_register_fields(_cl_")
+        set res to string_concat(res and cg_int_to_str(cidx))
+        set res to string_concat(res and ", EP_OBJ_CLOSURE, ")
+        set res to string_concat(res and cg_int_to_str(n_caps))
+        set res to string_concat(res and "); (long long)_cl_")
         set res to string_concat(res and cg_int_to_str(cidx))
         set res to string_concat(res and "; })")
         return res
@@ -2804,16 +3151,27 @@ define gen_expr with state and expr and var_keys and var_values:
     if type == 35: # NODE_LIST_LIT
         set elements to get_list(expr and 1)
         set elem_len to length_list(elements)
-        set res to "({ long long _lst = create_list(); "
+        set lid to get_list(state and 13)
+        set dummy to set_list(state and 13 and lid + 1)
+        set lids to cg_int_to_str(lid)
+        set res to "({ long long _lst_"
+        set res to string_concat(res and lids)
+        set res to string_concat(res and " = create_list(); ep_gc_push_root(&_lst_")
+        set res to string_concat(res and lids)
+        set res to string_concat(res and "); ")
         set e_idx to 0
         repeat while e_idx < elem_len:
             set elem to get_list(elements and e_idx)
             set elem_str to gen_expr(state and elem and var_keys and var_values)
-            set res to string_concat(res and "append_list(_lst, ")
+            set res to string_concat(res and "append_list(_lst_")
+            set res to string_concat(res and lids)
+            set res to string_concat(res and ", ")
             set res to string_concat(res and elem_str)
             set res to string_concat(res and "); ")
             set e_idx to e_idx + 1
-        set res to string_concat(res and "_lst; })")
+        set res to string_concat(res and "ep_gc_pop_roots(1); _lst_")
+        set res to string_concat(res and lids)
+        set res to string_concat(res and "; })")
         return res
             
     return ""
@@ -3020,9 +3378,83 @@ define check_expr_reads with expr and var_keys and var_values and state_keys and
             set idx to idx + 1
         return 1
         
-    if type == 18: # NODE_RECEIVE
-        set chan to get_list(expr and 1)
-        return check_expr_reads(chan and var_keys and var_values and state_keys and state_values)
+    if type == 18 || type == 22 || type == 32 || type == 33 || type == 43: # RECEIVE / FIELD_ACCESS / NOT / TRY / NEG
+        set inner to get_list(expr and 1)
+        return check_expr_reads(inner and var_keys and var_values and state_keys and state_values)
+
+    if type == 24: # NODE_STRUCT_CREATE
+        set fields to get_list(expr and 2)
+        set flen to length_list(fields)
+        set fi to 0
+        repeat while fi < flen:
+            set fpair to get_list(fields and fi)
+            set ok to check_expr_reads(get_list(fpair and 1) and var_keys and var_values and state_keys and state_values)
+            if ok == 0:
+                return 0
+            set fi to fi + 1
+        return 1
+
+    if type == 25: # NODE_METHOD_CALL
+        set ok to check_expr_reads(get_list(expr and 1) and var_keys and var_values and state_keys and state_values)
+        if ok == 0:
+            return 0
+        set margs to get_list(expr and 3)
+        set mlen to length_list(margs)
+        set mi to 0
+        repeat while mi < mlen:
+            set ok to check_expr_reads(get_list(margs and mi) and var_keys and var_values and state_keys and state_values)
+            if ok == 0:
+                return 0
+            set mi to mi + 1
+        return 1
+
+    if type == 26: # NODE_ENUM_CREATE
+        set eargs to get_list(expr and 2)
+        set elen to length_list(eargs)
+        set ei to 0
+        repeat while ei < elen:
+            set ok to check_expr_reads(get_list(eargs and ei) and var_keys and var_values and state_keys and state_values)
+            if ok == 0:
+                return 0
+            set ei to ei + 1
+        return 1
+
+    if type == 35: # NODE_LIST_LIT
+        set elems to get_list(expr and 1)
+        set llen to length_list(elems)
+        set li to 0
+        repeat while li < llen:
+            set ok to check_expr_reads(get_list(elems and li) and var_keys and var_values and state_keys and state_values)
+            if ok == 0:
+                return 0
+            set li to li + 1
+        return 1
+
+    if type == 34: # NODE_CLOSURE — check captured outer identifiers for use-after-move
+        set cparams to get_list(expr and 1)
+        set cbody to get_list(expr and 2)
+        set cids to create_list()
+        set okc to collect_idents_stmts(cbody and cids)
+        set cplen to length_list(cparams)
+        set clen to length_list(cids)
+        set ci to 0
+        repeat while ci < clen:
+            set cn to string_concat(get_list(cids and ci) and "")
+            set is_cp to 0
+            set cpi to 0
+            repeat while cpi < cplen:
+                if cn equals get_list(get_list(cparams and cpi) and 0):
+                    set is_cp to 1
+                set cpi to cpi + 1
+            if is_cp == 0:
+                set ct to map_get(var_keys and var_values and cn)
+                if ct == 4 || ct == 2 || ct == 3 || ct == 5 || ct == 6:
+                    if map_get(state_keys and state_values and cn) == 2:
+                        display "Safety Error: Use of moved value in closure:"
+                        set ok to display_string(cn)
+                        return 0
+            set ci to ci + 1
+        return 1
         
     return 1
 
@@ -3351,9 +3783,88 @@ define check_safety_stmts with func and stmts and var_keys and var_values and st
             set ok to check_expr_reads(cond and var_keys and var_values and state_keys and state_values)
             if ok == 0:
                 return 0
+
+        if type == 23: # NODE_FIELD_SET
+            set fobj to get_list(stmt and 1)
+            set fval to get_list(stmt and 3)
+            set ok to check_expr_reads(fobj and var_keys and var_values and state_keys and state_values)
+            if ok == 0:
+                return 0
+            set ok to check_expr_reads(fval and var_keys and var_values and state_keys and state_values)
+            if ok == 0:
+                return 0
+            if get_list(fobj and 0) == 3:
+                set fname_o to get_list(fobj and 1)
+                if map_get(count_keys and count_values and fname_o) > 0:
+                    display "Safety Error: Cannot modify field of borrowed variable:"
+                    set ok to display_string(fname_o)
+                    return 0
+
+        if type == 27: # NODE_MATCH
+            set ok to check_expr_reads(get_list(stmt and 1) and var_keys and var_values and state_keys and state_values)
+            if ok == 0:
+                return 0
+            set marms to get_list(stmt and 2)
+            set mlen to length_list(marms)
+            set mi to 0
+            repeat while mi < mlen:
+                set ok to check_safety_stmts(func and get_list(get_list(marms and mi) and 2) and var_keys and var_values and state_keys and state_values and borrow_keys and borrow_values and count_keys and count_values)
+                if ok == 0:
+                    return 0
+                set mi to mi + 1
+
+        if type == 28: # NODE_FOR_EACH
+            set ok to check_expr_reads(get_list(stmt and 2) and var_keys and var_values and state_keys and state_values)
+            if ok == 0:
+                return 0
+            set ok to check_safety_stmts(func and get_list(stmt and 3) and var_keys and var_values and state_keys and state_values and borrow_keys and borrow_values and count_keys and count_values)
+            if ok == 0:
+                return 0
+
+        if type == 36: # NODE_EXPR_STMT
+            set ok to check_expr_reads(get_list(stmt and 1) and var_keys and var_values and state_keys and state_values)
+            if ok == 0:
+                return 0
                 
         set idx to idx + 1
     return 1
+
+define analyze_safety_one with state and func and params and body:
+    set var_keys to create_list()
+    set var_values to create_list()
+    
+    set p_len to length_list(params)
+    set p_idx to 0
+    repeat while p_idx < p_len:
+        set p_node to get_list(params and p_idx)
+        set p_name to get_list(p_node and 0)
+        set is_borrow to get_list(p_node and 1)
+        set param_type to 1
+        if is_borrow == 1:
+            set param_type to 5
+        set ok to map_put(var_keys and var_values and p_name and param_type)
+        set p_idx to p_idx + 1
+        
+    set ok to collect_var_types(state and body and var_keys and var_values)
+    
+    set state_keys to create_list()
+    set state_values to create_list()
+    
+    set p_idx to 0
+    repeat while p_idx < p_len:
+        set p_node to get_list(params and p_idx)
+        set p_name to get_list(p_node and 0)
+        set t to map_get(var_keys and var_values and p_name)
+        if t == 4 || t == 2 || t == 3 || t == 5 || t == 6:
+            set ok to map_put(state_keys and state_values and p_name and 1)
+        set p_idx to p_idx + 1
+        
+    set borrow_keys to create_list()
+    set borrow_values to create_list()
+    set count_keys to create_list()
+    set count_values to create_list()
+    
+    return check_safety_stmts(func and body and var_keys and var_values and state_keys and state_values and borrow_keys and borrow_values and count_keys and count_values)
 
 define analyze_safety with state and program:
     set funcs to get_list(program and 3)
@@ -3361,49 +3872,62 @@ define analyze_safety with state and program:
     set idx to 0
     repeat while idx < funcs_len:
         set func to get_list(funcs and idx)
-        set name to get_list(func and 1)
-        set params to get_list(func and 2)
-        set body to get_list(func and 3)
-        
-        set var_keys to create_list() + 0
-        set var_values to create_list() + 0
-        
-        set p_len to length_list(params)
-        set p_idx to 0
-        repeat while p_idx < p_len:
-            set p_node to get_list(params and p_idx)
-            set p_name to get_list(p_node and 0)
-            set is_borrow to get_list(p_node and 1)
-            set param_type to 1
-            if is_borrow == 1:
-                set param_type to 5
-            set ok to map_put(var_keys and var_values and p_name and param_type)
-            set p_idx to p_idx + 1
-            
-        set ok to collect_var_types(state and body and var_keys and var_values)
-        
-        set state_keys to create_list() + 0
-        set state_values to create_list() + 0
-        
-        set p_idx to 0
-        repeat while p_idx < p_len:
-            set p_node to get_list(params and p_idx)
-            set p_name to get_list(p_node and 0)
-            set t to map_get(var_keys and var_values and p_name)
-            if t == 4 || t == 2 || t == 3 || t == 5 || t == 6:
-                set ok to map_put(state_keys and state_values and p_name and 1)
-            set p_idx to p_idx + 1
-            
-        set borrow_keys to create_list() + 0
-        set borrow_values to create_list() + 0
-        set count_keys to create_list() + 0
-        set count_values to create_list() + 0
-        
-        set ok to check_safety_stmts(func and body and var_keys and var_values and state_keys and state_values and borrow_keys and borrow_values and count_keys and count_values)
+        set ok to analyze_safety_one(state and func and get_list(func and 2) and get_list(func and 3))
         if ok == 0:
             return 0
-            
         set idx to idx + 1
+
+    # Struct/enum methods (index 6): [39, method_name, struct_name, params, body, ret_type]
+    if length_list(program) > 6:
+        set mdefs to get_list(program and 6)
+        set mlen to length_list(mdefs)
+        set mi to 0
+        repeat while mi < mlen:
+            set mdef to get_list(mdefs and mi)
+            set mparams to get_list(mdef and 3)
+            set mbody to get_list(mdef and 4)
+            set full_params to create_list()
+            set self_p to create_list()
+            set ok to append_list(self_p and "self")
+            set ok to append_list(self_p and 0)
+            set ok to append_list(full_params and self_p)
+            set mpi to 0
+            repeat while mpi < length_list(mparams):
+                set ok to append_list(full_params and get_list(mparams and mpi))
+                set mpi to mpi + 1
+            set mfunc to make_node_func(get_list(mdef and 1) and full_params and mbody and 0)
+            set ok to analyze_safety_one(state and mfunc and full_params and mbody)
+            if ok == 0:
+                return 0
+            set mi to mi + 1
+
+    # Trait impl methods (index 8): [41, trait_name, type_name, methods]
+    if length_list(program) > 8:
+        set timpls to get_list(program and 8)
+        set tilen to length_list(timpls)
+        set ti to 0
+        repeat while ti < tilen:
+            set ims to get_list(get_list(timpls and ti) and 3)
+            set imi to 0
+            repeat while imi < length_list(ims):
+                set imf to get_list(ims and imi)
+                set tparams to get_list(imf and 2)
+                set tbody to get_list(imf and 3)
+                set tfull to create_list()
+                set tself to create_list()
+                set ok to append_list(tself and "self")
+                set ok to append_list(tself and 0)
+                set ok to append_list(tfull and tself)
+                set tpi to 0
+                repeat while tpi < length_list(tparams):
+                    set ok to append_list(tfull and get_list(tparams and tpi))
+                    set tpi to tpi + 1
+                set tfunc to make_node_func(get_list(imf and 1) and tfull and tbody and 0)
+                set ok to analyze_safety_one(state and tfunc and tfull and tbody)
+                if ok == 0:
+                    return 0
+                set imi to imi + 1
+            set ti to ti + 1
     return 1
 
 # Run the code generator's safety analysis without emitting C. The self-hosted
@@ -3411,12 +3935,14 @@ define analyze_safety with state and program:
 # guarantees as a full compilation.
 define validate_program_safety with program:
     set state to create_codegen_state()
+    set ok to collect_global_names(state and program)
     set ok to analyze_return_types(state and program)
     set ok to collect_prim_param_flags(state and program)
     return analyze_safety(state and program)
 
 define generate_c with program and is_test_mode:
     set state to create_codegen_state()
+    set ok to collect_global_names(state and program)
     set ok to analyze_return_types(state and program)
     set ok to collect_prim_param_flags(state and program)
     # Record which struct types implement the Iterator trait, so `for each` over
@@ -3580,14 +4106,14 @@ define generate_c with program and is_test_mode:
     repeat while ci < const_n:
         set cstmt to get_list(constants and ci)
         set gline to "long long "
-        set gline to string_concat(gline and get_list(cstmt and 1))
+        set gline to string_concat(gline and cg_sanitize_name(get_list(cstmt and 1)))
         set gline to string_concat(gline and " = 0;\n")
         set ok to emit(state and gline)
         set ci to ci + 1
     set ok to emit(state and "static void __ep_mark_globals_major(void) {\n")
     set ci to 0
     repeat while ci < const_n:
-        set gn to get_list(get_list(constants and ci) and 1)
+        set gn to cg_sanitize_name(get_list(get_list(constants and ci) and 1))
         set ml to "    if ("
         set ml to string_concat(ml and gn)
         set ml to string_concat(ml and " != 0) ep_gc_mark_object((void*)")
@@ -3599,7 +4125,7 @@ define generate_c with program and is_test_mode:
     set ok to emit(state and "static void __ep_mark_globals_minor(void) {\n")
     set ci to 0
     repeat while ci < const_n:
-        set gn to get_list(get_list(constants and ci) and 1)
+        set gn to cg_sanitize_name(get_list(get_list(constants and ci) and 1))
         set ml to "    if ("
         set ml to string_concat(ml and gn)
         set ml to string_concat(ml and " != 0) ep_gc_mark_object_minor((void*)")
@@ -3618,7 +4144,7 @@ define generate_c with program and is_test_mode:
         set cstmt to get_list(constants and ci)
         set ival to gen_expr(state and get_list(cstmt and 2) and gk and gv)
         set il to "    "
-        set il to string_concat(il and get_list(cstmt and 1))
+        set il to string_concat(il and cg_sanitize_name(get_list(cstmt and 1)))
         set il to string_concat(il and " = ")
         set il to string_concat(il and ival)
         set il to string_concat(il and ";\n")
@@ -3742,9 +4268,7 @@ define generate_c with program and is_test_mode:
         set wrap_fn to string_concat(wrap_fn and cg_int_to_str(idx))
         set wrap_fn to string_concat(wrap_fn and "*)r;\n")
         set wrap_fn to string_concat(wrap_fn and "    ")
-        set c_name to func_name
-        if "main" equals func_name:
-            set c_name to "_main"
+        set c_name to cg_sanitize_name(func_name)
         set wrap_fn to string_concat(wrap_fn and c_name)
         set wrap_fn to string_concat(wrap_fn and "(")
         set j to 0

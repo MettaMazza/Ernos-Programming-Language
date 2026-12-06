@@ -85,11 +85,13 @@ for TEST_FILE in tests/test_*.ep; do
     [[ $VERBOSE -eq 1 ]] && echo "PASS  $NAME"
 done
 
-# Clean up CWD-dropped binaries and generated C from the epc runs.
+# Clean up compiled binaries and generated C from the epc runs.
 for TEST_FILE in tests/test_*.ep; do
     NAME=$(basename "$TEST_FILE" .ep)
     [[ -f "./$NAME" && -x "./$NAME" ]] && rm -f "./$NAME"
     rm -f "./${NAME}_compiled.c"
+    [[ -f "tests/$NAME" && -x "tests/$NAME" ]] && rm -f "tests/$NAME"
+    rm -f "tests/${NAME}_compiled.c"
 done
 
 TOTAL=$((PASS+FAIL))

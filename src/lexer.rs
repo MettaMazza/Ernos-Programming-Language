@@ -123,38 +123,59 @@ impl<'a> Lexer<'a> {
                     raw_tokens.push((RawToken::Comment, span));
                 }
             } else if c.is_ascii_digit() {
-                let mut val = 0i64;
-                while let Some(ch) = self.peek() {
-                    if ch.is_ascii_digit() {
-                        val = val * 10 + (ch.to_digit(10).unwrap() as i64);
+                let start = self.pos;
+                while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                    self.advance();
+                }
+                let mut is_float = false;
+                if self.peek() == Some('.')
+                    && self.chars.get(self.pos + 1).is_some_and(|ch| ch.is_ascii_digit())
+                {
+                    is_float = true;
+                    self.advance(); // consume '.'
+                    while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
                         self.advance();
-                    } else {
-                        break;
                     }
                 }
-                // Check for float: digit(s) followed by '.' followed by digit(s)
-                if self.peek() == Some('.') {
-                    // Lookahead: is the char after '.' a digit?
-                    let next_pos = self.pos + 1;
-                    if next_pos < self.chars.len() && self.chars[next_pos].is_ascii_digit() {
-                        self.advance(); // consume '.'
-                        let mut frac = 0.0f64;
-                        let mut frac_div = 1.0f64;
-                        while let Some(ch) = self.peek() {
-                            if ch.is_ascii_digit() {
-                                frac = frac * 10.0 + (ch.to_digit(10).unwrap() as f64);
-                                frac_div *= 10.0;
-                                self.advance();
-                            } else {
-                                break;
-                            }
-                        }
-                        let float_val = (val as f64) + frac / frac_div;
-                        raw_tokens.push((RawToken::FloatNum(float_val), span));
-                    } else {
-                        raw_tokens.push((RawToken::Number(val), span));
+                if matches!(self.peek(), Some('e') | Some('E')) {
+                    let exp_save = self.pos;
+                    let line_save = self.line;
+                    let col_save = self.col;
+                    self.advance();
+                    if matches!(self.peek(), Some('+') | Some('-')) {
+                        self.advance();
                     }
+                    let exp_digits_start = self.pos;
+                    while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                        self.advance();
+                    }
+                    if self.pos > exp_digits_start {
+                        is_float = true;
+                    } else {
+                        // Not a valid exponent — restore so caller sees the word/symbol
+                        self.pos = exp_save;
+                        self.line = line_save;
+                        self.col = col_save;
+                    }
+                }
+                let text: String = self.chars[start..self.pos].iter().collect();
+                if is_float {
+                    let float_val = text.parse::<f64>().map_err(|_| LexError {
+                        message: format!("Invalid float literal '{}'", text),
+                        span,
+                    })?;
+                    if !float_val.is_finite() {
+                        return Err(LexError {
+                            message: format!("Float literal '{}' is out of range", text),
+                            span,
+                        });
+                    }
+                    raw_tokens.push((RawToken::FloatNum(float_val), span));
                 } else {
+                    let val = text.parse::<i64>().map_err(|_| LexError {
+                        message: format!("Integer literal '{}' is out of range", text),
+                        span,
+                    })?;
                     raw_tokens.push((RawToken::Number(val), span));
                 }
             } else if c.is_alphabetic() || c == '_' {
@@ -592,7 +613,20 @@ impl<'a> Lexer<'a> {
                         Some(next_idx)
                     };
 
-                    let w_lower = word.to_lowercase();
+                    // Case-sensitive identifiers: words starting with uppercase are
+                    // user/type/variant names (per spec/ernos-spec.md and ep_lexer.ep).
+                    if word.chars().next().is_some_and(|ch| ch.is_ascii_uppercase()) {
+                        tokens.push((Token::Identifier(word.clone()), span.clone()));
+                        i += 1;
+                        continue;
+                    }
+
+                    let w_lower = word.as_str();
+                    let is_stmt_start = tokens.is_empty()
+                        || matches!(
+                            tokens.last(),
+                            Some((Token::Newline | Token::Indent | Token::Dedent | Token::Colon, _))
+                        );
                     
                     if w_lower == "multiplied" {
                         if let Some(next_idx) = match_phrase(i + 1, &["by"]) {
@@ -701,18 +735,26 @@ impl<'a> Lexer<'a> {
                         }
                     }
 
-                    // Simple single-word keywords
-                    let tok = match w_lower.as_str() {
-                        "define" | "describe" => Token::Define,
+                    // Simple single-word keywords (statement-start aliases like
+                    // print/show/loop/stop/skip/describe stay identifiers elsewhere
+                    // so `set print to 77` never aliases to `show`).
+                    let is_def_start = is_stmt_start
+                        || matches!(tokens.last(), Some((Token::External | Token::Async, _)));
+                    let tok = match w_lower {
+                        "define" => Token::Define,
+                        "describe" if is_def_start => Token::Define,
                         "with" => Token::With,
                         "and" => Token::And,
-                        "set" | "let" => Token::Set,
+                        "set" => Token::Set,
+                        "let" if is_stmt_start => Token::Set,
                         "to" | "be" => Token::To,
                         "if" => Token::If,
                         "else" => Token::Else,
                         "return" => Token::Return,
-                        "display" | "show" | "print" => Token::Display,
-                        "repeat" | "loop" => Token::Repeat,
+                        "display" => Token::Display,
+                        "show" | "print" if is_stmt_start => Token::Display,
+                        "repeat" => Token::Repeat,
+                        "loop" if is_stmt_start => Token::Repeat,
                         "while" => Token::While,
                         "import" => Token::Import,
                         "spawn" => Token::Spawn,
@@ -732,7 +774,8 @@ impl<'a> Lexer<'a> {
                         "variant" => Token::Variant,
                         "check" => Token::Check,
                         "for" => Token::For,
-                        "each" | "every" => Token::Each,
+                        "each" => Token::Each,
+                        "every" if matches!(tokens.last(), Some((Token::For, _))) => Token::Each,
                         "in" => Token::In,
                         "range" => Token::Range,
                         "on" => Token::On,
@@ -740,8 +783,10 @@ impl<'a> Lexer<'a> {
                         "implement" => Token::Implement,
                         "not" => Token::Not,
                         "modulo" => Token::Modulo,
-                        "break" | "stop" => Token::Break,
-                        "continue" | "skip" => Token::Continue,
+                        "break" => Token::Break,
+                        "stop" if is_stmt_start => Token::Break,
+                        "continue" => Token::Continue,
+                        "skip" if is_stmt_start => Token::Continue,
                         "of" => Token::Of,
                         "try" => Token::Try,
                         "given" => Token::Given,

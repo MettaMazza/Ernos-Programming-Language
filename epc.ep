@@ -53,6 +53,30 @@ define contains_string with list and s:
         set idx to idx + 1
     return 0
 
+define canonical_module_path with path:
+    set resolved to ep_realpath(path)
+    if string_length(resolved) > 0:
+        return resolved
+    return string_concat(path and "")
+
+define shell_quote with s:
+    set lst to create_list()
+    set ok to append_list(lst and 39) # '\''
+    set len to string_length(s)
+    set idx to 0
+    repeat while idx < len:
+        set ch to get_character(s and idx)
+        if ch == 39: # '\'' -> '\''\'\'''
+            set ok to append_list(lst and 39)
+            set ok to append_list(lst and 92)
+            set ok to append_list(lst and 39)
+            set ok to append_list(lst and 39)
+        else:
+            set ok to append_list(lst and ch)
+        set idx to idx + 1
+    set ok to append_list(lst and 39)
+    return string_from_list(lst)
+
 define resolve_import_path with current_file and import_path:
     # Bare stdlib module names resolve to stdlib/<name>.ep (matches the Rust
     # driver's stdlib_modules list).
@@ -77,11 +101,12 @@ define resolve_import_path with current_file and import_path:
     return string_concat(resolved and ".ep")
 
 define parse_all_modules with current_file and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants:
-    set has_parsed to contains_string(parsed_files and current_file)
+    set canon_file to canonical_module_path(current_file)
+    set has_parsed to contains_string(parsed_files and canon_file)
     if has_parsed == 1:
         return 0
         
-    set ok to append_list(parsed_files and current_file)
+    set ok to append_list(parsed_files and canon_file)
     set source to read_file_content(current_file)
     if string_length(source) == 0:
         display "Compiler Error: Failed to read file or file is empty:"
@@ -249,6 +274,12 @@ define main:
         set input_path to get_argument(2)
         
     set stem to get_file_stem(input_path)
+    set out_dir to get_file_dir(input_path)
+    set out_prefix to stem
+    if "./" equals out_dir:
+        set out_prefix to stem
+    else:
+        set out_prefix to string_concat(out_dir and stem)
     
     display "[1/3] Tokenizing and Parsing..."
     set all_functions to create_list()
@@ -319,18 +350,18 @@ define main:
         display "Compilation failed due to errors."
         return 1
         
-    # Write temporary compiled C file
-    set c_path to string_concat(stem and "_compiled.c")
+    # Write temporary compiled C file next to the source file (matching ernos)
+    set c_path to string_concat(out_prefix and "_compiled.c")
     set ok to write_file_content(c_path and c_code)
     
     set c_compiler to "clang"
     if ep_system("command -v clang >/dev/null 2>&1") != 0:
         set c_compiler to "gcc"
     display f"[3/3] Compiling and Linking via {c_compiler}..."
-    set compile_cmd to string_concat(c_compiler and " ")
-    set compile_cmd to string_concat(compile_cmd and c_path)
+    set compile_cmd to string_concat(c_compiler and " -O2 ")
+    set compile_cmd to string_concat(compile_cmd and shell_quote(c_path))
     set compile_cmd to string_concat(compile_cmd and " -o ")
-    set compile_cmd to string_concat(compile_cmd and stem)
+    set compile_cmd to string_concat(compile_cmd and shell_quote(out_prefix))
     set compile_cmd to string_concat(compile_cmd and " -lpthread")
     
     set pf_len to length_list(parsed_files)
@@ -347,23 +378,11 @@ define main:
             if "sql.ep" equals ext_sql:
                 set compile_cmd to string_concat(compile_cmd and " -DEP_HAS_SQLITE -lsqlite3")
 
-        # Check for crypto.ep (OpenSSL, matching the Rust driver's flags)
-        if pf_len_str > 8:
-            set ext_crypto to substring(pf_str and pf_len_str - 9 and 9)
-            if "crypto.ep" equals ext_crypto:
-                set compile_cmd to string_concat(compile_cmd and " -L/opt/homebrew/opt/openssl/lib -lcrypto")
-        
         # Check for gui.ep
         if pf_len_str > 5:
             set ext_gui to substring(pf_str and pf_len_str - 6 and 6)
             if "gui.ep" equals ext_gui:
                 set compile_cmd to string_concat(compile_cmd and " -lraylib")
-                
-        # Check for crypto.ep
-        if pf_len_str > 8:
-            set ext_cry to substring(pf_str and pf_len_str - 9 and 9)
-            if "crypto.ep" equals ext_cry:
-                set compile_cmd to string_concat(compile_cmd and " -L/opt/homebrew/opt/openssl/lib -lcrypto")
                 
         set pf_idx to pf_idx + 1
         

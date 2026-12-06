@@ -1122,9 +1122,9 @@ fn main() {
         std::process::exit(1);
     }
 
-    // Check if native/LLVM backend is requested or auto-detected
-    let llc_available = Command::new("llc").arg("--version").output().is_ok();
-    let use_llvm = !use_wasm && (args.iter().any(|a| a == "--llvm") || (llc_available && !args.iter().any(|a| a == "--native")));
+    // Only invoke the --llvm path when explicitly requested (do not silently switch
+    // backends just because `llc` happens to be installed on PATH).
+    let use_llvm = !use_wasm && args.iter().any(|a| a == "--llvm");
     let use_native = !use_wasm && args.iter().any(|a| a == "--native");
 
     // Every backend must pass the same front-end validation. In particular,
@@ -1328,10 +1328,6 @@ fn main() {
             }
             if path_str.ends_with("gui.ep") {
                 link_flags.push("-lraylib");
-            }
-            if path_str.ends_with("crypto.ep") {
-                link_flags.push("-L/opt/homebrew/opt/openssl/lib");
-                link_flags.push("-lcrypto");
             }
         }
     }

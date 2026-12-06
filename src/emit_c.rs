@@ -454,6 +454,12 @@ fn emit_expr(out: &mut String, expr: &ExprNode) {
             emit_expr(out, &inner.node);
         }
 
+        ExprNode::UnaryNeg(inner) => {
+            out.push_str("(-(");
+            emit_expr(out, &inner.node);
+            out.push_str("))");
+        }
+
         ExprNode::Call(name, args) => {
             let c_name = match name.as_str() {
                 "concat" if args.len() == 2 => {

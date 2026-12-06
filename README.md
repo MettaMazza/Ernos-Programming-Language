@@ -341,23 +341,23 @@ Source (.ep)
 
 > **Note:** The codegen phase performs additional ownership checks (use-after-move, borrow violations) as a safety net alongside the dedicated borrow checker. Both must pass for compilation to succeed.
 
-### Reference compiler (Rust) — `~30,000` lines across 27 modules
+### Reference compiler (Rust) — `~30,800` lines across 27 modules
 
 | File | Lines | Description |
 |------|-------|-------------|
-| `src/lexer.rs` | 896 | Tokenizer with indentation tracking |
-| `src/parser.rs` | 1,647 | Recursive-descent parser with Pratt precedence |
-| `src/type_check.rs` | 2,022 | Type inference via unification (HM-style; no let-generalization) |
-| `src/borrow_check.rs` | 783 | Ownership, borrowing, Send/Sync analysis |
-| `src/optimizer.rs` | 1,577 | Constant folding, DCE, CSE, LICM, inlining, loop unrolling |
-| `src/codegen.rs` | 4,035 | C code generation (runtime lives in `runtime/`, embedded via `include_str!`) |
+| `src/lexer.rs` | 941 | Tokenizer with indentation tracking, exact numeric parsing, contextual aliases |
+| `src/parser.rs` | 1,643 | Recursive-descent parser with Pratt precedence |
+| `src/type_check.rs` | 2,087 | Type inference via unification (HM-style; no let-generalization) |
+| `src/borrow_check.rs` | 862 | Ownership, NLL borrowing, iterator invalidation, Send/Sync analysis |
+| `src/optimizer.rs` | 1,663 | Constant folding, DCE, CSE, LICM, inlining, loop unrolling |
+| `src/codegen.rs` | 4,263 | C code generation (runtime lives in `runtime/`, embedded via `include_str!`) |
 | `src/llvm_codegen.rs` | 76 | LLVM IR backend (via `clang -emit-llvm`) |
 | `src/lsp.rs` | 1,198 | Language Server Protocol implementation |
 | `src/diagnostics.rs` | 382 | Rich error reporting with ANSI colors |
-| `src/native_codegen.rs` | 656 | ARM64 native-assembly backend (macOS + Linux) |
-| `src/x86_64_codegen.rs` | 623 | x86-64 native-assembly backend (macOS + Linux) |
+| `src/native_codegen.rs` | 661 | ARM64 native-assembly backend (macOS + Linux) |
+| `src/x86_64_codegen.rs` | 631 | x86-64 native-assembly backend (macOS + Linux) |
 | `src/bind_c.rs` | 1,441 | C-header binding generator (zero-dependency) |
-| `src/main.rs` | 2,131 | CLI, imports, REPL, compilation pipeline |
+| `src/main.rs` | 2,127 | CLI, imports, REPL, compilation pipeline |
 | `src/transpile_py.rs` | 2,673 | Python → Ernos transpiler |
 | `src/transpile_c.rs` | 1,376 | C → Ernos transpiler |
 | `src/transpile_js.rs` | 1,235 | JavaScript → Ernos transpiler |
@@ -366,20 +366,20 @@ Source (.ep)
 | `src/transpile_rb.rs` | 1,080 | Ruby → Ernos transpiler |
 | `src/transpile_java.rs` | 731 | Java → Ernos transpiler |
 | `src/transpile_ts.rs` | 725 | TypeScript → Ernos transpiler |
-| `src/emit_c.rs` | 569 | Ernos → C emitter |
-| `src/emit_js.rs` | 622 | Ernos → JavaScript emitter (enums → ES classes, trait-impl dispatch) |
-| `src/emit_python.rs` | 640 | Ernos → Python emitter |
+| `src/emit_c.rs` | 575 | Ernos → C emitter |
+| `src/emit_js.rs` | 628 | Ernos → JavaScript emitter (enums → ES classes, trait-impl dispatch) |
+| `src/emit_python.rs` | 646 | Ernos → Python emitter |
 | `src/arm64.rs` | 264 | ARM64 machine-code encoder |
-| `src/ast.rs` | 198 | Shared abstract syntax tree definitions |
+| `src/ast.rs` | 199 | Shared abstract syntax tree definitions |
 | `src/token.rs` | 105 | Token and source-span definitions |
-| **Total** | **30,258** | |
+| **Total** | **30,785** | |
 
 ### Shared C runtime — one source of truth, embedded by both compilers
 
 | File | Lines | Description |
 |------|-------|-------------|
-| `runtime/ep_runtime.c` | 4,843 | Generational GC (precise STW + conservative stack scan, write barrier, OOM-guarded allocators), pointer-safe object accessors, coroutine/`EpFuture` scheduler, TCP/HTTP, SQLite, crypto, FFI |
-| `runtime/ep_builtins.c` | 234 | Builtin registration glue |
+| `runtime/ep_runtime.c` | 5,092 | Generational GC (precise STW + conservative stack scan, `EP_OBJ_ENUM`/`EP_OBJ_CLOSURE` tracing, write barriers, OOM-guarded allocators), pointer-safe object accessors, coroutine/`EpFuture` scheduler, TCP/HTTP, SQLite, pure-C SHA-256/MD5/HMAC, FFI |
+| `runtime/ep_builtins.c` | 235 | Builtin registration glue |
 
 The reference compiler embeds this via `include_str!`; the self-hosted compiler embeds the **byte-for-byte same source** through the generated `ep_runtime_gen.ep` (regenerate with `tools/gen_runtime_ep.ep`). Both compilers therefore emit the identical GC, accessors, and allocators — there is no "runtime drift" between them.
 
@@ -389,17 +389,17 @@ The reference compiler embeds this via `include_str!`; the self-hosted compiler 
 
 This is the part most languages never finish. Ernos does — and proves it on every commit.
 
-### The self-hosted compiler (`epc`) — written in Ernos, ~7,100 source lines plus generated runtime
+### The self-hosted compiler (`epc`) — written in Ernos, ~8,000 source lines plus generated runtime
 
 | File | Lines | Description |
 |------|-------|-------------|
-| `ep_lexer.ep` | 817 | Lexer — indentation, f-string desugaring, English keyword aliases |
-| `ep_parser.ep` | 1,500 | Parser — full grammar, `import "x" as alias`, traits, enums, closures |
-| `ep_check.ep` | 405 | Semantic checker — reserved-name shadowing, Send-safety, list homogeneity, **enum-variant field-type checking** |
-| `ep_optimizer.ep` | 122 | Constant folding + dead-code elimination |
-| `ep_codegen.ep` | 3,864 | C code generator — closures, floats, traits, iterator protocol, `try`/Result, coroutine async, globals |
-| `epc.ep` | 377 | Compiler driver — module flattening, aliased imports, `check`/`format`/`repl`/`doc` subcommands |
-| `ep_runtime_gen.ep` | 5,259 | Generated: emits the shared C runtime verbatim |
+| `ep_lexer.ep` | 835 | Lexer — indentation, f-string desugaring, scientific floats, English keyword aliases |
+| `ep_parser.ep` | 1,510 | Parser — full grammar, `import "x" as alias`, traits, enums, closures, unary negation |
+| `ep_check.ep` | 695 | Semantic checker — reserved-name shadowing, Send-safety (borrows & borrow vars), iterator invalidation, list homogeneity, variable/return/argument/enum-variant type checking |
+| `ep_optimizer.ep` | 132 | Integer literal constant folding (overflow-guarded) |
+| `ep_codegen.ep` | 4,388 | C code generator — closures, IEEE-754 floats, traits, iterator protocol, `try`/Result, coroutine async, GC-rooted temporaries, globals |
+| `epc.ep` | 396 | Compiler driver — module flattening, canonical `realpath` import deduplication, aliased imports, `-O2` builds, `test`/`check` subcommands |
+| `ep_runtime_gen.ep` | 5,514 | Generated: emits the shared C runtime verbatim |
 
 The self-hosted pipeline is a full `lex → parse → **check** → **optimize** → codegen`, not just a lex/parse/emit skeleton.
 
@@ -407,15 +407,17 @@ The self-hosted pipeline is a full `lex → parse → **check** → **optimize**
 
 | Gate | Result | Verified by |
 |------|--------|-------------|
+| Rust unit tests | **49 / 49** | `cargo test --release` |
 | Reference-compiler suite | **84 / 84** | `./run_tests.sh` |
 | Self-hosted parity (runnable programs `epc` compiles + runs correctly) | **55 / 55** | `bash tests/run_epc_parity.sh` |
 | Compile-error gate (programs `epc`'s checker must reject) | **12 / 12**, 0 wrongly accepted | `bash tests/run_epc_parity.sh` |
 | Differential suite (both compilers agree on 43 adversarial programs) | **43 / 43** | `bash tests/run_differential.sh` |
+| ASan/UBSan adversarial audit probes (both compilers, memory + type + optimizer + runtime) | **25 / 25** | `bash tests/run_audit_probes.sh` |
 | 3-stage self-compilation fixpoint (`gen2 == gen3`, byte-identical) | **OK** | `bash tests/run_fixpoint.sh` |
 | Rust-free, clang-only bootstrap → recompile → fixpoint → full suite | **OK** | `bash bootstrap/verify.sh` |
 | Cargo build warnings | **0** | `cargo build --release` |
 
-The self-hosted checker is memory-safe under AddressSanitizer under **both** the Rust-built and the clang-built `epc` — the enum field-type pass, the last feature to land, was hardened against two distinct use-after-free classes (an aliased-sublist local and an unsound list-reassignment free) before it was accepted.
+Both compilers are verified under AddressSanitizer + UndefinedBehaviorSanitizer via `tests/run_audit_probes.sh` (covering GC tracing of structs, enums, closures, and multi-argument calls; IEEE-754 float comparisons and `-0.0`; optimizer side-effect and global-variable safety; compile-time ownership, borrow, Send, and type rejections; JSON/map/crypto/static-server hardening; and `realpath` import canonicalization).
 
 ### Fully self-contained bootstrap — no Rust required
 
@@ -440,13 +442,17 @@ The Rust compiler builds the same self-hosted compiler and remains the home of t
 ## The Test Matrix
 
 ```bash
-./run_tests.sh                 # reference (Rust) compiler:      84/84
-bash tests/run_epc_parity.sh   # self-hosted: 55/55 runnable + 12/12 rejections
-bash tests/run_differential.sh # both compilers agree on 43 adversarial programs
-bash tests/run_native_gate.sh  # native backend smoke + safety rejection
-bash tests/run_check_gate.sh   # check-only ownership parity
-bash tests/run_fixpoint.sh     # 3-stage byte-identical fixpoint
-bash bootstrap/verify.sh       # clang-only, Rust-free end-to-end proof
+cargo test --release             # Rust unit tests:                49/49
+./run_tests.sh                   # reference (Rust) compiler:      84/84
+bash tests/run_epc_parity.sh     # self-hosted: 55/55 runnable + 12/12 rejections
+bash tests/run_differential.sh   # both compilers agree on 43 adversarial programs
+bash tests/run_audit_probes.sh   # 25/25 ASan/UBSan adversarial probes (ernos + epc)
+bash tests/run_stdlib_gate.sh    # stdlib coherence + all linkable modules
+bash tests/run_key_input_gate.sh # piped raw-keyboard + terminal size parity
+bash tests/run_native_gate.sh    # native backend smoke + safety rejection
+bash tests/run_check_gate.sh     # check-only ownership parity
+bash tests/run_fixpoint.sh       # 3-stage byte-identical fixpoint
+bash bootstrap/verify.sh         # clang-only, Rust-free end-to-end proof
 ```
 
 Every one of the 67 primary programs in `tests/` (55 runnable + 12 compile-error) is exercised by **both** compilers. The reference suite also runs 6 conformance and 11 forensic programs for 84 total cases. `tests/differential/` holds 43 adversarial programs (operator precedence, GC stress, closure corner cases, type-safety probes) on which the two compilers' compiled binaries must produce byte-identical output. Conformance tests live in [`conformance/`](conformance/); the formal grammar and type/memory/concurrency rules are in [`spec/ernos-spec.md`](spec/ernos-spec.md).

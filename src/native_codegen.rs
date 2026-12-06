@@ -601,6 +601,11 @@ impl NativeCodegen {
                 self.emit(&format!("    cset {}, eq", dest));
             }
 
+            ExprNode::UnaryNeg(inner) => {
+                self.gen_expr(inner, dest, frame_size)?;
+                self.emit(&format!("    neg {}, {}", dest, dest));
+            }
+
             ExprNode::BoolLiteral(b) => {
                 self.emit(&format!("    mov {}, #{}", dest, if *b { 1 } else { 0 }));
             }

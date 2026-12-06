@@ -74,6 +74,7 @@ pub enum ExprNode {
     EnumCreate(String, String, Vec<Expr>),
     MethodCall(Box<Expr>, String, Vec<Expr>),
     UnaryNot(Box<Expr>),
+    UnaryNeg(Box<Expr>),
     TryExpr(Box<Expr>),
     Closure(Vec<String>, Vec<Stmt>),
     Await(Box<Expr>),

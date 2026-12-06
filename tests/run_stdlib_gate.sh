@@ -75,8 +75,6 @@ for f in stdlib/*.ep; do
       probe_lib -lraylib || { skip_link="$skip_link $m(no-raylib)"; continue; } ;;
     sql)
       probe_lib -lsqlite3 || { skip_link="$skip_link $m(no-sqlite3)"; continue; } ;;
-    crypto)
-      probe_lib -L/opt/homebrew/opt/openssl/lib -lcrypto || { skip_link="$skip_link $m(no-libcrypto)"; continue; } ;;
   esac
   link_modules="$link_modules $m"
 done

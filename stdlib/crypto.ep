@@ -1,10 +1,9 @@
-# ErnosPlain OpenSSL Cryptography Wrapper Standard Library
+# ErnosPlain Self-Contained Cryptography Standard Library (built-in C runtime SHA-256 / MD5 / HMAC-SHA256)
 
 import "string"
 
-external define SHA256 with data and len and hash_dest
-external define MD5 with data and len and hash_dest
-external define get_list_data_ptr with list
+external define ep_sha256 with data
+external define ep_md5 with data
 
 define byte_to_hex with b:
     set val to b
@@ -29,56 +28,28 @@ define byte_to_hex with b:
     return string_from_list(lst)
 
 define get_byte with val and idx:
+    # Euclidean division by 256 extracts the exact unsigned byte in two's
+    # complement for all 64-bit signed values (including negative numbers).
     set temp to val
     set count to idx
     repeat while count > 0:
-        set temp to temp / 256
+        set q to temp / 256
+        set r to temp - (q * 256)
+        if r < 0:
+            set q to q - 1
+        set temp to q
         set count to count - 1
-    return temp - (temp / 256 * 256)
+    set q_last to temp / 256
+    set r_last to temp - (q_last * 256)
+    if r_last < 0:
+        set r_last to r_last + 256
+    return r_last
 
 define crypto_sha256 with s:
-    set len to string_length(s)
-    set hash_list to create_list()
-    set ok to append_list(hash_list and 0)
-    set ok to append_list(hash_list and 0)
-    set ok to append_list(hash_list and 0)
-    set ok to append_list(hash_list and 0)
-    
-    set hash_ptr to get_list_data_ptr(hash_list)
-    set dummy to SHA256(str_to_ptr(s) and len and hash_ptr)
-    
-    set hex_res to ""
-    set word_idx to 0
-    repeat while word_idx < 4:
-        set val to get_list(hash_list and word_idx)
-        set byte_idx to 0
-        repeat while byte_idx < 8:
-            set b to get_byte(val and byte_idx)
-            set hex_res to concat(hex_res and byte_to_hex(b))
-            set byte_idx to byte_idx + 1
-        set word_idx to word_idx + 1
-    return hex_res
+    return ep_sha256(s)
 
 define crypto_md5 with s:
-    set len to string_length(s)
-    set hash_list to create_list()
-    set ok to append_list(hash_list and 0)
-    set ok to append_list(hash_list and 0)
-    
-    set hash_ptr to get_list_data_ptr(hash_list)
-    set dummy to MD5(str_to_ptr(s) and len and hash_ptr)
-    
-    set hex_res to ""
-    set word_idx to 0
-    repeat while word_idx < 2:
-        set val to get_list(hash_list and word_idx)
-        set byte_idx to 0
-        repeat while byte_idx < 8:
-            set b to get_byte(val and byte_idx)
-            set hex_res to concat(hex_res and byte_to_hex(b))
-            set byte_idx to byte_idx + 1
-        set word_idx to word_idx + 1
-    return hex_res
+    return ep_md5(s)
 
 # ---- Base64 ----
 

@@ -344,20 +344,14 @@ fn unify(subst: &mut Substitution, t1: &MonoType, t2: &MonoType, span: Span) -> 
         // Str and DynStr are compatible (string coercion)
         (MonoType::Str, MonoType::DynStr) | (MonoType::DynStr, MonoType::Str) => Ok(()),
         
-        // Int and Float mixed arithmetic promotion
-        (MonoType::Int, MonoType::Float) | (MonoType::Float, MonoType::Int) => Ok(()),
-        
         // Int and Bool are compatible (ErnosPlain uses int for booleans)
         (MonoType::Int, MonoType::Bool) | (MonoType::Bool, MonoType::Int) => Ok(()),
 
-        // NOTE: Int ↔ Str/DynStr coercion is intentionally NOT here.
-        // It must stay removed so double("hello") fails at the call site.
-        // The self-hosted compiler's string-as-int pattern (+ 0 cast) is
-        // handled by allowing Str/DynStr in the arithmetic addition check.
-
-        // Int ↔ List coercion: lists are pointers (long long) at runtime.
-        // The self-hosted compiler stores list handles in other lists.
-        (MonoType::Int, MonoType::List(_)) | (MonoType::List(_), MonoType::Int) => Ok(()),
+        // NOTE: Int ↔ Float and Int ↔ List coercions are intentionally NOT here:
+        // Float is IEEE-754 bit-punned inside long long (passing Int as Float
+        // produces denormal garbage), and List is a heap EpList* (passing Int
+        // as List segfaults). Mixed Int/Float arithmetic & comparison are
+        // explicitly widened by codegen instead.
 
         // Type variable binding
         (MonoType::Var(id), _) => subst.bind(*id, &t2),
@@ -588,14 +582,14 @@ impl TypeChecker {
     }
 
     /// Convert a TypeAnnotation (from the AST) to a MonoType
-    fn annotation_to_mono(&self, ann: &TypeAnnotation) -> MonoType {
+    fn annotation_to_mono(&mut self, ann: &TypeAnnotation) -> MonoType {
         match ann {
             TypeAnnotation::Int => MonoType::Int,
             TypeAnnotation::Float => MonoType::Float,
             TypeAnnotation::Bool => MonoType::Bool,
             TypeAnnotation::Str => MonoType::Str,
             TypeAnnotation::DynStr => MonoType::DynStr,
-            TypeAnnotation::List => MonoType::List(Box::new(self.fresh_var_immut())),
+            TypeAnnotation::List => MonoType::List(Box::new(self.fresh_var())),
             TypeAnnotation::UserDefined(name) => {
                 if name == "Any" {
                     MonoType::Any
@@ -614,11 +608,6 @@ impl TypeChecker {
                 }
             }
         }
-    }
-
-    // Immutable version for use inside &self methods
-    fn fresh_var_immut(&self) -> MonoType {
-        MonoType::Var(self.next_var) // Not ideal but the var won't collide if we're careful
     }
 
     /// Record an error without stopping
@@ -850,11 +839,12 @@ impl TypeChecker {
         self.func_types.insert("read_key".into(), (vec![], MonoType::Int));
         self.func_types.insert("terminal_columns".into(), (vec![], MonoType::Int));
         self.func_types.insert("terminal_rows".into(), (vec![], MonoType::Int));
+        self.func_types.insert("ep_realpath".into(), (vec![MonoType::Str], MonoType::DynStr));
 
         // Concurrency
         self.func_types.insert("create_channel".into(), (vec![], MonoType::Int));
-        self.func_types.insert("send_channel".into(), (vec![MonoType::Int, MonoType::Int], MonoType::Unit));
-        self.func_types.insert("recv_channel".into(), (vec![MonoType::Int], MonoType::Int));
+        self.func_types.insert("send_channel".into(), (vec![MonoType::Int, MonoType::Any], MonoType::Unit));
+        self.func_types.insert("recv_channel".into(), (vec![MonoType::Int], MonoType::Any));
 
         // List operations (continued)
         let v9 = self.fresh_var();
@@ -863,13 +853,13 @@ impl TypeChecker {
         // Map operations
         let v10 = self.fresh_var();
         self.func_types.insert("create_map".into(), (vec![], v10));
-        self.func_types.insert("map_insert".into(), (vec![MonoType::Int, MonoType::Int, MonoType::Int], MonoType::Int));
-        self.func_types.insert("map_set_str".into(), (vec![MonoType::Int, MonoType::Str, MonoType::Int], MonoType::Int));
-        self.func_types.insert("map_get_val".into(), (vec![MonoType::Int, MonoType::Int], MonoType::Any));
+        self.func_types.insert("map_insert".into(), (vec![MonoType::Int, MonoType::Any, MonoType::Any], MonoType::Int));
+        self.func_types.insert("map_set_str".into(), (vec![MonoType::Int, MonoType::Str, MonoType::Any], MonoType::Int));
+        self.func_types.insert("map_get_val".into(), (vec![MonoType::Int, MonoType::Any], MonoType::Any));
         self.func_types.insert("map_get_str".into(), (vec![MonoType::Int, MonoType::Str], MonoType::Any));
         let v11 = self.fresh_var();
         self.func_types.insert("map_keys".into(), (vec![MonoType::Int], MonoType::List(Box::new(v11))));
-        self.func_types.insert("map_has_key".into(), (vec![MonoType::Int, MonoType::Int], MonoType::Int));
+        self.func_types.insert("map_has_key".into(), (vec![MonoType::Int, MonoType::Any], MonoType::Int));
 
         // String operations (continued)
         self.func_types.insert("string_upper".into(), (vec![MonoType::Str], MonoType::DynStr));
@@ -934,7 +924,7 @@ impl TypeChecker {
         self.func_types.insert("display".into(), (vec![MonoType::Int], MonoType::Unit));
         self.func_types.insert("display_string".into(), (vec![MonoType::Str], MonoType::Unit));
         self.func_types.insert("screen_write".into(), (vec![MonoType::Str], MonoType::Int));
-        self.func_types.insert("ep_auto_to_string".into(), (vec![MonoType::Int], MonoType::DynStr));
+        self.func_types.insert("ep_auto_to_string".into(), (vec![MonoType::Any], MonoType::DynStr));
         self.func_types.insert("ep_float_to_string".into(), (vec![MonoType::Any], MonoType::DynStr));
 
         // Memory management
@@ -965,7 +955,8 @@ impl TypeChecker {
 
         self.func_types.insert("channel_has_data".into(), (vec![MonoType::Int], MonoType::Int));
         self.func_types.insert("channel_try_recv".into(), (vec![MonoType::Int], MonoType::Int));
-        self.func_types.insert("channel_select".into(), (vec![MonoType::Int, MonoType::Int], MonoType::Int));
+        let v_cs = self.fresh_var();
+        self.func_types.insert("channel_select".into(), (vec![MonoType::List(Box::new(v_cs)), MonoType::Int], MonoType::Int));
 
         // Structured Concurrency
         self.func_types.insert("create_task_group".into(), (vec![], MonoType::Int));
@@ -1154,7 +1145,7 @@ impl TypeChecker {
                     continue;
                 }
 
-                // Check parameter count matches
+                // Check parameter count and annotated signature compatibility
                 if let Some(func) = ti.methods.iter().find(|f| f.name == *method_name) {
                     if func.params.len() != expected_params.len() {
                         self.error(
@@ -1163,6 +1154,33 @@ impl TypeChecker {
                                 ti.for_type, func.params.len()),
                             Span::default(),
                         );
+                    } else if let Some((impl_params, impl_ret)) = self.method_types.get(&(ti.for_type.clone(), method_name.clone())).cloned() {
+                        for (idx, (exp_p, imp_p)) in expected_params.iter().zip(impl_params.iter()).enumerate() {
+                            if !matches!(exp_p, MonoType::Var(_) | MonoType::Any)
+                                && !matches!(imp_p, MonoType::Var(_) | MonoType::Any)
+                                && unify(&mut self.subst, exp_p, imp_p, Span::default()).is_err()
+                            {
+                                self.error(
+                                    format!("Method '{}' in trait '{}' parameter {}: expected {}, found {}",
+                                        method_name, ti.trait_name, idx + 1,
+                                        self.subst.apply(exp_p).display_name(),
+                                        self.subst.apply(imp_p).display_name()),
+                                    Span::default(),
+                                );
+                            }
+                        }
+                        if !matches!(_expected_ret, MonoType::Unit | MonoType::Var(_) | MonoType::Any)
+                            && !matches!(impl_ret, MonoType::Var(_) | MonoType::Any)
+                            && unify(&mut self.subst, _expected_ret, &impl_ret, Span::default()).is_err()
+                        {
+                            self.error(
+                                format!("Method '{}' in trait '{}' return type: expected {}, found {}",
+                                    method_name, ti.trait_name,
+                                    self.subst.apply(_expected_ret).display_name(),
+                                    self.subst.apply(&impl_ret).display_name()),
+                                Span::default(),
+                            );
+                        }
                     }
                 }
             }
@@ -1304,49 +1322,35 @@ impl TypeChecker {
                 let ret_type = self.check_expr(expr);
                 // Enforce the declared return type when the function annotates one.
                 if let Some(declared) = self.current_return_type.clone() {
-                    // A literal of a plainly wrong primitive type is never
-                    // runtime-safe (a Str literal returned as Int prints a pointer):
-                    // reject it outright. Everything subtler stays a warning below
-                    // (the `return 0` null idiom, unresolved inference vars, etc.).
-                    let literal_conflict = match (&expr.node, &declared) {
-                        (ExprNode::StringLiteral(_), MonoType::Int)
-                        | (ExprNode::StringLiteral(_), MonoType::Float)
-                        | (ExprNode::StringLiteral(_), MonoType::Bool)
-                        | (ExprNode::FloatLiteral(_), MonoType::Str)
-                        | (ExprNode::BoolLiteral(_), MonoType::Str) => true,
-                        (ExprNode::Integer(n), MonoType::Str) => *n != 0, // 0 = null idiom
-                        _ => false,
-                    };
-                    if literal_conflict {
-                        let found = self.subst.apply(&ret_type);
-                        let expected = self.subst.apply(&declared);
-                        self.error_with_hint(
-                            format!(
-                                "Return type mismatch: function is declared to return {} but this returns {}",
-                                expected.display_name(), found.display_name()
-                            ),
-                            stmt.span,
-                            format!("Return a {} value, or change the function's declared return type.", expected.display_name()),
+                    let is_null_zero_idiom = matches!(expr.node, ExprNode::Integer(0))
+                        && matches!(
+                            self.subst.apply(&declared),
+                            MonoType::Str | MonoType::DynStr | MonoType::Struct(_, _) | MonoType::Enum(_, _) | MonoType::List(_)
                         );
-                    } else if unify(&mut self.subst, &ret_type, &declared, stmt.span).is_err() {
+                    if !is_null_zero_idiom && unify(&mut self.subst, &ret_type, &declared, stmt.span).is_err() {
                         let found = self.subst.apply(&ret_type);
                         let expected = self.subst.apply(&declared);
-                        // Downgraded from a hard error to a warning: the codegen
-                        // backend represents Int, Map, List, Str and friends all as
-                        // `long long`, so a declared-vs-returned type mismatch (e.g.
-                        // `return 0` as a null where a Map is declared, or an
-                        // as-yet-unresolved inference variable) is runtime-safe and
-                        // must not block compilation. Whole-program inference order
-                        // also made these non-deterministic. Kept as a warning so the
-                        // signal is preserved without rejecting valid, runnable code.
-                        self.warnings.push(TypeError::with_hint(
-                            format!(
-                                "Return type mismatch: function is declared to return {} but this returns {}",
-                                expected.display_name(), found.display_name()
-                            ),
-                            stmt.span,
-                            format!("Return a {} value, or change the function's declared return type.", expected.display_name()),
-                        ));
+                        if !matches!(found, MonoType::Var(_) | MonoType::Any | MonoType::Never)
+                            && !matches!(expected, MonoType::Var(_) | MonoType::Any)
+                        {
+                            self.error_with_hint(
+                                format!(
+                                    "Return type mismatch: function is declared to return {} but this returns {}",
+                                    expected.display_name(), found.display_name()
+                                ),
+                                stmt.span,
+                                format!("Return a {} value, or change the function's declared return type.", expected.display_name()),
+                            );
+                        } else {
+                            self.warnings.push(TypeError::with_hint(
+                                format!(
+                                    "Return type mismatch: function is declared to return {} but this returns {}",
+                                    expected.display_name(), found.display_name()
+                                ),
+                                stmt.span,
+                                format!("Return a {} value, or change the function's declared return type.", expected.display_name()),
+                            ));
+                        }
                     }
                 }
             }
@@ -1584,20 +1588,24 @@ impl TypeChecker {
                 let lt_r = self.subst.apply(&lt);
                 let rt_r = self.subst.apply(&rt);
                 
-                // Numeric promotion
+                // Numeric promotion (mixed Int/Float allowed here because codegen
+                // explicitly widens the Int operand via `(double)`).
                 if lt_r == MonoType::Float || rt_r == MonoType::Float {
-                    // Unify both with Float
-                    if let Err(_) = unify(&mut self.subst, &lt, &MonoType::Float, expr.span) {
-                        self.error(
-                            format!("Left operand of arithmetic must be numeric, found {}", self.subst.apply(&lt).display_name()),
-                            left.span,
-                        );
+                    if !matches!(lt_r, MonoType::Int | MonoType::Bool | MonoType::Any) {
+                        if let Err(_) = unify(&mut self.subst, &lt, &MonoType::Float, expr.span) {
+                            self.error(
+                                format!("Left operand of arithmetic must be numeric, found {}", self.subst.apply(&lt).display_name()),
+                                left.span,
+                            );
+                        }
                     }
-                    if let Err(_) = unify(&mut self.subst, &rt, &MonoType::Float, expr.span) {
-                        self.error(
-                            format!("Right operand of arithmetic must be numeric, found {}", self.subst.apply(&rt).display_name()),
-                            right.span,
-                        );
+                    if !matches!(rt_r, MonoType::Int | MonoType::Bool | MonoType::Any) {
+                        if let Err(_) = unify(&mut self.subst, &rt, &MonoType::Float, expr.span) {
+                            self.error(
+                                format!("Right operand of arithmetic must be numeric, found {}", self.subst.apply(&rt).display_name()),
+                                right.span,
+                            );
+                        }
                     }
                     MonoType::Float
                 } else {
@@ -1785,8 +1793,21 @@ impl TypeChecker {
                                     fexpr.span,
                                 );
                             }
+                        } else {
+                            self.error(
+                                format!("Struct '{}' has no field '{}'", struct_name, fname),
+                                fexpr.span,
+                            );
                         }
                     }
+                } else {
+                    for (_, fexpr) in field_exprs {
+                        let _ = self.check_expr(fexpr);
+                    }
+                    self.error(
+                        format!("Unknown struct '{}'", struct_name),
+                        expr.span,
+                    );
                 }
                 MonoType::Struct(struct_name.clone(), vec![])
             }
@@ -1840,13 +1861,41 @@ impl TypeChecker {
                 let obj_type = self.check_expr(obj);
                 let resolved = self.subst.apply(&obj_type);
                 
-                for arg in args {
-                    let _t = self.check_expr(arg);
-                }
+                let arg_types: Vec<MonoType> = args.iter().map(|arg| self.check_expr(arg)).collect();
                 
-                if let MonoType::Struct(struct_name, _) = &resolved {
-                    if let Some((_, ret_type)) = self.method_types.get(&(struct_name.clone(), method_name.clone())).cloned() {
+                let receiver_name = match &resolved {
+                    MonoType::Struct(s, _) => Some(s.clone()),
+                    MonoType::Enum(e, _) => Some(e.clone()),
+                    _ => None,
+                };
+                if let Some(type_name) = receiver_name {
+                    if let Some((param_types_raw, ret_type_raw)) = self.method_types.get(&(type_name.clone(), method_name.clone())).cloned() {
+                        let (param_types, ret_type) = self.instantiate(&param_types_raw, &ret_type_raw);
+                        if arg_types.len() != param_types.len() {
+                            self.error(
+                                format!("Method '{}.{}' expects {} argument(s), got {}",
+                                    type_name, method_name, param_types.len(), arg_types.len()),
+                                expr.span,
+                            );
+                        } else {
+                            for (i, (arg_t, param_t)) in arg_types.iter().zip(param_types.iter()).enumerate() {
+                                if unify(&mut self.subst, arg_t, param_t, expr.span).is_err() {
+                                    self.error(
+                                        format!("Argument {} of '{}.{}': expected {}, found {}",
+                                            i + 1, type_name, method_name,
+                                            self.subst.apply(param_t).display_name(),
+                                            self.subst.apply(arg_t).display_name()),
+                                        expr.span,
+                                    );
+                                }
+                            }
+                        }
                         return ret_type;
+                    } else {
+                        self.error(
+                            format!("Type '{}' has no method '{}'", type_name, method_name),
+                            expr.span,
+                        );
                     }
                 }
                 self.fresh_var()
@@ -1855,6 +1904,22 @@ impl TypeChecker {
             ExprNode::UnaryNot(inner) => {
                 let _t = self.check_expr(inner);
                 MonoType::Bool
+            }
+
+            ExprNode::UnaryNeg(inner) => {
+                let inner_t = self.check_expr(inner);
+                let resolved = self.subst.apply(&inner_t);
+                if resolved == MonoType::Float {
+                    MonoType::Float
+                } else if matches!(resolved, MonoType::Int | MonoType::Bool | MonoType::Any | MonoType::Var(_)) {
+                    resolved
+                } else {
+                    self.error(
+                        format!("Unary '-' requires numeric operand, found {}", resolved.display_name()),
+                        inner.span,
+                    );
+                    MonoType::Int
+                }
             }
 
             ExprNode::TryExpr(inner) => {

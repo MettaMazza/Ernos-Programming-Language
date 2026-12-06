@@ -60,6 +60,13 @@ typedef int pthread_attr_t;
 #include <sys/random.h>
 #endif
 #include <fcntl.h>
+#if !defined(_WIN32) && !defined(__wasm__)
+#include <spawn.h>
+extern char **environ;
+#endif
+#ifdef __wasm__
+#define __thread
+#endif
 
 /* Cryptographically secure random bytes. Uses the OS CSPRNG: arc4random on
    Apple/BSD, getrandom(2) on Linux (falling back to /dev/urandom), and a
@@ -90,9 +97,9 @@ static void ep_secure_random_bytes(unsigned char* buf, size_t n) {
 #endif
 }
 
-/* Try/catch infrastructure */
-static jmp_buf ep_try_buf;
-static volatile int ep_try_active = 0;
+/* Try/catch infrastructure (thread-local so concurrent threads do not clobber each other) */
+static __thread jmp_buf ep_try_buf;
+static __thread volatile int ep_try_active = 0;
 
 static void ep_signal_handler(int sig) {
     if (ep_try_active) {
@@ -116,7 +123,13 @@ static void ep_signal_handler(int sig) {
         if (f) {
             time_t rawtime;
             time(&rawtime);
-            struct tm * timeinfo = localtime(&rawtime);
+            struct tm tm_buf;
+            struct tm* timeinfo = NULL;
+#ifdef _WIN32
+            if (localtime_s(&tm_buf, &rawtime) == 0) timeinfo = &tm_buf;
+#else
+            timeinfo = localtime_r(&rawtime, &tm_buf);
+#endif
             char time_buf[80];
             if (timeinfo) {
                 strftime(time_buf, sizeof(time_buf), "%Y-%m-%d %H:%M:%S", timeinfo);
@@ -205,7 +218,8 @@ typedef enum {
     EP_OBJ_STRING,
     EP_OBJ_STRUCT,
     EP_OBJ_CLOSURE,
-    EP_OBJ_MAP
+    EP_OBJ_MAP,
+    EP_OBJ_ENUM
 } EpObjKind;
 
 typedef struct EpGCObject {
@@ -890,9 +904,6 @@ static long long ep_gc_remembered_size = 0;
    which caused deadlock under concurrent channel load: thread A held gc_mutex
    and waited for registry_mutex, thread B held registry_mutex and waited for
    gc_mutex. Single lock eliminates the ordering problem. */
-#ifdef __wasm__
-#define __thread
-#endif
 static pthread_mutex_t ep_gc_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /* Stop-the-world coordination. The collector sets ep_gc_stop_requested and, in
@@ -915,10 +926,11 @@ static void (*ep_gc_scan_channels_minor)(void) = NULL;
    GC roots that live outside any function frame. Set by __ep_init_constants. */
 static void (*ep_gc_mark_globals_major)(void) = NULL;
 static void (*ep_gc_mark_globals_minor)(void) = NULL;
-/* Function pointers for map value traversal — set after EpMap is defined.
-   GC mark calls these to recursively mark values stored in maps. */
+/* Function pointers for map value traversal & cleanup — set after EpMap is defined.
+   GC mark/sweep calls these to traverse values and free heap keys cleanly. */
 static void (*ep_gc_mark_map_values)(void* ptr) = NULL;
 static void (*ep_gc_mark_map_values_minor)(void* ptr) = NULL;
+static void (*ep_gc_free_map_entries)(void* ptr) = NULL;
 
 /* Thread registry for GC root scanning in multi-threaded environment */
 #define EP_MAX_THREADS 256
@@ -972,6 +984,14 @@ static void ep_gc_pop_roots(long long count) {
     ep_gc_root_sp -= (int)count;
     if (ep_gc_root_sp < 0) ep_gc_root_sp = 0;
     /* Update the heap-allocated state (clamped to the array bound) */
+    if (ep_thread_slot >= 0 && ep_thread_gc_states[ep_thread_slot]) {
+        ep_thread_gc_states[ep_thread_slot]->sp =
+            (ep_gc_root_sp < EP_GC_MAX_ROOTS) ? ep_gc_root_sp : EP_GC_MAX_ROOTS;
+    }
+}
+static void ep_gc_restore_root_sp(int saved_sp) {
+    if (saved_sp < 0) saved_sp = 0;
+    ep_gc_root_sp = saved_sp;
     if (ep_thread_slot >= 0 && ep_thread_gc_states[ep_thread_slot]) {
         ep_thread_gc_states[ep_thread_slot]->sp =
             (ep_gc_root_sp < EP_GC_MAX_ROOTS) ? ep_gc_root_sp : EP_GC_MAX_ROOTS;
@@ -1188,8 +1208,8 @@ static void ep_gc_table_remove(void* key) {
 
 
 
-/* Register a new GC object */
-static EpGCObject* ep_gc_register(void* ptr, EpObjKind kind) {
+/* Register a new GC object with an explicit traced field count (set atomically under ep_gc_mutex) */
+static EpGCObject* ep_gc_register_fields(void* ptr, EpObjKind kind, long long num_fields) {
     if (!ptr) return NULL;
     pthread_mutex_lock(&ep_gc_mutex);
     ep_gc_park_if_stopped();  /* safepoint: don't allocate/touch the table mid-collection */
@@ -1202,7 +1222,7 @@ static EpGCObject* ep_gc_register(void* ptr, EpObjKind kind) {
     obj->marked = 0;
     obj->ptr = ptr;
     obj->size = 0;
-    obj->num_fields = 0;
+    obj->num_fields = num_fields;
     obj->generation = 0;
     obj->next = ep_gc_head;
     ep_gc_head = obj;
@@ -1211,6 +1231,11 @@ static EpGCObject* ep_gc_register(void* ptr, EpObjKind kind) {
     ep_gc_table_insert(ptr, obj);
     pthread_mutex_unlock(&ep_gc_mutex);
     return obj;
+}
+
+/* Register a new GC object */
+static EpGCObject* ep_gc_register(void* ptr, EpObjKind kind) {
+    return ep_gc_register_fields(ptr, kind, 0);
 }
 
 /* Find GC object by pointer.
@@ -1301,6 +1326,21 @@ static void ep_gc_mark_object(void* ptr) {
                 ep_gc_mark_object((void*)fields[i]);
             }
         }
+    } else if (obj->kind == EP_OBJ_ENUM) {
+        /* Enum layout: fields[0] is tag, fields[1..num_fields] are payload slots */
+        long long* fields = (long long*)ptr;
+        for (long long i = 1; i <= obj->num_fields; i++) {
+            if (fields[i] != 0) {
+                ep_gc_mark_object((void*)fields[i]);
+            }
+        }
+    } else if (obj->kind == EP_OBJ_CLOSURE) {
+        EpClosure* cl = (EpClosure*)ptr;
+        for (long long i = 0; i < obj->num_fields; i++) {
+            if (cl->env[i] != 0) {
+                ep_gc_mark_object((void*)cl->env[i]);
+            }
+        }
     } else if (obj->kind == EP_OBJ_MAP) {
         if (ep_gc_mark_map_values) ep_gc_mark_map_values(ptr);
     }
@@ -1327,6 +1367,20 @@ static void ep_gc_mark_object_minor(void* ptr) {
         for (long long i = 0; i < obj->num_fields; i++) {
             if (fields[i] != 0) {
                 ep_gc_mark_object_minor((void*)fields[i]);
+            }
+        }
+    } else if (obj->kind == EP_OBJ_ENUM) {
+        long long* fields = (long long*)ptr;
+        for (long long i = 1; i <= obj->num_fields; i++) {
+            if (fields[i] != 0) {
+                ep_gc_mark_object_minor((void*)fields[i]);
+            }
+        }
+    } else if (obj->kind == EP_OBJ_CLOSURE) {
+        EpClosure* cl = (EpClosure*)ptr;
+        for (long long i = 0; i < obj->num_fields; i++) {
+            if (cl->env[i] != 0) {
+                ep_gc_mark_object_minor((void*)cl->env[i]);
             }
         }
     } else if (obj->kind == EP_OBJ_MAP) {
@@ -1394,6 +1448,10 @@ static void ep_gc_scan_thread_stacks(void) {
 /* Mark phase: traverse from ALL threads' explicit GC roots.
    Uses the heap-allocated EpThreadGCState instead of raw __thread pointers. */
 static void ep_gc_mark(void) {
+    /* Scan channel buffers BEFORE thread shadow stacks so a receiver popping an
+       object into its shadow root during a blocking region can never slip
+       between the two scans. */
+    if (ep_gc_scan_channels_major) ep_gc_scan_channels_major();
     ep_gc_scan_thread_stacks();  /* conservative C-stack scan of all (parked) threads — major only */
     for (int t = 0; t < ep_num_threads; t++) {
         if (!ep_thread_active[t]) continue;
@@ -1454,8 +1512,6 @@ static void ep_gc_mark(void) {
     }
     /* Mark top-level constant/global variables (roots outside any frame) */
     if (ep_gc_mark_globals_major) ep_gc_mark_globals_major();
-    /* Scan all registered channel buffers — values in-transit have no root */
-    if (ep_gc_scan_channels_major) ep_gc_scan_channels_major();
 }
 
 /* Conservatively scan the CURRENT thread's own live C stack and mark any YOUNG object it
@@ -1496,6 +1552,9 @@ static void ep_gc_scan_own_stack_minor(void) {
 }
 
 static void ep_gc_mark_minor(void) {
+    /* Scan channel buffers BEFORE thread shadow stacks so channel handoffs
+       cannot slip between the two scans. */
+    if (ep_gc_scan_channels_minor) ep_gc_scan_channels_minor();
     /* Conservatively scan our OWN live C stack first, to catch freshly-allocated argument
        temporaries (only on the stack / in registers, not yet on the shadow stack) that a
        minor collection mid-expression would otherwise free. Own-thread only, so race-free. */
@@ -1562,8 +1621,6 @@ static void ep_gc_mark_minor(void) {
     }
     /* Mark top-level constant/global variables (roots outside any frame) */
     if (ep_gc_mark_globals_minor) ep_gc_mark_globals_minor();
-    /* Scan all registered channel buffers — values in-transit have no root */
-    if (ep_gc_scan_channels_minor) ep_gc_scan_channels_minor();
 }
 
 static void ep_gc_sweep_minor(void) {
@@ -1582,15 +1639,18 @@ static void ep_gc_sweep_minor(void) {
                     }
                 } else if (garbage->kind == EP_OBJ_STRING) {
                     free(garbage->ptr);
-                } else if (garbage->kind == EP_OBJ_STRUCT) {
+                } else if (garbage->kind == EP_OBJ_STRUCT || garbage->kind == EP_OBJ_ENUM) {
                     free(garbage->ptr);
                 } else if (garbage->kind == EP_OBJ_CLOSURE) {
                     free(garbage->ptr);
                 } else if (garbage->kind == EP_OBJ_MAP) {
-                    /* EpMap layout: entries*, capacity, size. Free entries then map. */
-                    void** map_fields = (void**)garbage->ptr;
-                    if (map_fields && map_fields[0]) free(map_fields[0]); /* entries */
-                    free(garbage->ptr);
+                    if (ep_gc_free_map_entries) {
+                        ep_gc_free_map_entries(garbage->ptr);
+                    } else {
+                        void** map_fields = (void**)garbage->ptr;
+                        if (map_fields && map_fields[0]) free(map_fields[0]);
+                        free(garbage->ptr);
+                    }
                 }
                 free(garbage);
                 ep_gc_count--;
@@ -1626,14 +1686,18 @@ static void ep_gc_sweep_major(void) {
                 }
             } else if (garbage->kind == EP_OBJ_STRING) {
                 free(garbage->ptr);
-            } else if (garbage->kind == EP_OBJ_STRUCT) {
+            } else if (garbage->kind == EP_OBJ_STRUCT || garbage->kind == EP_OBJ_ENUM) {
                 free(garbage->ptr);
             } else if (garbage->kind == EP_OBJ_CLOSURE) {
                 free(garbage->ptr);
             } else if (garbage->kind == EP_OBJ_MAP) {
-                void** map_fields = (void**)garbage->ptr;
-                if (map_fields && map_fields[0]) free(map_fields[0]);
-                free(garbage->ptr);
+                if (ep_gc_free_map_entries) {
+                    ep_gc_free_map_entries(garbage->ptr);
+                } else {
+                    void** map_fields = (void**)garbage->ptr;
+                    if (map_fields && map_fields[0]) free(map_fields[0]);
+                    free(garbage->ptr);
+                }
             }
             free(garbage);
             ep_gc_count--;
@@ -1803,6 +1867,7 @@ long long channel_has_data(long long chan_ptr);
 long long channel_select(long long channels_list, long long timeout_ms);
 long long ep_auto_to_string(long long val);
 long long ep_float_to_string(long long bits);
+long long ep_realpath(long long path_ptr);
 
 typedef struct EpChannel_ {
     long long* data;
@@ -1884,17 +1949,40 @@ long long create_channel(void) {
     return (long long)chan;
 }
 
+/* Enter/leave a GC-safe blocking region so threads blocked on channel I/O,
+   sleep, or select never stall stop-the-world pauses or mutate roots mid-GC. */
+static void ep_gc_leave_blocking_region(void) {
+    if (ep_thread_slot < 0) return;
+    pthread_mutex_lock(&ep_gc_mutex);
+    while (ep_gc_stop_requested) {
+        pthread_cond_wait(&ep_gc_resume_cond, &ep_gc_mutex);
+    }
+    ep_gc_parked_count--;
+    pthread_mutex_unlock(&ep_gc_mutex);
+}
+
+#define EP_GC_ENTER_BLOCKING_REGION() \
+    jmp_buf _ep_pin_regs; \
+    volatile char _ep_pin_marker; \
+    if (ep_thread_slot >= 0) { \
+        memset(&_ep_pin_regs, 0, sizeof(_ep_pin_regs)); \
+        setjmp(_ep_pin_regs); \
+        pthread_mutex_lock(&ep_gc_mutex); \
+        { char* _a = (char*)(void*)&_ep_pin_marker; char* _b = (char*)(void*)&_ep_pin_regs; \
+          ep_thread_local_top = (void*)((uintptr_t)((_a < _b) ? _a : _b) & ~(uintptr_t)7); } \
+        __sync_synchronize(); \
+        ep_gc_parked_count++; \
+        pthread_mutex_unlock(&ep_gc_mutex); \
+    }
+
 long long send_channel(long long chan_ptr, long long value) {
     EpChannel* chan = (EpChannel*)chan_ptr;
     if (!chan) return 0;
-    /* Suppress GC during channel operations. The blocking condvar wait
-       can interleave with GC mark/sweep on another thread, causing
-       use-after-free when the GC sweeps objects that are live on a
-       thread currently blocked in send/receive. Channel buffers contain
-       raw long long values (not GC-tracked pointers), so suppressing
-       GC here is safe. */
-    int gc_was_enabled = ep_gc_enabled;
-    ep_gc_enabled = 0;
+    /* Keep value rooted on the shadow stack across the blocking wait, and park
+       this thread via the STW blocking-region protocol instead of toggling the
+       global ep_gc_enabled flag. */
+    ep_gc_push_root(&value);
+    EP_GC_ENTER_BLOCKING_REGION();
     ep_mutex_lock(&chan->mutex);
     while (chan->size >= chan->capacity) {
         ep_cond_wait(&chan->cond_send, &chan->mutex);
@@ -1904,26 +1992,29 @@ long long send_channel(long long chan_ptr, long long value) {
     chan->size += 1;
     ep_cond_signal(&chan->cond_recv);
     ep_mutex_unlock(&chan->mutex);
-    ep_gc_enabled = gc_was_enabled;
+    ep_gc_leave_blocking_region();
+    ep_gc_pop_roots(1);
     return value;
 }
 
 long long receive_channel(long long chan_ptr) {
     EpChannel* chan = (EpChannel*)chan_ptr;
     if (!chan) return 0;
-    /* Suppress GC during channel receive — same rationale as send_channel */
-    int gc_was_enabled = ep_gc_enabled;
-    ep_gc_enabled = 0;
+    long long value = 0;
+    ep_gc_push_root(&value);
+    EP_GC_ENTER_BLOCKING_REGION();
     ep_mutex_lock(&chan->mutex);
     while (chan->size <= 0) {
         ep_cond_wait(&chan->cond_recv, &chan->mutex);
     }
-    long long value = chan->data[chan->head];
+    value = chan->data[chan->head];
+    __sync_synchronize(); /* publish shadow-root copy before popping from channel */
     chan->head = (chan->head + 1) % chan->capacity;
     chan->size -= 1;
     ep_cond_signal(&chan->cond_send);
     ep_mutex_unlock(&chan->mutex);
-    ep_gc_enabled = gc_was_enabled;
+    ep_gc_leave_blocking_region();
+    ep_gc_pop_roots(1);
     return value;
 }
 
@@ -1955,18 +2046,6 @@ long long channel_has_data(long long chan_ptr) {
     int has = (chan->size > 0) ? 1 : 0;
     ep_mutex_unlock(&chan->mutex);
     return has;
-}
-
-/* Leave a GC-safe blocking region (see channel_select). If a collection is
-   in progress, wait for it to finish before running mutator code again. */
-static void ep_gc_leave_blocking_region(void) {
-    if (ep_thread_slot < 0) return;
-    pthread_mutex_lock(&ep_gc_mutex);
-    while (ep_gc_stop_requested) {
-        pthread_cond_wait(&ep_gc_resume_cond, &ep_gc_mutex);
-    }
-    ep_gc_parked_count--;
-    pthread_mutex_unlock(&ep_gc_mutex);
 }
 
 // Select: wait for any of N channels to have data, with timeout in ms
@@ -2121,34 +2200,36 @@ long long ep_dlclose(long long handle) {
 }
 #else
 long long ep_net_connect(const char* host, long long port) {
-    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sockfd < 0) return -1;
-    struct hostent* server = gethostbyname(host);
-    if (!server) {
-#ifdef _WIN32
-        closesocket(sockfd);
-#else
-        close(sockfd);
-#endif
+    if (!host) return -1;
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%lld", port);
+    if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
         return -1;
     }
-    struct sockaddr_in serv_addr;
-    memset(&serv_addr, 0, sizeof(serv_addr));
-    serv_addr.sin_family = AF_INET;
-    memcpy(&serv_addr.sin_addr.s_addr, server->h_addr_list[0], server->h_length);
-    serv_addr.sin_port = htons(port);
+    int sockfd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (sockfd < 0) {
+        freeaddrinfo(res);
+        return -1;
+    }
 #ifdef _WIN32
-    if (connect(sockfd, (struct sockaddr*)&serv_addr, sizeof(serv_addr)) < 0) {
+    if (connect(sockfd, res->ai_addr, (int)res->ai_addrlen) < 0) {
+        freeaddrinfo(res);
         closesocket(sockfd);
         return -1;
     }
+    freeaddrinfo(res);
 #else
     // Bounded connect: an unreachable peer must not block ~75s on the OS SYN
     // timeout (this stalled node startup). Non-blocking connect + 5s select, then
     // restore blocking mode for the rest of the session.
     int _ep_flags = fcntl(sockfd, F_GETFL, 0);
     fcntl(sockfd, F_SETFL, _ep_flags | O_NONBLOCK);
-    int _ep_cr = connect(sockfd, (struct sockaddr*)&serv_addr, sizeof(serv_addr));
+    int _ep_cr = connect(sockfd, res->ai_addr, res->ai_addrlen);
+    freeaddrinfo(res);
     if (_ep_cr < 0) {
         if (errno != EINPROGRESS) { close(sockfd); return -1; }
         fd_set _ep_wset; FD_ZERO(&_ep_wset); FD_SET(sockfd, &_ep_wset);
@@ -2252,6 +2333,7 @@ char* ep_net_recv(long long fd, long long max_len) {
 #endif
     if (n < 0) n = 0;
     buf[n] = '\0';
+    ep_gc_register(buf, EP_OBJ_STRING);
     return buf;
 }
 
@@ -2264,11 +2346,14 @@ long long ep_net_close(long long fd) {
 }
 
 long long ep_sleep_ms(long long ms) {
+    if (ms <= 0) return 0;
+    EP_GC_ENTER_BLOCKING_REGION();
 #ifdef _WIN32
     Sleep((DWORD)ms);
 #else
     usleep((useconds_t)(ms * 1000));
 #endif
+    ep_gc_leave_blocking_region();
     return 0;
 }
 
@@ -2277,9 +2362,20 @@ long long ep_system(long long cmd) {
 }
 
 long long ep_play_sound(long long path) {
-    char cmd[512];
-    snprintf(cmd, sizeof(cmd), "afplay '%s' &", (const char*)path);
-    return (long long)system(cmd);
+    const char* p = (const char*)path;
+    if (!p || p[0] == '\0') return -1;
+#ifdef _WIN32
+    (void)p;
+    return -1;
+#else
+    pid_t pid = 0;
+    char* argv[3];
+    argv[0] = (char*)"afplay";
+    argv[1] = (char*)p;
+    argv[2] = NULL;
+    int rc = posix_spawnp(&pid, "afplay", NULL, NULL, argv, environ);
+    return rc == 0 ? 0 : -1;
+#endif
 }
 
 /* ========== Dynamic Library Loading (FFI) ========== */
@@ -2379,6 +2475,16 @@ static inline double ep_ll_to_double(long long v) {
 }
 static inline long long ep_double_to_ll(double v) {
     ep_float_bits u; u.f = v; return u.i;
+}
+static inline long long ep_div(long long a, long long b) {
+    if (b == 0) return 0;
+    if (a == (-9223372036854775807LL - 1LL) && b == -1LL) return (-9223372036854775807LL - 1LL);
+    return a / b;
+}
+static inline long long ep_mod(long long a, long long b) {
+    if (b == 0) return 0;
+    if (a == (-9223372036854775807LL - 1LL) && b == -1LL) return 0;
+    return a % b;
 }
 
 /* Convert between ErnosPlain float representation and raw bits */
@@ -2489,6 +2595,59 @@ static void ep_gc_mark_map_values_minor_impl(void* ptr) {
     }
 }
 
+static void ep_gc_free_map_entries_impl(void* ptr) {
+    EpMap* map = (EpMap*)ptr;
+    if (!map) return;
+    if (map->entries) {
+        for (long long i = 0; i < map->capacity; i++) {
+            if (map->entries[i].used && map->entries[i].key != NULL) {
+                free(map->entries[i].key);
+            }
+        }
+        free(map->entries);
+    }
+    free(map);
+}
+
+/* Safely probe whether a candidate pointer address is readable without faulting. */
+static int ep_safe_probe_byte(uintptr_t addr, unsigned char* out_byte) {
+#if defined(__wasm__)
+    *out_byte = *(const unsigned char*)(void*)addr;
+    return 1;
+#elif defined(_WIN32)
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery((void*)addr, &mbi, sizeof(mbi)) &&
+        mbi.State == MEM_COMMIT &&
+        !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+        *out_byte = *(const unsigned char*)(void*)addr;
+        return 1;
+    }
+    return 0;
+#elif defined(__APPLE__)
+    char probe = 0;
+    vm_size_t sz = 1;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), (mach_vm_address_t)addr, 1, (mach_vm_address_t)&probe, &sz);
+    if (kr == KERN_SUCCESS) {
+        *out_byte = (unsigned char)probe;
+        return 1;
+    }
+    return 0;
+#else
+    static int ep_devnull_fd = -2;
+    if (ep_devnull_fd == -2) {
+        ep_devnull_fd = open("/dev/null", O_WRONLY);
+    }
+    if (ep_devnull_fd >= 0) {
+        ssize_t r = write(ep_devnull_fd, (const void*)addr, 1);
+        if (r == 1) {
+            *out_byte = *(const unsigned char*)(void*)addr;
+            return 1;
+        }
+    }
+    return 0;
+#endif
+}
+
 long long create_map(void) {
     EpMap* map = malloc(sizeof(EpMap));
     if (!map) return 0;
@@ -2526,15 +2685,26 @@ static void map_resize(EpMap* map, long long new_capacity) {
     free(old_entries);
 }
 
-/* Convert a key value to a string — handles both string pointers and integers */
+/* Convert a key value to a string — handles both string pointers and integers safely */
 static const char* ep_map_key_str(long long key_val, char* buf, int bufsize) {
     if (key_val == 0) { buf[0] = '0'; buf[1] = '\0'; return buf; }
-    /* Check if value is in plausible pointer range for a string */
+    /* First check GC registry: known heap strings always stay strings (even if
+       they begin with control bytes like '\t' or '\n'); known non-string GC
+       objects are formatted as integers rather than dereferenced as char*. */
+    EpGCObject* obj = ep_gc_find((void*)key_val);
+    if (obj) {
+        if (obj->kind == EP_OBJ_STRING) return (const char*)(void*)key_val;
+        snprintf(buf, bufsize, "%lld", key_val);
+        return buf;
+    }
+    /* Otherwise safely probe memory before dereferencing (prevents SIGSEGV on
+       integer keys > 0x100000 such as 2000000). */
     if (key_val > 0x100000) {
-        const char* p = (const char*)(void*)key_val;
-        unsigned char first = (unsigned char)*p;
-        if ((first >= 0x20 && first < 0x7F) || first >= 0xC0 || first == 0) {
-            return p; /* valid string pointer */
+        unsigned char first = 0;
+        if (ep_safe_probe_byte((uintptr_t)key_val, &first)) {
+            if ((first >= 0x20 && first < 0x7F) || first >= 0xC0 || first == '\n' || first == '\t' || first == '\r' || first == 0) {
+                return (const char*)(void*)key_val;
+            }
         }
     }
     snprintf(buf, bufsize, "%lld", key_val);
@@ -2638,8 +2808,14 @@ long long map_delete(long long map_ptr, long long key_val) {
                 map->entries[next_h].value = 0;
                 map->entries[next_h].used = 0;
                 map->size--;
-                map_insert(map_ptr, (long long)k, v);
-                free(k);
+                unsigned long rh = hash_string(k) % map->capacity;
+                while (map->entries[rh].used) {
+                    rh = (rh + 1) % map->capacity;
+                }
+                map->entries[rh].key = k;
+                map->entries[rh].value = v;
+                map->entries[rh].used = 1;
+                map->size++;
                 next_h = (next_h + 1) % map->capacity;
             }
             return 1;
@@ -2656,7 +2832,9 @@ long long map_keys(long long map_ptr) {
     long long list = create_list();
     for (long long i = 0; i < map->capacity; i++) {
         if (map->entries[i].used && map->entries[i].key) {
-            append_list(list, (long long)strdup(map->entries[i].key));
+            char* copy = strdup(map->entries[i].key);
+            ep_gc_register(copy, EP_OBJ_STRING);
+            append_list(list, (long long)copy);
         }
     }
     return list;
@@ -2912,22 +3090,32 @@ long long ep_http_request(long long method_val, long long url_val, long long hea
         *colon = '\0';
         port = atoi(colon + 1);
     }
-    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sockfd < 0) return (long long)strdup("Error: socket creation failed");
-    struct hostent* server = gethostbyname(host);
-    if (!server) {
-        close(sockfd);
-        return (long long)strdup("Error: host resolution failed");
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", port);
+    if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+        char* err = strdup("Error: host resolution failed");
+        ep_gc_register(err, EP_OBJ_STRING);
+        return (long long)err;
     }
-    struct sockaddr_in serv_addr;
-    memset(&serv_addr, 0, sizeof(serv_addr));
-    serv_addr.sin_family = AF_INET;
-    memcpy(&serv_addr.sin_addr.s_addr, server->h_addr_list[0], server->h_length);
-    serv_addr.sin_port = htons(port);
-    if (connect(sockfd, (struct sockaddr*)&serv_addr, sizeof(serv_addr)) < 0) {
-        close(sockfd);
-        return (long long)strdup("Error: connection failed");
+    int sockfd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (sockfd < 0) {
+        freeaddrinfo(res);
+        char* err = strdup("Error: socket creation failed");
+        ep_gc_register(err, EP_OBJ_STRING);
+        return (long long)err;
     }
+    if (connect(sockfd, res->ai_addr, res->ai_addrlen) < 0) {
+        freeaddrinfo(res);
+        close(sockfd);
+        char* err = strdup("Error: connection failed");
+        ep_gc_register(err, EP_OBJ_STRING);
+        return (long long)err;
+    }
+    freeaddrinfo(res);
     char req[4096];
     size_t body_len = body ? strlen(body) : 0;
     int req_len = snprintf(req, sizeof(req),
@@ -2938,14 +3126,25 @@ long long ep_http_request(long long method_val, long long url_val, long long hea
         "%s%s"
         "\r\n",
         method, path, host, body_len, headers ? headers : "", (headers && strlen(headers) > 0 && headers[strlen(headers)-1] != '\n') ? "\r\n" : "");
-    if (send(sockfd, req, req_len, 0) < 0) {
+    if (req_len < 0) {
         close(sockfd);
-        return (long long)strdup("Error: send failed");
+        char* err = strdup("Error: request formatting failed");
+        ep_gc_register(err, EP_OBJ_STRING);
+        return (long long)err;
+    }
+    size_t send_len = (size_t)req_len < sizeof(req) ? (size_t)req_len : (sizeof(req) - 1);
+    if (send(sockfd, req, send_len, 0) < 0) {
+        close(sockfd);
+        char* err = strdup("Error: send failed");
+        ep_gc_register(err, EP_OBJ_STRING);
+        return (long long)err;
     }
     if (body_len > 0) {
         if (send(sockfd, body, body_len, 0) < 0) {
             close(sockfd);
-            return (long long)strdup("Error: send body failed");
+            char* err = strdup("Error: send body failed");
+            ep_gc_register(err, EP_OBJ_STRING);
+            return (long long)err;
         }
     }
     size_t resp_cap = 4096;
@@ -2953,7 +3152,9 @@ long long ep_http_request(long long method_val, long long url_val, long long hea
     char* resp = malloc(resp_cap);
     if (!resp) {
         close(sockfd);
-        return (long long)strdup("");
+        char* empty = strdup("");
+        ep_gc_register(empty, EP_OBJ_STRING);
+        return (long long)empty;
     }
     char recv_buf[4096];
     ssize_t n;
@@ -2964,7 +3165,9 @@ long long ep_http_request(long long method_val, long long url_val, long long hea
             if (!new_resp) {
                 free(resp);
                 close(sockfd);
-                return (long long)strdup("Error: memory allocation failed");
+                char* err = strdup("Error: memory allocation failed");
+                ep_gc_register(err, EP_OBJ_STRING);
+                return (long long)err;
             }
             resp = new_resp;
         }
@@ -2979,8 +3182,10 @@ long long ep_http_request(long long method_val, long long url_val, long long hea
         http_body += 4;
         char* result = strdup(http_body);
         free(resp);
+        ep_gc_register(result, EP_OBJ_STRING);
         return (long long)result;
     }
+    ep_gc_register(resp, EP_OBJ_STRING);
     return (long long)resp;
 }
 #endif
@@ -3088,6 +3293,7 @@ char* ep_sha256(const char* s) {
             snprintf(result + (i * 2), 3, "%02x", hash[i]);
         }
         result[64] = '\0';
+        ep_gc_register(result, EP_OBJ_STRING);
     }
     return result;
 }
@@ -3143,6 +3349,7 @@ long long ep_hmac_sha256(long long key_ptr, long long key_len, long long msg_ptr
             snprintf(out + (i * 2), 3, "%02x", mac[i]);
         }
         out[64] = '\0';
+        ep_gc_register(out, EP_OBJ_STRING);
     }
     return (long long)out;
 }
@@ -3261,6 +3468,7 @@ char* ep_md5(const char* s) {
             snprintf(result + (i * 2), 3, "%02x", hash[i]);
         }
         result[32] = '\0';
+        ep_gc_register(result, EP_OBJ_STRING);
     }
     return result;
 }
@@ -3277,10 +3485,23 @@ char* read_file_content(const char* filepath) {
         ep_gc_register(empty, EP_OBJ_STRING);
         return empty;
     }
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        char* empty = malloc(1);
+        if (empty) empty[0] = '\0';
+        ep_gc_register(empty, EP_OBJ_STRING);
+        return empty;
+    }
     long size = ftell(f);
+    if (size < 0) {
+        fclose(f);
+        char* empty = malloc(1);
+        if (empty) empty[0] = '\0';
+        ep_gc_register(empty, EP_OBJ_STRING);
+        return empty;
+    }
     fseek(f, 0, SEEK_SET);
-    char* buf = malloc(size + 1);
+    char* buf = malloc((size_t)size + 1);
     if (!buf) {
         fclose(f);
         char* empty = malloc(1);
@@ -3288,7 +3509,7 @@ char* read_file_content(const char* filepath) {
         ep_gc_register(empty, EP_OBJ_STRING);
         return empty;
     }
-    size_t read_bytes = fread(buf, 1, size, f);
+    size_t read_bytes = fread(buf, 1, (size_t)size, f);
     buf[read_bytes] = '\0';
     fclose(f);
     ep_gc_register(buf, EP_OBJ_STRING);
@@ -3478,9 +3699,10 @@ void init_ep_args(int argc, char** argv) {
     /* Wire up channel scanning for GC (defined after EpChannel struct) */
     ep_gc_scan_channels_major = ep_gc_scan_channels_major_impl;
     ep_gc_scan_channels_minor = ep_gc_scan_channels_minor_impl;
-    /* Wire up map value traversal for GC (defined after EpMap struct) */
+    /* Wire up map value traversal & key cleanup for GC (defined after EpMap struct) */
     ep_gc_mark_map_values = ep_gc_mark_map_values_impl;
     ep_gc_mark_map_values_minor = ep_gc_mark_map_values_minor_impl;
+    ep_gc_free_map_entries = ep_gc_free_map_entries_impl;
 }
 
 long long get_argument_count(void) {
@@ -3670,15 +3892,19 @@ long long screen_write(const char* s) {
 
 long long ep_read_file(long long path_ptr) {
     const char* path = (const char*)path_ptr;
+    if (!path) return (long long)"";
     FILE* f = fopen(path, "rb");
     if (!f) return (long long)"";
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return (long long)""; }
     long size = ftell(f);
+    if (size < 0) { fclose(f); return (long long)""; }
     fseek(f, 0, SEEK_SET);
-    char* buf = (char*)malloc(size + 1);
-    fread(buf, 1, size, f);
-    buf[size] = '\0';
+    char* buf = (char*)malloc((size_t)size + 1);
+    if (!buf) { fclose(f); return (long long)""; }
+    size_t read_bytes = fread(buf, 1, (size_t)size, f);
+    buf[read_bytes] = '\0';
     fclose(f);
+    ep_gc_register(buf, EP_OBJ_STRING);
     return (long long)buf;
 }
 
@@ -3732,6 +3958,7 @@ long long ep_list_directory(long long path_ptr) {
         if (entry->d_name[0] == '.' && (entry->d_name[1] == '\0' || 
             (entry->d_name[1] == '.' && entry->d_name[2] == '\0'))) continue;
         char* name = strdup(entry->d_name);
+        ep_gc_register(name, EP_OBJ_STRING);
         append_list(list, (long long)name);
     }
     closedir(dir);
@@ -3789,54 +4016,72 @@ long long ep_time_now_sec(void) {
 }
 
 
+static struct tm* ep_localtime_safe(const time_t* t, struct tm* out) {
+#ifdef _WIN32
+    return localtime_s(out, t) == 0 ? out : NULL;
+#else
+    return localtime_r(t, out);
+#endif
+}
+
 long long ep_time_year(long long ts) {
     time_t t = (time_t)ts;
-    struct tm* tm = localtime(&t);
+    struct tm tm_buf;
+    struct tm* tm = ep_localtime_safe(&t, &tm_buf);
     return tm ? tm->tm_year + 1900 : 0;
 }
 
 long long ep_time_month(long long ts) {
     time_t t = (time_t)ts;
-    struct tm* tm = localtime(&t);
+    struct tm tm_buf;
+    struct tm* tm = ep_localtime_safe(&t, &tm_buf);
     return tm ? tm->tm_mon + 1 : 0;
 }
 
 long long ep_time_day(long long ts) {
     time_t t = (time_t)ts;
-    struct tm* tm = localtime(&t);
+    struct tm tm_buf;
+    struct tm* tm = ep_localtime_safe(&t, &tm_buf);
     return tm ? tm->tm_mday : 0;
 }
 
 long long ep_time_hour(long long ts) {
     time_t t = (time_t)ts;
-    struct tm* tm = localtime(&t);
+    struct tm tm_buf;
+    struct tm* tm = ep_localtime_safe(&t, &tm_buf);
     return tm ? tm->tm_hour : 0;
 }
 
 long long ep_time_minute(long long ts) {
     time_t t = (time_t)ts;
-    struct tm* tm = localtime(&t);
+    struct tm tm_buf;
+    struct tm* tm = ep_localtime_safe(&t, &tm_buf);
     return tm ? tm->tm_min : 0;
 }
 
 long long ep_time_second(long long ts) {
     time_t t = (time_t)ts;
-    struct tm* tm = localtime(&t);
+    struct tm tm_buf;
+    struct tm* tm = ep_localtime_safe(&t, &tm_buf);
     return tm ? tm->tm_sec : 0;
 }
 
 long long ep_time_weekday(long long ts) {
     time_t t = (time_t)ts;
-    struct tm* tm = localtime(&t);
+    struct tm tm_buf;
+    struct tm* tm = ep_localtime_safe(&t, &tm_buf);
     return tm ? tm->tm_wday : 0;
 }
 
 long long ep_format_time(long long ts, long long fmt_ptr) {
     time_t t = (time_t)ts;
-    struct tm* tm = localtime(&t);
+    struct tm tm_buf;
+    struct tm* tm = ep_localtime_safe(&t, &tm_buf);
     if (!tm) return (long long)"";
     char* buf = (char*)malloc(256);
+    if (!buf) return (long long)"";
     strftime(buf, 256, (const char*)fmt_ptr, tm);
+    ep_gc_register(buf, EP_OBJ_STRING);
     return (long long)buf;
 }
 
@@ -3853,9 +4098,33 @@ long long ep_setenv(long long name_ptr, long long val_ptr) {
 
 long long ep_get_cwd(void) {
     char* buf = (char*)malloc(4096);
-    if (getcwd(buf, 4096)) return (long long)buf;
+    if (!buf) return (long long)"";
+    if (getcwd(buf, 4096)) {
+        ep_gc_register(buf, EP_OBJ_STRING);
+        return (long long)buf;
+    }
     free(buf);
     return (long long)"";
+}
+
+long long ep_realpath(long long path_ptr) {
+    const char* p = (const char*)path_ptr;
+    if (!p || p[0] == '\0') return (long long)"";
+#if defined(__wasm__)
+    char* copy = strdup(p);
+    ep_gc_register(copy, EP_OBJ_STRING);
+    return (long long)copy;
+#elif defined(_WIN32)
+    char* resolved = _fullpath(NULL, p, 0);
+    if (!resolved) return (long long)"";
+    ep_gc_register(resolved, EP_OBJ_STRING);
+    return (long long)resolved;
+#else
+    char* resolved = realpath(p, NULL);
+    if (!resolved) return (long long)"";
+    ep_gc_register(resolved, EP_OBJ_STRING);
+    return (long long)resolved;
+#endif
 }
 
 long long ep_os_name(void) {
@@ -4348,6 +4617,7 @@ long long ep_base64_encode(long long data_ptr) {
         out[j++] = (i + 2 < len) ? b64_table[n & 63] : '=';
     }
     out[j] = '\0';
+    ep_gc_register(out, EP_OBJ_STRING);
     return (long long)out;
 }
 
@@ -4362,21 +4632,23 @@ long long ep_uuid_v4(void) {
         bytes[4], bytes[5], bytes[6], bytes[7],
         bytes[8], bytes[9], bytes[10], bytes[11],
         bytes[12], bytes[13], bytes[14], bytes[15]);
+    ep_gc_register(uuid, EP_OBJ_STRING);
     return (long long)uuid;
 }
 
 long long file_read(long long path_val) {
     const char* path = (const char*)path_val;
-    if (!path) return (long long)strdup("");
+    if (!path) { char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
     FILE* f = fopen(path, "rb");
-    if (!f) return (long long)strdup("");
-    fseek(f, 0, SEEK_END);
+    if (!f) { char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
     long size = ftell(f);
+    if (size < 0) { fclose(f); char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
     fseek(f, 0, SEEK_SET);
-    char* buf = malloc(size + 1);
-    if (!buf) { fclose(f); return (long long)strdup(""); }
-    fread(buf, 1, size, f);
-    buf[size] = '\0';
+    char* buf = malloc((size_t)size + 1);
+    if (!buf) { fclose(f); char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
+    size_t read_bytes = fread(buf, 1, (size_t)size, f);
+    buf[read_bytes] = '\0';
     fclose(f);
     ep_gc_register(buf, EP_OBJ_STRING);
     return (long long)buf;
@@ -4540,54 +4812,29 @@ long long ep_abs(long long n) {
 
 // Auto-convert any value to string for string interpolation
 long long ep_auto_to_string(long long val) {
-    // If the value is 0, return "0"
-    if (val == 0) return (long long)strdup("0");
-    // Check if val is a GC-tracked string (heap-allocated)
-    EpGCObject* obj = ep_gc_find((void*)val);
-    if (obj && obj->kind == EP_OBJ_STRING) {
-        return val; // It's a known string pointer
+    // If the value is 0, return GC-tracked "0"
+    if (val == 0) {
+        char* z = strdup("0");
+        ep_gc_register(z, EP_OBJ_STRING);
+        return (long long)z;
     }
-    // Check if val is a static string literal (in .rodata/.data segment)
-    // These aren't GC-tracked but ARE valid pointers. Use a safe probe:
-    // only dereference if the address is in a readable memory page.
+    // Check if val is a GC-tracked object
+    EpGCObject* obj = ep_gc_find((void*)val);
+    if (obj) {
+        if (obj->kind == EP_OBJ_STRING) return val;
+        char* buf = (char*)malloc(32);
+        snprintf(buf, 32, "%lld", val);
+        ep_gc_register(buf, EP_OBJ_STRING);
+        return (long long)buf;
+    }
+    // Check if val is a static string literal (in .rodata/.data segment) via safe probe
     if (val > 0x100000) {
-#if defined(_WIN32)
-        // Windows: use VirtualQuery to safely probe pointer validity
-        MEMORY_BASIC_INFORMATION mbi;
-        if (VirtualQuery((void*)val, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
-            const char* p = (const char*)(void*)val;
-            unsigned char first = (unsigned char)*p;
+        unsigned char first = 0;
+        if (ep_safe_probe_byte((uintptr_t)val, &first)) {
             if ((first >= 0x20 && first <= 0x7E) || (first >= 0xC0 && first <= 0xFD) || first == '\n' || first == '\t' || first == '\r' || first == 0) {
-                return val; // Readable memory, looks like a string
+                return val;
             }
         }
-#elif defined(__APPLE__)
-        // macOS: use vm_read_overwrite to safely probe
-        char probe;
-        vm_size_t sz = 1;
-        kern_return_t kr = vm_read_overwrite(mach_task_self(), (mach_vm_address_t)val, 1, (mach_vm_address_t)&probe, &sz);
-        if (kr == KERN_SUCCESS) {
-            unsigned char first = (unsigned char)probe;
-            if ((first >= 0x20 && first <= 0x7E) || (first >= 0xC0 && first <= 0xFD) || first == '\n' || first == '\t' || first == '\r' || first == 0) {
-                return val; // Readable memory, looks like a string
-            }
-        }
-#else
-        // Linux: use write() to /dev/null as a safe pointer probe
-        // write() returns -1 with EFAULT for invalid pointers, no signal
-        int devnull = open("/dev/null", 1); // O_WRONLY
-        if (devnull >= 0) {
-            ssize_t r = write(devnull, (const void*)val, 1);
-            close(devnull);
-            if (r == 1) {
-                const char* p = (const char*)(void*)val;
-                unsigned char first = (unsigned char)*p;
-                if ((first >= 0x20 && first <= 0x7E) || (first >= 0xC0 && first <= 0xFD) || first == '\n' || first == '\t' || first == '\r' || first == 0) {
-                    return val;
-                }
-            }
-        }
-#endif
     }
     // Otherwise, convert integer to string
     char* buf = (char*)malloc(32);
@@ -4631,12 +4878,12 @@ static const char* json_skip_value(const char* p) {
     p = json_skip_ws(p);
     if (*p == '"') {
         p++;
-        while (*p && *p != '"') { if (*p == '\\') p++; p++; }
+        while (*p && *p != '"') { if (*p == '\\' && p[1]) p += 2; else p++; }
         if (*p == '"') p++;
     } else if (*p == '{') {
         int depth = 1; p++;
         while (*p && depth > 0) {
-            if (*p == '"') { p++; while (*p && *p != '"') { if (*p == '\\') p++; p++; } if (*p) p++; }
+            if (*p == '"') { p++; while (*p && *p != '"') { if (*p == '\\' && p[1]) p += 2; else p++; } if (*p) p++; }
             else if (*p == '{') { depth++; p++; }
             else if (*p == '}') { depth--; p++; }
             else p++;
@@ -4644,7 +4891,7 @@ static const char* json_skip_value(const char* p) {
     } else if (*p == '[') {
         int depth = 1; p++;
         while (*p && depth > 0) {
-            if (*p == '"') { p++; while (*p && *p != '"') { if (*p == '\\') p++; p++; } if (*p) p++; }
+            if (*p == '"') { p++; while (*p && *p != '"') { if (*p == '\\' && p[1]) p += 2; else p++; } if (*p) p++; }
             else if (*p == '[') { depth++; p++; }
             else if (*p == ']') { depth--; p++; }
             else p++;
@@ -4665,7 +4912,7 @@ static const char* json_find_key(const char* json, const char* key) {
         if (*p != '"') return NULL;
         p++;
         const char* ks = p;
-        while (*p && *p != '"') { if (*p == '\\') p++; p++; }
+        while (*p && *p != '"') { if (*p == '\\' && p[1]) p += 2; else p++; }
         size_t klen = p - ks;
         if (*p == '"') p++;
         p = json_skip_ws(p);
@@ -4684,12 +4931,12 @@ static const char* json_find_key(const char* json, const char* key) {
 long long json_get_string(long long json_val, long long key_val) {
     const char* json = (const char*)json_val;
     const char* key = (const char*)key_val;
-    if (!json || !key) return (long long)strdup("");
+    if (!json || !key) { char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
     const char* val = json_find_key(json, key);
-    if (!val || *val != '"') return (long long)strdup("");
+    if (!val || *val != '"') { char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
     val++;
     const char* end = val;
-    while (*end && *end != '"') { if (*end == '\\') end++; end++; }
+    while (*end && *end != '"') { if (*end == '\\' && end[1]) end += 2; else end++; }
     size_t len = end - val;
     char* result = (char*)malloc(len + 1);
     // Handle escape sequences
@@ -4742,7 +4989,7 @@ static unsigned int sha1_left_rotate(unsigned int x, int n) {
 
 long long ep_sha1(long long data_val) {
     const unsigned char* data = (const unsigned char*)data_val;
-    if (!data) return (long long)strdup("");
+    if (!data) { char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
     size_t len = strlen((const char*)data);
 
     unsigned int h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
@@ -4805,11 +5052,13 @@ long long ep_sha1(long long data_val) {
 #ifdef __wasm__
 long long ep_net_recv_bytes(long long fd, long long count) {
     (void)fd; (void)count;
-    return (long long)strdup("");
+    char* e = strdup("");
+    ep_gc_register(e, EP_OBJ_STRING);
+    return (long long)e;
 }
 #else
 long long ep_net_recv_bytes(long long fd, long long count) {
-    if (count <= 0) return (long long)strdup("");
+    if (count <= 0) { char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
     char* buf = (char*)malloc(count + 1);
 #ifdef _WIN32
     int total = 0;

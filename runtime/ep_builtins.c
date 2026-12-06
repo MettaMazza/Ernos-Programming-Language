@@ -1,8 +1,8 @@
 
 /* Built-in: string concatenation */
 long long concat(long long a, long long b) {
-    const char* sa = (const char*)a;
-    const char* sb = (const char*)b;
+    const char* sa = a ? (const char*)a : "";
+    const char* sb = b ? (const char*)b : "";
     long long la = strlen(sa);
     long long lb = strlen(sb);
     char* result = malloc(la + lb + 1);
@@ -71,8 +71,7 @@ long long ep_sb_length(long long sb_ptr) {
 
 long long str_to_ptr(long long s) { return s; }
 long long ptr_to_str(long long p) {
-    if (p == 0) return (long long)strdup("");
-    char* copy = strdup((const char*)p);
+    char* copy = (p == 0) ? strdup("") : strdup((const char*)p);
     ep_gc_register(copy, EP_OBJ_STRING);
     return (long long)copy;
 }
@@ -135,8 +134,9 @@ long long read_line() {
 
 long long read_int() {
     long long val = 0;
-    scanf("%lld", &val);
-    while(getchar() != '\n');
+    if (scanf("%lld", &val) != 1) return 0;
+    int ch;
+    while ((ch = getchar()) != '\n' && ch != EOF);
     return val;
 }
 
@@ -215,8 +215,9 @@ long long terminal_rows() {
 
 long long read_float() {
     double val = 0.0;
-    scanf("%lf", &val);
-    while(getchar() != '\n');
+    if (scanf("%lf", &val) != 1) val = 0.0;
+    int ch;
+    while ((ch = getchar()) != '\n' && ch != EOF);
     long long result; memcpy(&result, &val, sizeof(double));
     return result;
 }

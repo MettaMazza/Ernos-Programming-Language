@@ -80,18 +80,39 @@ define url_decode with s:
     return string_from_list(out)
 
 define sanitize_path with path:
+    # Strip query string and fragment before decoding/sanitizing.
+    set clean to path
+    set q_pos to string_index_of(clean and "?")
+    if q_pos >= 0:
+        set clean to substring(clean and 0 and q_pos)
+    set hash_pos to string_index_of(clean and "#")
+    if hash_pos >= 0:
+        set clean to substring(clean and 0 and hash_pos)
     # Decode percent-escapes FIRST, then reject directory traversal — otherwise
     # an attacker can bypass the check with %2e%2e%2f ("../").
-    set decoded to url_decode(path)
+    set decoded to url_decode(clean)
     if string_contains(decoded and ".."):
         return "/index.html"
     # Reject Windows-style separators that could also escape the root.
     if string_contains(decoded and char_from_code(92)):
         return "/index.html"
     # Default to index.html for root
-    if concat(decoded and "") equals "/":
+    if concat(decoded and "") equals "/" || string_length(decoded) == 0:
         return "/index.html"
     return decoded
+
+define is_path_within_root with root_dir and candidate_path:
+    # Resolve symlinks on both root and target and require canonical containment.
+    set real_root to ep_realpath(root_dir)
+    set real_target to ep_realpath(candidate_path)
+    if string_length(real_root) == 0 || string_length(real_target) == 0:
+        return 0
+    if concat(real_target and "") equals real_root:
+        return 1
+    set root_prefix to concat(real_root and "/")
+    if string_index_of(real_target and root_prefix) == 0:
+        return 1
+    return 0
 
 # ───────────── HTTP Request Parsing ─────────────
 
@@ -143,12 +164,12 @@ define serve_static with port and root_dir:
         # Log the request
         display concat(concat(method and " ") and concat(raw_path and concat(" -> " and file_path)))
         
-        # Serve the file or 404
-        if file_exists(file_path):
+        # Serve the file or 404 (enforce canonical symlink containment under root_dir)
+        if file_exists(file_path) && is_path_within_root(root_dir and file_path) == 1:
             if is_directory(file_path):
                 # Try index.html inside directory
                 set index_path to path_join(file_path and "index.html")
-                if file_exists(index_path):
+                if file_exists(index_path) && is_path_within_root(root_dir and index_path) == 1:
                     set content to read_file(index_path)
                     send_response(client_fd and 200 and "text/html" and content)
                 else:

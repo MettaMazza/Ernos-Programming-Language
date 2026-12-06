@@ -1125,11 +1125,7 @@ impl Parser {
             }
             Token::Minus => {
                 let inner = self.parse_expr(Precedence::Product)?;
-                Expr::with_span(ExprNode::Binary(
-                    Box::new(Expr::with_span(ExprNode::Integer(0), span)),
-                    Op::Sub,
-                    Box::new(inner),
-                ), span)
+                Expr::with_span(ExprNode::UnaryNeg(Box::new(inner)), span)
             }
             Token::Await => {
                 let inner = self.parse_expr(Precedence::Lowest)?;

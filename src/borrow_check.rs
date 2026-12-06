@@ -177,8 +177,13 @@ impl UseCollector {
                     self.collect_expr(arg);
                 }
             }
-            ExprNode::UnaryNot(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
                 self.collect_expr(inner);
+            }
+            ExprNode::ListLiteral(items) => {
+                for item in items {
+                    self.collect_expr(item);
+                }
             }
             ExprNode::Closure(_, body) => {
                 self.collect_stmts(body);
@@ -327,7 +332,7 @@ impl BorrowChecker {
                         }
                     } else {
                         // NLL: previous mutable borrow has expired — allow this new borrow
-                        self.register_borrow(name, mutable, span);
+                        self.register_borrow(name, None, mutable, span);
                     }
                 }
                 VarState::BorrowedImmutable(count) => {
@@ -347,12 +352,12 @@ impl BorrowChecker {
                             );
                         } else {
                             // NLL: all immutable borrows have expired — allow mutable borrow
-                            self.register_borrow(name, mutable, span);
+                            self.register_borrow(name, None, mutable, span);
                         }
                     } else {
                         // Additional immutable borrow — always OK
                         self.set_state(name, VarState::BorrowedImmutable(count + 1));
-                        self.register_borrow(name, false, span);
+                        self.register_borrow(name, None, false, span);
                     }
                 }
                 VarState::Owned => {
@@ -361,7 +366,7 @@ impl BorrowChecker {
                     } else {
                         self.set_state(name, VarState::BorrowedImmutable(1));
                     }
-                    self.register_borrow(name, mutable, span);
+                    self.register_borrow(name, None, mutable, span);
                 }
             }
         }
@@ -372,14 +377,14 @@ impl BorrowChecker {
     // ──────────────────────────────────────────
 
     /// Register a new borrow with NLL lifetime information
-    fn register_borrow(&mut self, lender: &str, is_mutable: bool, span: Span) {
-        // The borrower is implicit — we track it by the borrow point
-        // In a full implementation, we'd track the variable the borrow is assigned to
-        let borrower = format!("_borrow_{}_{}", lender, span.line);
-        let last_use = self.use_info.last_use_of(&borrower);
+    fn register_borrow(&mut self, lender: &str, borrower: Option<&str>, is_mutable: bool, span: Span) {
+        let borrower_name = borrower
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| format!("_borrow_{}_{}", lender, span.line));
+        let last_use = borrower.and_then(|b| self.use_info.last_use_of(b));
 
         let borrow = LiveBorrow {
-            borrower,
+            borrower: borrower_name,
             lender: lender.to_string(),
             is_mutable,
             borrow_line: span.line,
@@ -389,6 +394,15 @@ impl BorrowChecker {
         if let Some(scope) = self.scopes.last_mut() {
             scope.live_borrows.push(borrow);
         }
+    }
+
+    fn is_borrowed_binding(&self, name: &str) -> bool {
+        for scope in self.scopes.iter().rev() {
+            if scope.live_borrows.iter().any(|b| b.borrower == name) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Check if any borrow of `lender` is still active at the given line
@@ -435,6 +449,12 @@ impl BorrowChecker {
         for md in &program.method_defs {
             self.check_method(md);
         }
+
+        for ti in &program.trait_impls {
+            for func in &ti.methods {
+                self.check_function(func);
+            }
+        }
     }
 
     fn check_function(&mut self, func: &Function) {
@@ -448,7 +468,7 @@ impl BorrowChecker {
         for (name, is_borrowed, _) in &func.params {
             self.define_var(name);
             if *is_borrowed {
-                // Borrowed parameter — it's already a reference
+                self.register_borrow(name, Some(name), false, Span::default());
             }
         }
 
@@ -480,6 +500,11 @@ impl BorrowChecker {
             StmtNode::Set(name, expr, _) => {
                 self.check_expr_reads(expr);
                 self.define_var(name);
+                if let ExprNode::Borrow(inner) = &expr.node {
+                    if let ExprNode::Identifier(lender) = &inner.node {
+                        self.register_borrow(lender, Some(name), false, stmt.span);
+                    }
+                }
             }
 
             StmtNode::If(cond, then_body, else_body) => {
@@ -512,18 +537,23 @@ impl BorrowChecker {
             StmtNode::Spawn(func_name, args) => {
                 // Send/Sync check: spawned functions must receive owned data
                 for arg in args {
-                    if let ExprNode::Borrow(inner) = &arg.node {
-                        if let ExprNode::Identifier(name) = &inner.node {
-                            self.diagnostics.push(
-                                Diagnostic::error(format!(
-                                    "cannot send borrowed reference '{}' to spawned function '{}' — borrows are not Send",
-                                    name, func_name
-                                ))
-                                .with_code(ErrorCode::SEND_BORROW)
-                                .at("", arg.span.line, arg.span.col)
-                                .with_suggestion("Pass an owned copy instead of a borrow.")
-                            );
+                    let borrowed_name = match &arg.node {
+                        ExprNode::Borrow(inner) => {
+                            if let ExprNode::Identifier(name) = &inner.node { Some(name.clone()) } else { None }
                         }
+                        ExprNode::Identifier(name) if self.is_borrowed_binding(name) => Some(name.clone()),
+                        _ => None,
+                    };
+                    if let Some(name) = borrowed_name {
+                        self.diagnostics.push(
+                            Diagnostic::error(format!(
+                                "cannot send borrowed reference '{}' to spawned function '{}' — borrows are not Send",
+                                name, func_name
+                            ))
+                            .with_code(ErrorCode::SEND_BORROW)
+                            .at("", arg.span.line, arg.span.col)
+                            .with_suggestion("Pass an owned copy instead of a borrow.")
+                        );
                     }
                     self.check_expr_reads(arg);
                 }
@@ -531,6 +561,24 @@ impl BorrowChecker {
 
             StmtNode::Send(chan, val) => {
                 self.check_expr_reads(chan);
+                let borrowed_name = match &val.node {
+                    ExprNode::Borrow(inner) => {
+                        if let ExprNode::Identifier(name) = &inner.node { Some(name.clone()) } else { None }
+                    }
+                    ExprNode::Identifier(name) if self.is_borrowed_binding(name) => Some(name.clone()),
+                    _ => None,
+                };
+                if let Some(name) = borrowed_name {
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "cannot send borrowed reference '{}' through a channel — borrows are not Send",
+                            name
+                        ))
+                        .with_code(ErrorCode::SEND_BORROW)
+                        .at("", val.span.line, val.span.col)
+                        .with_suggestion("Pass an owned copy instead of a borrow.")
+                    );
+                }
                 self.check_expr_reads(val);
             }
 
@@ -611,18 +659,23 @@ impl BorrowChecker {
                 // Check Send safety for async calls
                 if self.async_functions.contains(func_name) {
                     for arg in args {
-                        if let ExprNode::Borrow(inner) = &arg.node {
-                            if let ExprNode::Identifier(name) = &inner.node {
-                                self.diagnostics.push(
-                                    Diagnostic::error(format!(
-                                        "cannot send borrowed reference '{}' to async function '{}' — borrows are not Send",
-                                        name, func_name
-                                    ))
-                                    .with_code(ErrorCode::SEND_BORROW)
-                                    .at("", arg.span.line, arg.span.col)
-                                    .with_suggestion("Pass an owned copy instead of a borrow.")
-                                );
+                        let borrowed_name = match &arg.node {
+                            ExprNode::Borrow(inner) => {
+                                if let ExprNode::Identifier(name) = &inner.node { Some(name.clone()) } else { None }
                             }
+                            ExprNode::Identifier(name) if self.is_borrowed_binding(name) => Some(name.clone()),
+                            _ => None,
+                        };
+                        if let Some(name) = borrowed_name {
+                            self.diagnostics.push(
+                                Diagnostic::error(format!(
+                                    "cannot send borrowed reference '{}' to async function '{}' — borrows are not Send",
+                                    name, func_name
+                                ))
+                                .with_code(ErrorCode::SEND_BORROW)
+                                .at("", arg.span.line, arg.span.col)
+                                .with_suggestion("Pass an owned copy instead of a borrow.")
+                            );
                         }
                     }
                 }
@@ -655,8 +708,14 @@ impl BorrowChecker {
                 }
             }
 
-            ExprNode::UnaryNot(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
                 self.check_expr_reads(inner);
+            }
+
+            ExprNode::ListLiteral(items) => {
+                for item in items {
+                    self.check_expr_reads(item);
+                }
             }
 
             ExprNode::Closure(_, body) => {
@@ -669,26 +728,46 @@ impl BorrowChecker {
         }
     }
 
-    /// Check if a statement modifies the iterable (iterator invalidation)
+    /// Check if a statement structurally mutates the iterable during `for each`
     fn check_iterator_invalidation(&mut self, stmt: &Stmt, iterable_name: &str) {
         match &stmt.node {
             StmtNode::ExprStmt(expr) | StmtNode::Set(_, expr, _) => {
                 self.check_mutation_of(expr, iterable_name, stmt.span);
             }
+            StmtNode::If(_, then_b, else_b) => {
+                for s in then_b { self.check_iterator_invalidation(s, iterable_name); }
+                if let Some(eb) = else_b {
+                    for s in eb { self.check_iterator_invalidation(s, iterable_name); }
+                }
+            }
+            StmtNode::RepeatWhile(_, body) | StmtNode::ForEach(_, _, body) => {
+                for s in body { self.check_iterator_invalidation(s, iterable_name); }
+            }
+            StmtNode::Match(_, arms) => {
+                for (_, _, body) in arms {
+                    for s in body { self.check_iterator_invalidation(s, iterable_name); }
+                }
+            }
             _ => {}
         }
     }
 
-    fn check_mutation_of(&self, expr: &Expr, target: &str, _span: Span) {
+    fn check_mutation_of(&mut self, expr: &Expr, target: &str, span: Span) {
         if let ExprNode::Call(func_name, args) = &expr.node {
-            // Check if any mutation function is called on the iterable
-            let mutation_fns = ["append_list", "remove_list", "set_list"];
+            let mutation_fns = ["append_list", "remove_list", "pop_list"];
             if mutation_fns.contains(&func_name.as_str()) {
                 if let Some(first_arg) = args.first() {
                     if let ExprNode::Identifier(name) = &first_arg.node {
                         if name == target {
-                            // This is not pushed as an error for now — just tracked
-                            // We can't push to self.diagnostics from &self
+                            self.diagnostics.push(
+                                Diagnostic::error(format!(
+                                    "cannot structurally mutate '{}' via '{}' while iterating over it",
+                                    target, func_name
+                                ))
+                                .with_code(ErrorCode::MUTABLE_BORROW_CONFLICT)
+                                .at("", span.line, span.col)
+                                .with_suggestion("Collect mutations separately or iterate over a copy of the list.")
+                            );
                         }
                     }
                 }
