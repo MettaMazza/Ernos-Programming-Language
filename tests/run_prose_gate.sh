@@ -356,6 +356,89 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 13: Fluid Prose v1.1 — my/me in methods, prose list writes, condition-safe ask-with, blank lines in To...Done.
+run_prose_case "13_v1_1_my_me_list_writes_and_paragraphs" "gold:15
+slot0:12
+slot1:99
+slot2:3
+ok" '
+A Pouch has a gold as Number and a slots as List.
+
+To has_slot on a Pouch with idx as Number returning Number.
+If the item idx of my slots is positive, give back 1.
+Give back 0.
+Done.
+
+To upgrade on a Pouch with idx as Number.
+Increase my gold by 10.
+
+# Blank line above is allowed because this To rule ends explicitly with Done.
+If ask me to has_slot with idx is 1 and my gold is at least 10.
+Change the item idx of my slots to 99.
+Change the first item of my slots to 7.
+Increase the first item of my slots by 5.
+Done.
+Done.
+
+Let p be a new Pouch with gold 5, slots a list of 1, 2, and 3.
+Ask p to upgrade with 1.
+Say "gold:" joined with p'\''s gold.
+Say "slot0:" joined with the item 0 of p'\''s slots.
+Say "slot1:" joined with the item 1 of p'\''s slots.
+Say "slot2:" joined with the item 2 of p'\''s slots.
+If ask p to has_slot with 1 is 1 and p'\''s gold is 15, say "ok".
+'
+
+# 14: Plain-English diagnostics on both compilers (stray Done. + '+' on Text hint)
+echo "--- Checking plain-English diagnostics (ernos + epc) ---"
+cat > "$TMPDIR/err_done.ep" << 'EOF'
+Say "hi".
+Done.
+EOF
+cat > "$TMPDIR/err_str_plus.ep" << 'EOF'
+Let s be "Score: " + 5.
+Say s.
+EOF
+DIAG_OK=1
+if "$ERNOS" "$TMPDIR/err_done.ep" >"$TMPDIR/err_done.r" 2>&1; then
+    echo "FAIL  14_plain_english_diagnostics (ernos accepted stray Done.)"
+    DIAG_OK=0
+elif ! grep -q "outside of any open block" "$TMPDIR/err_done.r"; then
+    echo "FAIL  14_plain_english_diagnostics (ernos stray Done. missing plain-English message)"
+    cat "$TMPDIR/err_done.r"
+    DIAG_OK=0
+fi
+if "$EPC" "$TMPDIR/err_done.ep" >"$TMPDIR/err_done.e" 2>&1; then
+    echo "FAIL  14_plain_english_diagnostics (epc accepted stray Done.)"
+    DIAG_OK=0
+elif ! grep -q "outside of any open block" "$TMPDIR/err_done.e"; then
+    echo "FAIL  14_plain_english_diagnostics (epc stray Done. missing plain-English message)"
+    cat "$TMPDIR/err_done.e"
+    DIAG_OK=0
+fi
+if "$ERNOS" "$TMPDIR/err_str_plus.ep" >"$TMPDIR/err_sp.r" 2>&1; then
+    echo "FAIL  14_plain_english_diagnostics (ernos accepted Text + Number)"
+    DIAG_OK=0
+elif ! grep -q "joined with" "$TMPDIR/err_sp.r"; then
+    echo "FAIL  14_plain_english_diagnostics (ernos Text+Number missing joined-with hint)"
+    cat "$TMPDIR/err_sp.r"
+    DIAG_OK=0
+fi
+if "$EPC" "$TMPDIR/err_str_plus.ep" >"$TMPDIR/err_sp.e" 2>&1; then
+    echo "FAIL  14_plain_english_diagnostics (epc accepted Text + Number)"
+    DIAG_OK=0
+elif ! grep -q "joined with" "$TMPDIR/err_sp.e"; then
+    echo "FAIL  14_plain_english_diagnostics (epc Text+Number missing joined-with hint)"
+    cat "$TMPDIR/err_sp.e"
+    DIAG_OK=0
+fi
+if [[ $DIAG_OK -eq 1 ]]; then
+    echo "PASS  14_plain_english_diagnostics"
+    PASS=$((PASS + 1))
+else
+    FAIL=$((FAIL + 1))
+fi
+
 echo ""
 echo "Fluid Prose ASan/UBSan parity gate: $PASS passed, $FAIL failed"
 if [[ $FAIL -ne 0 ]]; then

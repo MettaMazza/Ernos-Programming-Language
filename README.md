@@ -25,9 +25,9 @@ Ernos is a **compiled, statically-typed, memory-safe programming language** that
 A Pastry has a name as Text, a price as Number, and a stock as Number.
 
 To sell on a Pastry with qty as Number returning Number.
-If self's stock is below qty, give back 0.
-Decrease self's stock by qty.
-Give back qty * the price of self.
+If my stock is below qty, give back 0.
+Decrease my stock by qty.
+Give back qty * my price.
 Done.
 
 Remember croissant is a new Pastry with name "Croissant", price 350, and stock 6.
@@ -55,10 +55,10 @@ define main:
 
 Ernos ships **two** complete compilers for the same language:
 
-- **`ernos`** — the reference compiler, written in Rust (~32.7k lines).
+- **`ernos`** — the reference compiler, written in Rust (~33.1k lines).
 - **`epc`** — the self-hosted compiler, **written entirely in Ernos** (`ep_lexer.ep`, `ep_parser.ep`, `ep_check.ep`, `ep_optimizer.ep`, `ep_codegen.ep`, `epc.ep`).
 
-`epc` compiles **every one of the 55 runnable primary test programs**, passes all **12/12 Fluid Prose ASan/UBSan parity tests**, rejects **all 12** compile-error tests through its own semantic checker, and — compiling its own source — reaches a **byte-identical fixpoint** (`gen2 == gen3`). A frozen C snapshot (`bootstrap/epc_bootstrap.c`) means the whole toolchain rebuilds from **clang alone** — no Rust, no `cargo`, no bootstrap chicken-and-egg. This is verified end-to-end on every change, **with zero disclosed caveats**.
+`epc` compiles **every one of the 55 runnable primary test programs**, passes all **14/14 Fluid Prose ASan/UBSan parity & diagnostic tests**, rejects **all 12** compile-error tests through its own semantic checker, and — compiling its own source — reaches a **byte-identical fixpoint** (`gen2 == gen3`). A frozen C snapshot (`bootstrap/epc_bootstrap.c`) means the whole toolchain rebuilds from **clang alone** — no Rust, no `cargo`, no bootstrap chicken-and-egg. This is verified end-to-end on every change, **with zero disclosed caveats**.
 
 > `clang bootstrap/epc_bootstrap.c -o epc && ./epc epc.ep` → a working compiler that recompiles itself and passes the full suite.
 
@@ -360,13 +360,13 @@ Source (.ep)
 
 > **Note:** The codegen phase performs additional ownership checks (use-after-move, borrow violations) as a safety net alongside the dedicated borrow checker. Both must pass for compilation to succeed.
 
-### Reference compiler (Rust) — `~32,700` lines across 27 modules
+### Reference compiler (Rust) — `~33,100` lines across 27 modules
 
 | File | Lines | Description |
 |------|-------|-------------|
 | `src/lexer.rs` | 1,033 | Tokenizer with indentation, blank-line paragraphs, possessives, sentence periods, contextual aliases |
-| `src/parser.rs` | 3,410 | Recursive-descent + Pratt parser supporting both classic indented syntax and Fluid Prose English v1 |
-| `src/type_check.rs` | 2,091 | Type inference via unification (HM-style; no let-generalization) |
+| `src/parser.rs` | 3,786 | Recursive-descent + Pratt parser supporting classic indented syntax, Fluid Prose English (`my`/`me`, list writes, multi-paragraph `To`), and plain-English diagnostics |
+| `src/type_check.rs` | 2,164 | Type inference via unification with closest-name typo suggestions and plain-English hints |
 | `src/borrow_check.rs` | 862 | Ownership, NLL borrowing, iterator invalidation, Send/Sync analysis |
 | `src/optimizer.rs` | 1,663 | Constant folding, DCE, CSE, LICM, inlining, loop unrolling |
 | `src/codegen.rs` | 4,279 | C code generation (runtime lives in `runtime/`, embedded via `include_str!`) |
@@ -391,7 +391,7 @@ Source (.ep)
 | `src/arm64.rs` | 264 | ARM64 machine-code encoder |
 | `src/ast.rs` | 199 | Shared abstract syntax tree definitions |
 | `src/token.rs` | 109 | Token and source-span definitions |
-| **Total** | **32,668** | |
+| **Total** | **33,117** | |
 
 ### Shared C runtime — one source of truth, embedded by both compilers
 
@@ -408,13 +408,13 @@ The reference compiler embeds this via `include_str!`; the self-hosted compiler 
 
 This is the part most languages never finish. Ernos does — and proves it on every commit.
 
-### The self-hosted compiler (`epc`) — written in Ernos, ~9,700 source lines plus generated runtime
+### The self-hosted compiler (`epc`) — written in Ernos, ~9,950 source lines plus generated runtime
 
 | File | Lines | Description |
 |------|-------|-------------|
 | `ep_lexer.ep` | 918 | Lexer — indentation, blank-line paragraphs, possessives, sentence periods, f-string desugaring, scientific floats, English keyword aliases |
-| `ep_parser.ep` | 3,122 | Parser — full classic + Fluid Prose English v1 grammar, implicit `main`, `import`/`use` aliases, traits, enums, closures, unary negation |
-| `ep_check.ep` | 702 | Semantic checker — reserved-name shadowing, Send-safety (borrows & borrow vars), iterator invalidation, list homogeneity, variable/return/argument/enum-variant type checking |
+| `ep_parser.ep` | 3,400 | Parser — full classic + Fluid Prose English (`my`/`me`, list writes, multi-paragraph `To`), implicit `main`, plain-English diagnostics, traits, enums, closures |
+| `ep_check.ep` | 711 | Semantic checker — reserved-name shadowing, Send-safety (borrows & borrow vars), iterator invalidation, list homogeneity, top-level constants, variable/return/argument/enum-variant type checking |
 | `ep_optimizer.ep` | 132 | Integer literal constant folding (overflow-guarded) |
 | `ep_codegen.ep` | 4,399 | C code generator — closures, IEEE-754 floats, traits, iterator protocol, `try`/Result, coroutine async, GC-rooted temporaries, globals |
 | `epc.ep` | 396 | Compiler driver — module flattening, canonical `realpath` import deduplication, aliased imports, `-O2` builds, `test`/`check` subcommands |
@@ -426,11 +426,11 @@ The self-hosted pipeline is a full `lex → parse → **check** → **optimize**
 
 | Gate | Result | Verified by |
 |------|--------|-------------|
-| Rust unit tests | **53 / 53** | `cargo test --release` |
+| Rust unit tests | **55 / 55** | `cargo test --release` |
 | Reference-compiler suite | **84 / 84** | `./run_tests.sh` |
 | Self-hosted parity (runnable programs `epc` compiles + runs correctly) | **55 / 55** | `bash tests/run_epc_parity.sh` |
 | Compile-error gate (programs `epc`'s checker must reject) | **12 / 12**, 0 wrongly accepted | `bash tests/run_epc_parity.sh` |
-| Fluid Prose English ASan/UBSan parity gate (both compilers, incl. `bakery_prose.ep`) | **12 / 12** | `bash tests/run_prose_gate.sh` |
+| Fluid Prose English ASan/UBSan parity & diagnostics gate (both compilers) | **14 / 14** | `bash tests/run_prose_gate.sh` |
 | Differential suite (both compilers agree on 43 adversarial programs) | **43 / 43** | `bash tests/run_differential.sh` |
 | ASan/UBSan adversarial audit probes (both compilers, memory + type + optimizer + runtime) | **25 / 25** | `bash tests/run_audit_probes.sh` |
 | 3-stage self-compilation fixpoint (`gen2 == gen3`, byte-identical) | **OK** | `bash tests/run_fixpoint.sh` |
@@ -462,10 +462,10 @@ The Rust compiler builds the same self-hosted compiler and remains the home of t
 ## The Test Matrix
 
 ```bash
-cargo test --release             # Rust unit tests:                53/53
+cargo test --release             # Rust unit tests:                55/55
 ./run_tests.sh                   # reference (Rust) compiler:      84/84
 bash tests/run_epc_parity.sh     # self-hosted: 55/55 runnable + 12/12 rejections
-bash tests/run_prose_gate.sh     # 12/12 Fluid Prose ASan/UBSan parity (ernos + epc)
+bash tests/run_prose_gate.sh     # 14/14 Fluid Prose ASan/UBSan parity & diagnostics
 bash tests/run_differential.sh   # both compilers agree on 43 adversarial programs
 bash tests/run_audit_probes.sh   # 25/25 ASan/UBSan adversarial probes (ernos + epc)
 bash tests/run_stdlib_gate.sh    # stdlib coherence + all linkable modules

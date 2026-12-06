@@ -22,6 +22,7 @@ enum Precedence {
 enum LValue {
     Var(String),
     Field(Expr, String),
+    Index(Expr, Expr),
 }
 
 enum ProseTopDef {
@@ -34,13 +35,74 @@ pub struct Parser {
     pos: usize,
     in_condition: bool,
     call_depth: usize,
+    in_method: bool,
     synth_counter: usize,
     errors: Vec<ParseError>,
 }
 
 impl Parser {
     pub fn new(tokens: Vec<(Token, Span)>) -> Self {
-        Self { tokens, pos: 0, in_condition: false, call_depth: 0, synth_counter: 0, errors: Vec::new() }
+        Self { tokens, pos: 0, in_condition: false, call_depth: 0, in_method: false, synth_counter: 0, errors: Vec::new() }
+    }
+
+    fn describe_token(tok: &Token) -> String {
+        match tok {
+            Token::Identifier(s) => format!("the word '{}'", s),
+            Token::Integer(n) => format!("the number {}", n),
+            Token::Float(f) => format!("the decimal {}", f),
+            Token::StringLiteral(_) | Token::InterpStringParts(_) => "a piece of text".to_string(),
+            Token::Period => "a period '.'".to_string(),
+            Token::Dot => "a dot '.'".to_string(),
+            Token::Comma => "a comma ','".to_string(),
+            Token::Colon => "a colon ':'".to_string(),
+            Token::Semicolon => "a semicolon ';'".to_string(),
+            Token::Possessive => "possessive ''s'".to_string(),
+            Token::LeftParen => "'('".to_string(),
+            Token::RightParen => "')'".to_string(),
+            Token::LeftBracket => "'['".to_string(),
+            Token::RightBracket => "']'".to_string(),
+            Token::Newline => "the end of the line".to_string(),
+            Token::BlankLine => "a blank line".to_string(),
+            Token::Indent => "an indented block".to_string(),
+            Token::Dedent => "the end of an indented block".to_string(),
+            Token::EOF => "the end of the file".to_string(),
+            Token::To => "'to' / 'be'".to_string(),
+            Token::From => "'from'".to_string(),
+            Token::In => "'in'".to_string(),
+            Token::Of => "'of'".to_string(),
+            Token::With => "'with'".to_string(),
+            Token::And => "'and'".to_string(),
+            Token::As => "'as'".to_string(),
+            Token::Is => "'is'".to_string(),
+            Token::Not => "'not'".to_string(),
+            Token::If => "'if'".to_string(),
+            Token::Else => "'else'".to_string(),
+            Token::For => "'for'".to_string(),
+            Token::Each => "'each'".to_string(),
+            Token::While => "'while'".to_string(),
+            Token::Repeat => "'repeat'".to_string(),
+            Token::Return => "'return' / 'give back'".to_string(),
+            Token::Set => "'set' / 'let'".to_string(),
+            Token::Display => "'display' / 'show'".to_string(),
+            Token::Check => "'check'".to_string(),
+            Token::Define => "'define'".to_string(),
+            Token::On => "'on'".to_string(),
+            Token::Returning => "'returning'".to_string(),
+            Token::Plus => "'+'".to_string(),
+            Token::Minus => "'-'".to_string(),
+            Token::Multiply => "'*'".to_string(),
+            Token::Divide => "'/'".to_string(),
+            Token::Modulo => "'%' / 'modulo'".to_string(),
+            Token::Equals => "'==' / 'equals'".to_string(),
+            Token::NotEquals => "'!='".to_string(),
+            Token::LessThan => "'<'".to_string(),
+            Token::GreaterThan => "'>'".to_string(),
+            Token::LessEqual => "'<='".to_string(),
+            Token::GreaterEqual => "'>='".to_string(),
+            Token::LogicalAnd => "'&&' / 'and also'".to_string(),
+            Token::LogicalOr => "'||' / 'or else'".to_string(),
+            other => format!("{:?}", other),
+        }
     }
 
     fn fresh_temp(&mut self, prefix: &str) -> String {
@@ -202,6 +264,10 @@ impl Parser {
                 ExprNode::FieldAccess(Box::new(obj.clone()), field.clone()),
                 span,
             ),
+            LValue::Index(list, idx) => Expr::with_span(
+                ExprNode::Call("get_list".to_string(), vec![list.clone(), idx.clone()]),
+                span,
+            ),
         }
     }
 
@@ -209,20 +275,91 @@ impl Parser {
         match lv {
             LValue::Var(name) => Stmt::new(StmtNode::Set(name, expr, type_ann)),
             LValue::Field(obj, field) => Stmt::new(StmtNode::FieldSet(Box::new(obj), field, expr)),
+            LValue::Index(list, idx) => {
+                let span = expr.span;
+                Stmt::new(StmtNode::ExprStmt(Expr::with_span(
+                    ExprNode::Call("set_list".to_string(), vec![list, idx, expr]),
+                    span,
+                )))
+            }
         }
     }
 
-    /// Parse an assignable target: `[the] var`, `var.f1.f2`, `[the] var's f1['s f2]`, or `the field of obj`.
+    /// Parse an assignable target: `[the] var`, `var.f1.f2`, `[the] var's f1['s f2]`,
+    /// `my f1['s f2]`, `the field of obj`, `[the] item <idx> of|in <list>`, or `[the] first [item] of|in <list>`.
     fn parse_lvalue(&mut self) -> Result<LValue, ParseError> {
-        // Optional leading article "the" when followed by an identifier/field
-        let had_the = if self.is_ident_word("the") && self.peek_at(1) != &Token::To && self.peek_at(1) != &Token::Dot && self.peek_at(1) != &Token::Possessive {
+        // Optional leading article "the" when followed by an identifier/field/item
+        let had_the = if self.is_ident_word("the")
+            && !matches!(self.peek_at(1), Token::To | Token::Is | Token::As | Token::Dot | Token::Possessive)
+        {
             self.advance();
             true
         } else {
             false
         };
 
-        let (first_name, first_span) = self.expect_identifier()?;
+        // `[the] first [item|element] of|in <list>`
+        if self.is_ident_word("first")
+            && (matches!(self.peek_at(1), Token::Of | Token::In)
+                || ((self.is_ident_word_at(1, "item") || self.is_ident_word_at(1, "element"))
+                    && matches!(self.peek_at(2), Token::Of | Token::In)))
+        {
+            let span = self.peek_span();
+            self.advance(); // "first"
+            if self.is_ident_word("item") || self.is_ident_word("element") {
+                self.advance();
+            }
+            self.advance(); // "of" / "in"
+            let list = self.parse_expr(Precedence::Call)?;
+            return Ok(LValue::Index(list, Expr::with_span(ExprNode::Integer(0), span)));
+        }
+
+        // `[the] item|element <idx> of|in <list>` (never matches `set item to 8` or `the item of order`)
+        if (self.is_ident_word("item") || self.is_ident_word("element"))
+            && !matches!(
+                self.peek_at(1),
+                Token::To | Token::Is | Token::As | Token::Of | Token::In
+                | Token::Dot | Token::Possessive | Token::Newline | Token::BlankLine
+                | Token::Period | Token::EOF | Token::Comma | Token::Semicolon
+            )
+        {
+            let saved = self.pos;
+            self.advance(); // "item" / "element"
+            if let Ok(idx) = self.parse_expr(Precedence::Call) {
+                if matches!(self.peek(), Token::Of | Token::In) {
+                    self.advance(); // "of" / "in"
+                    let list = self.parse_expr(Precedence::Call)?;
+                    return Ok(LValue::Index(list, idx));
+                }
+            }
+            self.pos = saved;
+        }
+
+        // Inside methods: `my <field>['s <field2>...]` -> `self.<field>[.<field2>...]`
+        if self.in_method
+            && !had_the
+            && self.is_ident_word("my")
+            && matches!(self.peek_at(1), Token::Identifier(_))
+        {
+            let my_span = self.peek_span();
+            self.advance(); // consume "my"
+            let mut obj_expr = Expr::with_span(ExprNode::Identifier("self".to_string()), my_span);
+            let (mut last_field, _) = self.expect_identifier()?;
+            while matches!(self.peek(), Token::Dot | Token::Possessive) {
+                self.advance();
+                obj_expr = Expr::with_span(ExprNode::FieldAccess(Box::new(obj_expr), last_field), my_span);
+                let (nf, _) = self.expect_identifier()?;
+                last_field = nf;
+            }
+            return Ok(LValue::Field(obj_expr, last_field));
+        }
+
+        let (raw_first, first_span) = self.expect_identifier()?;
+        let first_name = if self.in_method && !had_the && raw_first.eq_ignore_ascii_case("me") {
+            "self".to_string()
+        } else {
+            raw_first
+        };
 
         // `the <field> of <obj>`
         if had_the && self.peek() == &Token::Of {
@@ -366,7 +503,11 @@ impl Parser {
             Ok(())
         } else {
             Err(ParseError {
-                message: format!("Expected {:?}, found {:?}", expected, actual),
+                message: format!(
+                    "Expected {}, but found {}",
+                    Self::describe_token(&expected),
+                    Self::describe_token(&actual)
+                ),
                 span,
             })
         }
@@ -395,7 +536,7 @@ impl Parser {
             Token::Multiply => Ok(("times".to_string(), span)),    // "times" alias
             Token::Returning => Ok(("returns".to_string(), span)), // "returns" alias
             _ => Err(ParseError {
-                message: format!("Expected identifier, found {:?}", tok),
+                message: format!("Expected a name, but found {}", Self::describe_token(&tok)),
                 span,
             }),
         }
@@ -640,8 +781,21 @@ impl Parser {
                         Err(e) => break 'item Some(e),
                     }
                 } else {
+                    let msg = if self.is_prose_closer() {
+                        format!(
+                            "Found {} outside of any open block — check if a 'To', 'If', 'Repeat', 'For', or 'Check' block above was already closed (or missing its opening '.').",
+                            Self::describe_token(self.peek())
+                        )
+                    } else if self.peek() == &Token::Else || self.is_ident_word("otherwise") {
+                        "Found 'Otherwise' / 'Else' without a matching 'If', 'Unless', or 'Check' right before it.".to_string()
+                    } else {
+                        format!(
+                            "I didn't expect {} here at the top level of the file.",
+                            Self::describe_token(self.peek())
+                        )
+                    };
                     break 'item Some(ParseError {
-                        message: format!("Unexpected token at top level: {:?}", self.peek()),
+                        message: msg,
                         span: self.peek_span(),
                     });
                 }
@@ -881,7 +1035,11 @@ impl Parser {
             return_type = Some(self.parse_type_annotation()?);
         }
 
-        let body = self.parse_clause_body(true, false)?;
+        let prev_in_method = self.in_method;
+        self.in_method = method_struct.is_some();
+        let body_res = self.parse_clause_body(true, false);
+        self.in_method = prev_in_method;
+        let body = body_res?;
         if let Some(struct_name) = method_struct {
             Ok(ProseTopDef::Method(MethodDef { name, struct_name, params, return_type, body, doc_comment }))
         } else {
@@ -1158,7 +1316,11 @@ impl Parser {
             return_type = Some(self.parse_type_annotation()?);
         }
 
-        let body = self.parse_clause_body(true, false)?;
+        let prev_in_method = self.in_method;
+        self.in_method = true;
+        let body_res = self.parse_clause_body(true, false);
+        self.in_method = prev_in_method;
+        let body = body_res?;
         Ok(MethodDef { name, struct_name, params, return_type, body, doc_comment })
     }
 
@@ -1234,15 +1396,24 @@ impl Parser {
         self.expect(Token::Indent)?;
         let mut methods = Vec::new();
 
+        let prev_in_method = self.in_method;
+        self.in_method = true;
         while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
             if matches!(self.peek(), Token::Newline | Token::BlankLine) {
                 self.advance();
                 continue;
             }
 
-            let func = self.parse_function(false, None)?;
+            let func = match self.parse_function(false, None) {
+                Ok(f) => f,
+                Err(e) => {
+                    self.in_method = prev_in_method;
+                    return Err(e);
+                }
+            };
             methods.push(func);
         }
+        self.in_method = prev_in_method;
 
         if self.peek() == &Token::Dedent {
             self.advance();
@@ -1308,9 +1479,146 @@ impl Parser {
         Ok(stmts)
     }
 
+    fn is_top_level_decl_at(&self, idx: usize) -> bool {
+        let tok = if idx < self.tokens.len() { &self.tokens[idx].0 } else { &Token::EOF };
+        let tok1 = if idx + 1 < self.tokens.len() { &self.tokens[idx + 1].0 } else { &Token::EOF };
+        let tok2 = if idx + 2 < self.tokens.len() { &self.tokens[idx + 2].0 } else { &Token::EOF };
+        let tok3 = if idx + 3 < self.tokens.len() { &self.tokens[idx + 3].0 } else { &Token::EOF };
+        if matches!(
+            tok,
+            Token::Define | Token::Async | Token::External | Token::Implement
+            | Token::Import | Token::EOF | Token::Dedent
+        ) {
+            return true;
+        }
+        if Self::token_word(tok).is_some_and(|w| w.eq_ignore_ascii_case("to")) && tok1 != &Token::LeftParen {
+            return true;
+        }
+        if matches!(tok, Token::Identifier(w) if w.eq_ignore_ascii_case("a") || w.eq_ignore_ascii_case("an"))
+            && matches!(tok1, Token::Identifier(_))
+        {
+            if matches!(tok2, Token::Identifier(w) if w.eq_ignore_ascii_case("has")) {
+                return true;
+            }
+            if matches!(tok2, Token::Identifier(w) if w.eq_ignore_ascii_case("can"))
+                && Self::token_word(tok3).is_some_and(|w| w.eq_ignore_ascii_case("to"))
+            {
+                return true;
+            }
+        }
+        if matches!(tok, Token::Identifier(w) if w.eq_ignore_ascii_case("use") || w.eq_ignore_ascii_case("include"))
+            && matches!(tok1, Token::StringLiteral(_))
+        {
+            return true;
+        }
+        false
+    }
+
+    fn is_closer_at(&self, idx: usize) -> Option<usize> {
+        let tok = if idx < self.tokens.len() { &self.tokens[idx].0 } else { &Token::EOF };
+        let tok1 = if idx + 1 < self.tokens.len() { &self.tokens[idx + 1].0 } else { &Token::EOF };
+        let tok2 = if idx + 2 < self.tokens.len() { &self.tokens[idx + 2].0 } else { &Token::EOF };
+        if tok1 == &Token::LeftParen {
+            return None;
+        }
+        let is_term = |t: &Token| matches!(t, Token::Period | Token::Newline | Token::BlankLine | Token::EOF | Token::Dedent);
+        if matches!(tok, Token::Identifier(w) if w.eq_ignore_ascii_case("done")) && is_term(tok1) {
+            return Some(1);
+        }
+        if matches!(tok, Token::Identifier(w) if w.eq_ignore_ascii_case("end")) {
+            if is_term(tok1) {
+                return Some(1);
+            }
+            if Self::token_word(tok1).is_some_and(|w| {
+                matches!(
+                    w.to_ascii_lowercase().as_str(),
+                    "if" | "while" | "until" | "repeat" | "loop" | "for" | "check"
+                    | "when" | "unless" | "function" | "procedure" | "method"
+                )
+            }) {
+                return Some(2);
+            }
+        }
+        if matches!(tok, Token::Identifier(w) if w.eq_ignore_ascii_case("that"))
+            && Self::token_word(tok1).is_some_and(|w| w.eq_ignore_ascii_case("is"))
+            && matches!(tok2, Token::Identifier(w) if w.eq_ignore_ascii_case("all"))
+        {
+            return Some(3);
+        }
+        None
+    }
+
+    /// Look ahead past a `BlankLine` inside a `To ... .` definition to see whether
+    /// an explicit `Done.` / `End.` / `That is all.` closes this rule before the next
+    /// top-level declaration. Allows readable blank lines inside multi-paragraph `To`
+    /// rules while preserving Inform 7 blank-line termination for concise paragraph rules.
+    fn has_explicit_closer_ahead(&self) -> bool {
+        let mut idx = self.pos + 1;
+        while idx < self.tokens.len()
+            && matches!(self.tokens[idx].0, Token::Newline | Token::BlankLine | Token::Period)
+        {
+            idx += 1;
+        }
+        if self.is_top_level_decl_at(idx) {
+            return false;
+        }
+        let mut depth: i32 = 0;
+        let mut at_stmt = true;
+        while idx < self.tokens.len() {
+            let tok = &self.tokens[idx].0;
+            if matches!(tok, Token::Newline | Token::BlankLine | Token::Period | Token::Semicolon) {
+                at_stmt = true;
+                idx += 1;
+                continue;
+            }
+            if at_stmt {
+                if self.is_top_level_decl_at(idx) {
+                    return false;
+                }
+                if let Some(len) = self.is_closer_at(idx) {
+                    if depth == 0 {
+                        return true;
+                    }
+                    depth -= 1;
+                    idx += len;
+                    at_stmt = false;
+                    continue;
+                }
+                let starts_flat = matches!(
+                    tok,
+                    Token::If | Token::While | Token::Repeat | Token::For | Token::Check
+                ) || matches!(
+                    tok,
+                    Token::Identifier(w)
+                    if matches!(w.to_ascii_lowercase().as_str(), "unless" | "until" | "loop")
+                );
+                if starts_flat {
+                    let mut j = idx + 1;
+                    while j < self.tokens.len()
+                        && !matches!(
+                            self.tokens[j].0,
+                            Token::Period | Token::Comma | Token::Colon | Token::Newline | Token::BlankLine | Token::EOF
+                        )
+                    {
+                        j += 1;
+                    }
+                    if j < self.tokens.len() && self.tokens[j].0 == Token::Period {
+                        depth += 1;
+                    }
+                    idx = j + 1;
+                    at_stmt = true;
+                    continue;
+                }
+                at_stmt = false;
+            }
+            idx += 1;
+        }
+        false
+    }
+
     /// Parse a flat (non-indented) multi-sentence prose block ended by `Done.` / `End.` /
     /// `That is all.`, or (when `stop_at_otherwise`) `Otherwise`/`Else`, or (when
-    /// `stop_at_blank_line`) an empty paragraph line.
+    /// `stop_at_blank_line`) an empty paragraph line when no explicit closer follows.
     fn parse_flat_block(&mut self, stop_at_blank_line: bool, stop_at_otherwise: bool) -> Result<Vec<Stmt>, ParseError> {
         let mut stmts = Vec::new();
         loop {
@@ -1321,7 +1629,7 @@ impl Parser {
                 break;
             }
             if self.peek() == &Token::BlankLine {
-                if stop_at_blank_line {
+                if stop_at_blank_line && !self.has_explicit_closer_ahead() {
                     self.advance(); // consume paragraph-ending blank line
                     break;
                 } else {
@@ -1371,7 +1679,10 @@ impl Parser {
                 self.parse_flat_block(is_top_level_def, stop_at_otherwise)
             }
             other => Err(ParseError {
-                message: format!("Expected ':', ',', or '.' to begin body, found {:?}", other),
+                message: format!(
+                    "Expected ':', ',', or '.' to begin this block, but found {}",
+                    Self::describe_token(other)
+                ),
                 span: self.peek_span(),
             }),
         }
@@ -1383,7 +1694,8 @@ impl Parser {
             self.advance();
             let prev_in_cond = self.in_condition;
             self.in_condition = false;
-            args.push(self.parse_expr(Precedence::Lowest)?);
+            let arg_prec = if prev_in_cond { Precedence::Comparison } else { Precedence::Lowest };
+            args.push(self.parse_expr(arg_prec)?);
             loop {
                 if self.peek() == &Token::Comma {
                     if prev_in_cond
@@ -1396,13 +1708,13 @@ impl Parser {
                     if self.peek() == &Token::And {
                         self.advance();
                     }
-                    args.push(self.parse_expr(Precedence::Lowest)?);
+                    args.push(self.parse_expr(arg_prec)?);
                 } else if self.peek() == &Token::And {
                     if self.is_ident_word_at(1, "then") {
                         break;
                     }
                     self.advance();
-                    args.push(self.parse_expr(Precedence::Lowest)?);
+                    args.push(self.parse_expr(arg_prec)?);
                 } else {
                     break;
                 }
@@ -2162,7 +2474,10 @@ impl Parser {
                 span,
             }),
             other => Err(ParseError {
-                message: format!("Unexpected statement start: {:?}", other),
+                message: format!(
+                    "I didn't expect {} at the start of a sentence.",
+                    Self::describe_token(&other)
+                ),
                 span,
             }),
         }
@@ -2522,6 +2837,26 @@ impl Parser {
                     match lower.as_str() {
                         "yes" => return Ok(Expr::with_span(ExprNode::BoolLiteral(true), span)),
                         "no" => return Ok(Expr::with_span(ExprNode::BoolLiteral(false), span)),
+                        "me" if self.in_method => {
+                            return Ok(Expr::with_span(ExprNode::Identifier("self".to_string()), span));
+                        }
+                        "my" if self.in_method => {
+                            let next_is_field = match self.peek() {
+                                Token::Identifier(w) => !matches!(
+                                    w.to_ascii_lowercase().as_str(),
+                                    "or" | "contains" | "joined" | "then" | "times"
+                                ),
+                                _ => false,
+                            };
+                            if next_is_field {
+                                let (field_name, _) = self.expect_identifier()?;
+                                let self_expr = Expr::with_span(ExprNode::Identifier("self".to_string()), span);
+                                return Ok(Expr::with_span(
+                                    ExprNode::FieldAccess(Box::new(self_expr), field_name),
+                                    span,
+                                ));
+                            }
+                        }
                         "a" | "an" => {
                             if self.is_ident_word("new") {
                                 self.advance(); // consume "new"
@@ -2827,7 +3162,7 @@ impl Parser {
                         "ask" => {
                             let is_ask_method = (matches!(self.peek(), Token::Identifier(_))
                                 && self.peek_at(1) == &Token::To)
-                                || (self.is_ident_word("the")
+                                || ((self.is_ident_word("the") || (self.in_method && self.is_ident_word("my")))
                                     && matches!(self.peek_at(1), Token::Identifier(_))
                                     && self.peek_at(2) == &Token::To);
                             if is_ask_method {
@@ -2923,7 +3258,7 @@ impl Parser {
                 Ok(Expr::with_span(ExprNode::Identifier(name.to_string()), span))
             }
             other => Err(ParseError {
-                message: format!("Expected expression, found {:?}", other),
+                message: format!("Expected a value or expression, but found {}", Self::describe_token(&other)),
                 span,
             }),
         }
@@ -3406,5 +3741,46 @@ define main:
         assert_eq!(program.functions.len(), 1);
         assert_eq!(program.functions[0].name, "main");
         assert_eq!(program.functions[0].body.len(), 10);
+    }
+
+    #[test]
+    fn test_fluid_prose_v1_1_my_me_list_write_cond_args_and_blank_lines() {
+        let src = r#"
+A Bag has a gold as Number and a slots as List.
+
+To has_slot on a Bag with idx as Number returning Number.
+If the item idx of my slots is positive, give back 1.
+Give back 0.
+Done.
+
+To upgrade on a Bag with idx as Number.
+Increase my gold by 10.
+
+If ask me to has_slot with idx is 1 and my gold is at least 10.
+Change the item idx of my slots to 99.
+Change the first item of my slots to 7.
+Done.
+Done.
+
+Let b be a new Bag with gold 5, slots a list of 1, 2, 3.
+Ask b to upgrade with 1.
+"#;
+        let program = parse_helper(src);
+        assert_eq!(program.struct_defs.len(), 1);
+        assert_eq!(program.method_defs.len(), 2);
+        assert_eq!(program.method_defs[1].name, "upgrade");
+        // Both statements across the internal blank line belong to `upgrade`!
+        assert_eq!(program.method_defs[1].body.len(), 2);
+        assert_eq!(program.functions.len(), 1);
+        assert_eq!(program.functions[0].name, "main");
+    }
+
+    #[test]
+    fn test_plain_english_parser_error_on_stray_done() {
+        let mut lexer = Lexer::new("Say \"hi\".\nDone.\n");
+        let tokens = lexer.tokenize().unwrap();
+        let mut parser = Parser::new(tokens);
+        let err = parser.parse_program().unwrap_err();
+        assert!(err[0].message.contains("outside of any open block"), "Got: {}", err[0].message);
     }
 }

@@ -148,26 +148,26 @@ Done.
 
 To next_roll on a Citadel with max_val as Number returning Number.
 If max_val is at most 1, give back 0.
-Let next_seed be (self's rng * 1103515245 + 12345) modulo 2147483647.
+Let next_seed be (my rng * 1103515245 + 12345) modulo 2147483647.
 If next_seed is negative, change next_seed to 0 - next_seed.
-Change self's rng to next_seed.
+Change my rng to next_seed.
 Give back (next_seed / 16) modulo max_val.
 Done.
 
 To add_note on a Citadel with text as Text.
-Append text to self's notes.
-If the length of self's notes is above 7, remove the item 0 from self's notes.
+Append text to my notes.
+If the length of my notes is above 7, remove the item 0 from my notes.
 Done.
 
 To has_relic on a Citadel with slot as Number returning Number.
 If slot is below 0 or slot is at least 6, give back 0.
-Give back the item slot of self's relics.
+Give back the item slot of my relics.
 Done.
 
 To count_relics on a Citadel returning Number.
 Let total be 0.
 For each slot from 0 to 5.
-If ask self to has_relic with slot is 1, increase total by 1.
+If ask me to has_relic with slot is 1, increase total by 1.
 Done.
 Give back total.
 Done.
@@ -175,13 +175,13 @@ Done.
 To grant_random_relic on a Citadel returning Text.
 Let missing be an empty list.
 For each slot from 0 to 5.
-If ask self to has_relic with slot is zero, append slot to missing.
+If ask me to has_relic with slot is zero, append slot to missing.
 Done.
 If missing is empty, give back "".
-Let pick_idx be ask self to next_roll with the length of missing.
+Let pick_idx be ask me to next_roll with the length of missing.
 Let chosen be the item pick_idx of missing.
-Call set_list with self's relics, chosen, 1.
-Increase self's score by 120.
+Change item chosen of my relics to 1.
+Increase my score by 120.
 Let title be call relic_title with chosen.
 Let icon be call relic_icon with chosen.
 Let desc be call relic_desc with chosen.
@@ -190,34 +190,34 @@ Done.
 
 To reveal_around on a Citadel with x as Number and y as Number.
 Let here be y * 5 + x.
-Call set_list with self's visited, here, 2.
+Change item here of my visited to 2.
 If y is above 0.
 Let n_idx be (y - 1) * 5 + x.
-If the item n_idx of self's visited is zero, call set_list with self's visited, n_idx, 1.
+If the item n_idx of my visited is zero, change item n_idx of my visited to 1.
 Done.
 If y is below 4.
 Let s_idx be (y + 1) * 5 + x.
-If the item s_idx of self's visited is zero, call set_list with self's visited, s_idx, 1.
+If the item s_idx of my visited is zero, change item s_idx of my visited to 1.
 Done.
 If x is above 0.
 Let w_idx be y * 5 + (x - 1).
-If the item w_idx of self's visited is zero, call set_list with self's visited, w_idx, 1.
+If the item w_idx of my visited is zero, change item w_idx of my visited to 1.
 Done.
 If x is below 4.
 Let e_idx be y * 5 + (x + 1).
-If the item e_idx of self's visited is zero, call set_list with self's visited, e_idx, 1.
+If the item e_idx of my visited is zero, change item e_idx of my visited to 1.
 Done.
 Done.
 
 To build_floor on a Citadel with floor_num as Number.
-Change self's floor to floor_num.
-Change self's px to 2.
-Change self's py to 4.
-Change self's mode to 0.
+Change my floor to floor_num.
+Change my px to 2.
+Change my py to 4.
+Change my mode to 0.
 Let new_rooms be an empty list.
 Let new_visited be an empty list.
 For each idx from 0 to 24.
-Let r be ask self to next_roll with 100.
+Let r be ask me to next_roll with 100.
 Let room_type be 0.
 If r is below 42.
 Change room_type to 2.
@@ -235,39 +235,40 @@ Done.
 Append room_type to new_rooms.
 Append 0 to new_visited.
 Done.
+
 # Anchor Entry Arch at bottom-center (2,4), Boss Sanctum at top-center (2,0),
 # and guarantee at least one Merchant, one Shrine, and one Treasure Vault on every floor!
-Call set_list with new_rooms, 22, 1.
-Call set_list with new_rooms, 2, 7.
-Call set_list with new_rooms, 16, 5.
-Call set_list with new_rooms, 18, 4.
-Call set_list with new_rooms, 12, 3.
-Call set_list with new_rooms, 7, 2.
-Change self's rooms to new_rooms.
-Change self's visited to new_visited.
-Ask self to reveal_around with 2 and 4.
+Change item 22 of new_rooms to 1.
+Change item 2 of new_rooms to 7.
+Change item 16 of new_rooms to 5.
+Change item 18 of new_rooms to 4.
+Change item 12 of new_rooms to 3.
+Change item 7 of new_rooms to 2.
+Change my rooms to new_rooms.
+Change my visited to new_visited.
+Ask me to reveal_around with 2 and 4.
 Let title be call floor_title with floor_num.
-Change self's banner to "Entered " joined with title joined with ". Seek the Boss Sanctum to the north!".
-Ask self to add_note with "🗺️ You step into " joined with title joined with ".".
+Change my banner to "Entered " joined with title joined with ". Seek the Boss Sanctum to the north!".
+Ask me to add_note with "🗺️ You step into " joined with title joined with ".".
 Done.
 
 To start_expedition on a Citadel.
 Let fresh_hero be a new Hero with hp 44, max_hp 44, mp 18, max_mp 18, atk 8, def 3, level 1, xp 0, next_xp 25, gold 35, potions 2, bombs 1, weapon_tier 0, armor_tier 0, combo 0, guarding 0, poison 0, empowered 0, and phoenix_used 0.
 Let idle_foe be a new Foe with foe_name "", foe_icon "", foe_hp 0, foe_max_hp 1, foe_atk 0, foe_def 0, foe_intent 0, foe_burn 0, foe_chill 0, foe_boss 0, foe_enraged 0, foe_xp 0, and foe_gold 0.
-Change self's hero to fresh_hero.
-Change self's foe to idle_foe.
-Change self's turns to 0.
-Change self's slain to 0.
-Change self's bosses_slain to 0.
-Change self's score to 0.
+Change my hero to fresh_hero.
+Change my foe to idle_foe.
+Change my turns to 0.
+Change my slain to 0.
+Change my bosses_slain to 0.
+Change my score to 0.
 Let fresh_relics be a list of 0, 0, 0, 0, 0, and 0.
-Change self's relics to fresh_relics.
-Change self's notes to an empty list.
-Let clock_seed be ep_time_now_ms() + self's high_score * 37 + 1337.
+Change my relics to fresh_relics.
+Change my notes to an empty list.
+Let clock_seed be ep_time_now_ms() + my high_score * 37 + 1337.
 If clock_seed is negative, change clock_seed to 0 - clock_seed.
-Change self's rng to clock_seed.
-Ask self to build_floor with 1.
-Ask self to add_note with "✨ Your torch flickers against ancient marble. Defeat the Sovereign atop Floor III!".
+Change my rng to clock_seed.
+Ask me to build_floor with 1.
+Ask me to add_note with "✨ Your torch flickers against ancient marble. Defeat the Sovereign atop Floor III!".
 Done.
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -275,46 +276,46 @@ Done.
 # ═══════════════════════════════════════════════════════════════════════════
 
 To hero_attack_power on a Citadel returning Number.
-Let power be self's hero's atk + self's hero's weapon_tier * 4.
-If ask self to has_relic with 0 is 1, increase power by 4.
+Let power be my hero's atk + my hero's weapon_tier * 4.
+If ask me to has_relic with 0 is 1, increase power by 4.
 Give back power.
 Done.
 
 To hero_defense_power on a Citadel returning Number.
-Give back self's hero's def + self's hero's armor_tier * 3.
+Give back my hero's def + my hero's armor_tier * 3.
 Done.
 
 To pick_next_intent on a Citadel.
-Let roll be ask self to next_roll with 100.
-If self's foe's foe_boss is 1.
+Let roll be ask me to next_roll with 100.
+If my foe's foe_boss is 1.
 If roll is below 30.
-Change self's foe's foe_intent to 4.
+Change my foe's foe_intent to 4.
 Otherwise if roll is below 58.
-Change self's foe's foe_intent to 1.
+Change my foe's foe_intent to 1.
 Otherwise if roll is below 78.
-Change self's foe's foe_intent to 2.
-Otherwise if roll is below 90 and self's foe's foe_hp is below self's foe's foe_max_hp.
-Change self's foe's foe_intent to 3.
+Change my foe's foe_intent to 2.
+Otherwise if roll is below 90 and my foe's foe_hp is below my foe's foe_max_hp.
+Change my foe's foe_intent to 3.
 Otherwise.
-Change self's foe's foe_intent to 0.
+Change my foe's foe_intent to 0.
 Done.
 Otherwise.
 If roll is below 42.
-Change self's foe's foe_intent to 0.
+Change my foe's foe_intent to 0.
 Otherwise if roll is below 68.
-Change self's foe's foe_intent to 1.
+Change my foe's foe_intent to 1.
 Otherwise if roll is below 86.
-Change self's foe's foe_intent to 2.
-Otherwise if self's foe's foe_hp is below self's foe's foe_max_hp.
-Change self's foe's foe_intent to 3.
+Change my foe's foe_intent to 2.
+Otherwise if my foe's foe_hp is below my foe's foe_max_hp.
+Change my foe's foe_intent to 3.
 Otherwise.
-Change self's foe's foe_intent to 0.
+Change my foe's foe_intent to 0.
 Done.
 Done.
 Done.
 
 To spawn_foe on a Citadel with is_boss_fight as Number.
-Let f be self's floor.
+Let f be my floor.
 Let name be "Shadow Goblin".
 Let icon be "👺".
 Let hp be 24.
@@ -349,7 +350,7 @@ Change xp_v to 150.
 Change gold_v to 200.
 Done.
 Otherwise.
-Let pick be ask self to next_roll with 3.
+Let pick be ask me to next_roll with 3.
 If f is 1.
 If pick is 0.
 Change name to "Courtyard Goblin".
@@ -431,340 +432,343 @@ Done.
 Done.
 Done.
 Let spawned be a new Foe with foe_name name, foe_icon icon, foe_hp hp, foe_max_hp hp, foe_atk atk, foe_def def_v, foe_intent 0, foe_burn 0, foe_chill 0, foe_boss is_boss_fight, foe_enraged 0, foe_xp xp_v, and foe_gold gold_v.
-Change self's foe to spawned.
-Change self's mode to 1.
-Change self's hero's guarding to 0.
+Change my foe to spawned.
+Change my mode to 1.
+Change my hero's guarding to 0.
 Let start_combo be 0.
-If ask self to has_relic with 2 is 1, change start_combo to 2.
-Change self's hero's combo to start_combo.
-Ask self to pick_next_intent.
+If ask me to has_relic with 2 is 1, change start_combo to 2.
+Change my hero's combo to start_combo.
+Ask me to pick_next_intent.
 If is_boss_fight is 1.
-Change self's banner to "BOSS ENCOUNTER: " joined with icon joined with " " joined with name joined with " blocks the sanctum!".
-Ask self to add_note with "👑 BOSS APPEARS: " joined with name joined with " (" joined with hp joined with " HP)!".
+Change my banner to "BOSS ENCOUNTER: " joined with icon joined with " " joined with name joined with " blocks the sanctum!".
+Ask me to add_note with "👑 BOSS APPEARS: " joined with name joined with " (" joined with hp joined with " HP)!".
 Otherwise.
-Change self's banner to icon joined with " " joined with name joined with " ambushes you in the hall!".
-Ask self to add_note with "⚔️ Encountered " joined with name joined with " (" joined with hp joined with " HP).".
+Change my banner to icon joined with " " joined with name joined with " ambushes you in the hall!".
+Ask me to add_note with "⚔️ Encountered " joined with name joined with " (" joined with hp joined with " HP).".
 Done.
 Done.
 
 To check_level_up on a Citadel.
-Repeat while self's hero's xp is at least self's hero's next_xp.
-Decrease self's hero's xp by self's hero's next_xp.
-Increase self's hero's level by 1.
-Increase self's hero's next_xp by 18.
-Increase self's hero's max_hp by 8.
-Increase self's hero's max_mp by 3.
-Increase self's hero's atk by 2.
-Increase self's hero's def by 1.
-Change self's hero's hp to self's hero's max_hp.
-Change self's hero's mp to self's hero's max_mp.
-Increase self's score by 100.
-Ask self to add_note with "🌟 LEVEL UP! Reached Level " joined with self's hero's level joined with " (+8 HP, +3 MP, +2 ATK, +1 DEF, full restore)!".
+Repeat while my hero's xp is at least my hero's next_xp.
+Decrease my hero's xp by my hero's next_xp.
+Increase my hero's level by 1.
+Increase my hero's next_xp by 18.
+Increase my hero's max_hp by 8.
+Increase my hero's max_mp by 3.
+Increase my hero's atk by 2.
+Increase my hero's def by 1.
+Change my hero's hp to my hero's max_hp.
+Change my hero's mp to my hero's max_mp.
+Increase my score by 100.
+Ask me to add_note with "🌟 LEVEL UP! Reached Level " joined with my hero's level joined with " (+8 HP, +3 MP, +2 ATK, +1 DEF, full restore)!".
 Done.
 Done.
 
 To award_victory on a Citadel.
-Let fname be self's foe's foe_name.
-Let is_boss be self's foe's foe_boss.
-Let xp_gain be self's foe's foe_xp.
-Let gold_gain be self's foe's foe_gold.
-If ask self to has_relic with 5 is 1, change gold_gain to (gold_gain * 3) / 2.
-Increase self's slain by 1.
-Increase self's hero's xp by xp_gain.
-Increase self's hero's gold by gold_gain.
-Increase self's score by xp_gain * 3 + gold_gain.
-Change self's hero's combo to 0.
-Change self's hero's guarding to 0.
-If ask self to has_relic with 1 is 1.
-Let healed be call clamp_max with self's hero's hp + 5 and self's hero's max_hp.
-Change self's hero's hp to healed.
-Ask self to add_note with "🍷 Vampiric Chalice drains +5 HP!".
+Let fname be my foe's foe_name.
+Let is_boss be my foe's foe_boss.
+Let xp_gain be my foe's foe_xp.
+Let gold_gain be my foe's foe_gold.
+If ask me to has_relic with 5 is 1, change gold_gain to (gold_gain * 3) / 2.
+Increase my slain by 1.
+Increase my hero's xp by xp_gain.
+Increase my hero's gold by gold_gain.
+Increase my score by xp_gain * 3 + gold_gain.
+Change my hero's combo to 0.
+Change my hero's guarding to 0.
+If ask me to has_relic with 1 is 1.
+Let healed be call clamp_max with my hero's hp + 5 and my hero's max_hp.
+Change my hero's hp to healed.
+Ask me to add_note with "🍷 Vampiric Chalice drains +5 HP!".
 Done.
-If ask self to has_relic with 4 is 1.
-Let mp_now be call clamp_max with self's hero's mp + 3 and self's hero's max_mp.
-Change self's hero's mp to mp_now.
+If ask me to has_relic with 4 is 1.
+Let mp_now be call clamp_max with my hero's mp + 3 and my hero's max_mp.
+Change my hero's mp to mp_now.
 Done.
-Let here be self's py * 5 + self's px.
-Ask self to add_note with "🏆 Defeated " joined with fname joined with "! Gained +" joined with xp_gain joined with " XP and +" joined with gold_gain joined with " gold.".
+Let here be my py * 5 + my px.
+Ask me to add_note with "🏆 Defeated " joined with fname joined with "! Gained +" joined with xp_gain joined with " XP and +" joined with gold_gain joined with " gold.".
 If is_boss is 1.
-Increase self's bosses_slain by 1.
-Increase self's score by 350.
-Let drop_relic be ask self to grant_random_relic.
-If string_length(drop_relic) is positive, ask self to add_note with "🎁 Boss Trophy Relic: " joined with drop_relic joined with "!".
-If self's floor is 3.
-Increase self's score by 1000.
-If self's score is above self's high_score, change self's high_score to self's score.
-Change self's mode to 5.
-Change self's banner to "VICTORY! You vanquished The Star-Eater Sovereign and reclaimed the Starlight Citadel!".
-Ask self to check_level_up.
+Increase my bosses_slain by 1.
+Increase my score by 350.
+Let drop_relic be ask me to grant_random_relic.
+If string_length(drop_relic) is positive, ask me to add_note with "🎁 Boss Trophy Relic: " joined with drop_relic joined with "!".
+If my floor is 3.
+Increase my score by 1000.
+If my score is above my high_score, change my high_score to my score.
+Change my mode to 5.
+Change my banner to "VICTORY! You vanquished The Star-Eater Sovereign and reclaimed the Starlight Citadel!".
+Ask me to check_level_up.
 Give back 0.
 Done.
-Call set_list with self's rooms, here, 8.
-Change self's mode to 0.
-Change self's banner to "👑 " joined with fname joined with " fell! The Starlight Stairway to Floor " joined with (self's floor + 1) joined with " is open!".
+Change item here of my rooms to 8.
+Change my mode to 0.
+Change my banner to "👑 " joined with fname joined with " fell! The Starlight Stairway to Floor " joined with (my floor + 1) joined with " is open!".
 Otherwise.
-Call set_list with self's rooms, here, 0.
-Change self's mode to 0.
-Change self's banner to "Victory over " joined with fname joined with "! (+" joined with xp_gain joined with " XP, +" joined with gold_gain joined with "g)".
+Change item here of my rooms to 0.
+Change my mode to 0.
+Change my banner to "Victory over " joined with fname joined with "! (+" joined with xp_gain joined with " XP, +" joined with gold_gain joined with "g)".
 Done.
-Ask self to check_level_up.
-If self's score is above self's high_score, change self's high_score to self's score.
+Ask me to check_level_up.
+If my score is above my high_score, change my high_score to my score.
 Give back 0.
 Done.
 
 To hurt_hero on a Citadel with raw_dmg as Number and source_label as Text.
-Let defense be ask self to hero_defense_power.
+Let defense be ask me to hero_defense_power.
 Let dmg be call clamp_min with raw_dmg - defense and 1.
-If self's hero's guarding is 1.
+If my hero's guarding is 1.
 Change dmg to call clamp_min with (dmg * 35) / 100 and 1.
-Ask self to add_note with "🛡️ Guard softened " joined with source_label joined with " to " joined with dmg joined with " dmg!".
+Ask me to add_note with "🛡️ Guard softened " joined with source_label joined with " to " joined with dmg joined with " dmg!".
 # Riposte counter-strike when guarding in active combat
-If self's mode is 1 and self's foe's foe_hp is positive.
-Let counter be call clamp_min with (ask self to hero_attack_power) / 2 and 3.
-Decrease self's foe's foe_hp by counter.
-Ask self to add_note with "⚡ Riposte counters for " joined with counter joined with " dmg!".
+If my mode is 1 and my foe's foe_hp is positive.
+Let counter be call clamp_min with (ask me to hero_attack_power) / 2 and 3.
+Decrease my foe's foe_hp by counter.
+Ask me to add_note with "⚡ Riposte counters for " joined with counter joined with " dmg!".
 Done.
 Otherwise.
-Ask self to add_note with "💢 " joined with source_label joined with " hits you for " joined with dmg joined with " dmg!".
+Ask me to add_note with "💢 " joined with source_label joined with " hits you for " joined with dmg joined with " dmg!".
 Done.
-Decrease self's hero's hp by dmg.
-If self's hero's hp is at most 0.
-Let has_phoenix be ask self to has_relic with 3.
-If has_phoenix is 1 and self's hero's phoenix_used is zero.
-Change self's hero's phoenix_used to 1.
-Change self's hero's hp to self's hero's max_hp / 2.
-Change self's hero's poison to 0.
-Change self's banner to "🪶 PHOENIX FEATHER ignites! You rise from the ashes with " joined with self's hero's hp joined with " HP!".
-Ask self to add_note with "🪶 Phoenix Feather saved you from death!".
+Decrease my hero's hp by dmg.
+If my hero's hp is at most 0.
+If ask me to has_relic with 3 is 1 and my hero's phoenix_used is zero.
+Change my hero's phoenix_used to 1.
+Change my hero's hp to my hero's max_hp / 2.
+Change my hero's poison to 0.
+Change my banner to "🪶 PHOENIX FEATHER ignites! You rise from the ashes with " joined with my hero's hp joined with " HP!".
+Ask me to add_note with "🪶 Phoenix Feather saved you from death!".
 Otherwise.
-Change self's hero's hp to 0.
-Change self's mode to 6.
-If self's score is above self's high_score, change self's high_score to self's score.
-Change self's banner to "You fell in the Starlight Citadel on Floor " joined with self's floor joined with "...".
-Ask self to add_note with "💀 You were defeated by " joined with source_label joined with ".".
+Change my hero's hp to 0.
+Change my mode to 6.
+If my score is above my high_score, change my high_score to my score.
+Change my banner to "You fell in the Starlight Citadel on Floor " joined with my floor joined with "...".
+Ask me to add_note with "💀 You were defeated by " joined with source_label joined with ".".
 Done.
 Done.
 Done.
 
 To resolve_foe_turn on a Citadel.
-If self's mode is not 1, give back 0.
-Increase self's turns by 1.
+If my mode is not 1, give back 0.
+Increase my turns by 1.
+
 # 1. Enemy Burn damage over time
-If self's foe's foe_burn is positive.
-Let burn_dmg be 4 + self's floor * 2.
-Decrease self's foe's foe_hp by burn_dmg.
-Decrease self's foe's foe_burn by 1.
-Ask self to add_note with "🔥 Solar Burn scorches " joined with self's foe's foe_name joined with " for " joined with burn_dmg joined with " dmg!".
+If my foe's foe_burn is positive.
+Let burn_dmg be 4 + my floor * 2.
+Decrease my foe's foe_hp by burn_dmg.
+Decrease my foe's foe_burn by 1.
+Ask me to add_note with "🔥 Solar Burn scorches " joined with my foe's foe_name joined with " for " joined with burn_dmg joined with " dmg!".
 Done.
-If self's foe's foe_hp is at most 0.
-Ask self to award_victory.
+If my foe's foe_hp is at most 0.
+Ask me to award_victory.
 Give back 0.
 Done.
+
 # 2. Boss Phase 2 Enrage below 50% HP
-If self's foe's foe_boss is 1 and self's foe's foe_enraged is zero and self's foe's foe_hp * 2 is at most self's foe's foe_max_hp.
-Change self's foe's foe_enraged to 1.
-Increase self's foe's foe_atk by 4.
-Ask self to add_note with "🔥 PHASE II: " joined with self's foe's foe_name joined with " ENRAGES! (+4 Attack)".
+If my foe's foe_boss is 1 and my foe's foe_enraged is zero and my foe's foe_hp * 2 is at most my foe's foe_max_hp.
+Change my foe's foe_enraged to 1.
+Increase my foe's foe_atk by 4.
+Ask me to add_note with "🔥 PHASE II: " joined with my foe's foe_name joined with " ENRAGES! (+4 Attack)".
 Done.
+
 # 3. Execute telegraphed enemy intent
-Let intent be self's foe's foe_intent.
-Let base_atk be self's foe's foe_atk.
-If self's foe's foe_chill is positive.
+Let intent be my foe's foe_intent.
+Let base_atk be my foe's foe_atk.
+If my foe's foe_chill is positive.
 Change base_atk to call clamp_min with base_atk / 2 and 2.
-Decrease self's foe's foe_chill by 1.
-Ask self to add_note with "❄️ Frost Chill weakens " joined with self's foe's foe_name joined with "'s strike!".
+Decrease my foe's foe_chill by 1.
+Ask me to add_note with "❄️ Frost Chill weakens " joined with my foe's foe_name joined with "'s strike!".
 Done.
 If intent is 0.
-Ask self to hurt_hero with base_atk and self's foe's foe_name.
+Ask me to hurt_hero with base_atk and my foe's foe_name.
 Otherwise if intent is 1.
-Ask self to hurt_hero with base_atk * 2 and self's foe's foe_name joined with "'s Heavy Slam".
+Ask me to hurt_hero with base_atk * 2 and my foe's foe_name joined with "'s Heavy Slam".
 Otherwise if intent is 2.
-Ask self to hurt_hero with base_atk and self's foe's foe_name joined with "'s Venom Spit".
-If self's mode is 1.
-Change self's hero's poison to 3.
-Ask self to add_note with "☠️ You are Poisoned for 3 turns!".
+Ask me to hurt_hero with base_atk and my foe's foe_name joined with "'s Venom Spit".
+If my mode is 1.
+Change my hero's poison to 3.
+Ask me to add_note with "☠️ You are Poisoned for 3 turns!".
 Done.
 Otherwise if intent is 3.
-Let mend_amt be 8 + self's floor * 4.
-Change self's foe's foe_hp to call clamp_max with self's foe's foe_hp + mend_amt and self's foe's foe_max_hp.
-Ask self to add_note with "🛡️ " joined with self's foe's foe_name joined with " channels Dark Mend (+" joined with mend_amt joined with " HP).".
+Let mend_amt be 8 + my floor * 4.
+Change my foe's foe_hp to call clamp_max with my foe's foe_hp + mend_amt and my foe's foe_max_hp.
+Ask me to add_note with "🛡️ " joined with my foe's foe_name joined with " channels Dark Mend (+" joined with mend_amt joined with " HP).".
 Otherwise.
-Ask self to hurt_hero with base_atk * 2 + 5 and self's foe's foe_name joined with "'s STARFALL".
+Ask me to hurt_hero with base_atk * 2 + 5 and my foe's foe_name joined with "'s STARFALL".
 Done.
 # Check if Riposte killed the foe!
-If self's mode is 1 and self's foe's foe_hp is at most 0.
-Ask self to award_victory.
+If my mode is 1 and my foe's foe_hp is at most 0.
+Ask me to award_victory.
 Give back 0.
 Done.
+
 # 4. Hero Poison tick
-If self's mode is 1 and self's hero's poison is positive.
-Let p_dmg be 2 + self's floor.
-Decrease self's hero's poison by 1.
-Decrease self's hero's hp by p_dmg.
-Ask self to add_note with "☠️ Venom deals " joined with p_dmg joined with " poison dmg (" joined with self's hero's poison joined with " turns left).".
-If self's hero's hp is at most 0.
-Change self's hero's hp to 1.
-Ask self to hurt_hero with 99 and "Lethal Venom".
+If my mode is 1 and my hero's poison is positive.
+Let p_dmg be 2 + my floor.
+Decrease my hero's poison by 1.
+Decrease my hero's hp by p_dmg.
+Ask me to add_note with "☠️ Venom deals " joined with p_dmg joined with " poison dmg (" joined with my hero's poison joined with " turns left).".
+If my hero's hp is at most 0.
+Change my hero's hp to 1.
+Ask me to hurt_hero with 99 and "Lethal Venom".
 Done.
 Done.
-Change self's hero's guarding to 0.
-If self's mode is 1, ask self to pick_next_intent.
+Change my hero's guarding to 0.
+If my mode is 1, ask me to pick_next_intent.
 Give back 0.
 Done.
 
 To action_strike on a Citadel.
-If self's mode is not 1, give back 0.
-Change self's hero's guarding to 0.
-Let power be ask self to hero_attack_power.
-Let variance be ask self to next_roll with 4.
+If my mode is not 1, give back 0.
+Change my hero's guarding to 0.
+Let power be ask me to hero_attack_power.
+Let variance be ask me to next_roll with 4.
 Let raw be power + variance.
-Let crit_roll be ask self to next_roll with 100.
+Let crit_roll be ask me to next_roll with 100.
 Let is_crit be 0.
-If crit_roll is below 20 or self's hero's empowered is 1.
+If crit_roll is below 20 or my hero's empowered is 1.
 Change is_crit to 1.
 Change raw to (raw * 3) / 2.
-Change self's hero's empowered to 0.
+Change my hero's empowered to 0.
 Done.
-Let dmg be call clamp_min with raw - self's foe's foe_def and 2.
-Decrease self's foe's foe_hp by dmg.
-Change self's hero's combo to call clamp_max with self's hero's combo + 1 and 5.
-Change self's hero's mp to call clamp_max with self's hero's mp + 1 and self's hero's max_mp.
+Let dmg be call clamp_min with raw - my foe's foe_def and 2.
+Decrease my foe's foe_hp by dmg.
+Change my hero's combo to call clamp_max with my hero's combo + 1 and 5.
+Change my hero's mp to call clamp_max with my hero's mp + 1 and my hero's max_mp.
 If is_crit is 1.
-Change self's banner to "⚡ CRITICAL STRIKE! You cleave " joined with self's foe's foe_name joined with " for " joined with dmg joined with " dmg!".
-Ask self to add_note with "⚡ Critical Strike dealt " joined with dmg joined with " dmg! (Combo " joined with self's hero's combo joined with ")".
+Change my banner to "⚡ CRITICAL STRIKE! You cleave " joined with my foe's foe_name joined with " for " joined with dmg joined with " dmg!".
+Ask me to add_note with "⚡ Critical Strike dealt " joined with dmg joined with " dmg! (Combo " joined with my hero's combo joined with ")".
 Otherwise.
-Change self's banner to "⚔️ You strike " joined with self's foe's foe_name joined with " for " joined with dmg joined with " dmg.".
-Ask self to add_note with "⚔️ Strike dealt " joined with dmg joined with " dmg. (Combo " joined with self's hero's combo joined with ")".
+Change my banner to "⚔️ You strike " joined with my foe's foe_name joined with " for " joined with dmg joined with " dmg.".
+Ask me to add_note with "⚔️ Strike dealt " joined with dmg joined with " dmg. (Combo " joined with my hero's combo joined with ")".
 Done.
-If self's foe's foe_hp is at most 0.
-Ask self to award_victory.
+If my foe's foe_hp is at most 0.
+Ask me to award_victory.
 Give back 0.
 Done.
-Ask self to resolve_foe_turn.
+Ask me to resolve_foe_turn.
 Give back 0.
 Done.
 
 To action_guard on a Citadel.
-If self's mode is not 1, give back 0.
-Change self's hero's guarding to 1.
-Change self's hero's mp to call clamp_max with self's hero's mp + 4 and self's hero's max_mp.
-Change self's hero's combo to call clamp_max with self's hero's combo + 1 and 5.
-Change self's banner to "🛡️ You raise your shield (+4 MP, 65% block + Riposte)!".
-Ask self to add_note with "🛡️ Raised Guard & Riposte stance (+4 MP).".
-Ask self to resolve_foe_turn.
+If my mode is not 1, give back 0.
+Change my hero's guarding to 1.
+Change my hero's mp to call clamp_max with my hero's mp + 4 and my hero's max_mp.
+Change my hero's combo to call clamp_max with my hero's combo + 1 and 5.
+Change my banner to "🛡️ You raise your shield (+4 MP, 65% block + Riposte)!".
+Ask me to add_note with "🛡️ Raised Guard & Riposte stance (+4 MP).".
+Ask me to resolve_foe_turn.
 Give back 0.
 Done.
 
 To action_cast_flare on a Citadel.
-If self's mode is not 1, give back 0.
-If self's hero's mp is below 4.
-Change self's banner to "Not enough Mana for Solar Flare (needs 4 MP)!".
+If my mode is not 1, give back 0.
+If my hero's mp is below 4.
+Change my banner to "Not enough Mana for Solar Flare (needs 4 MP)!".
 Give back 0.
 Done.
-Decrease self's hero's mp by 4.
-Change self's hero's guarding to 0.
-Let dmg be 10 + self's hero's level * 3 + self's hero's weapon_tier * 2.
-Decrease self's foe's foe_hp by dmg.
-Change self's foe's foe_burn to 3.
-Change self's banner to "🔥 SOLAR FLARE blasts " joined with self's foe's foe_name joined with " for " joined with dmg joined with " dmg + 3 turns Burn!".
-Ask self to add_note with "🔥 Solar Flare dealt " joined with dmg joined with " dmg and ignited Burn!".
-If self's foe's foe_hp is at most 0.
-Ask self to award_victory.
+Decrease my hero's mp by 4.
+Change my hero's guarding to 0.
+Let dmg be 10 + my hero's level * 3 + my hero's weapon_tier * 2.
+Decrease my foe's foe_hp by dmg.
+Change my foe's foe_burn to 3.
+Change my banner to "🔥 SOLAR FLARE blasts " joined with my foe's foe_name joined with " for " joined with dmg joined with " dmg + 3 turns Burn!".
+Ask me to add_note with "🔥 Solar Flare dealt " joined with dmg joined with " dmg and ignited Burn!".
+If my foe's foe_hp is at most 0.
+Ask me to award_victory.
 Give back 0.
 Done.
-Ask self to resolve_foe_turn.
+Ask me to resolve_foe_turn.
 Give back 0.
 Done.
 
 To action_cast_frost on a Citadel.
-If self's mode is not 1, give back 0.
-If self's hero's mp is below 5.
-Change self's banner to "Not enough Mana for Frost Bind (needs 5 MP)!".
+If my mode is not 1, give back 0.
+If my hero's mp is below 5.
+Change my banner to "Not enough Mana for Frost Bind (needs 5 MP)!".
 Give back 0.
 Done.
-Decrease self's hero's mp by 5.
-Change self's hero's guarding to 0.
-Let dmg be 8 + self's hero's level * 2.
-Decrease self's foe's foe_hp by dmg.
-Change self's foe's foe_chill to 2.
-Change self's banner to "❄️ FROST BIND hits for " joined with dmg joined with " dmg and chills the enemy (halves next 2 attacks)!".
-Ask self to add_note with "❄️ Frost Bind dealt " joined with dmg joined with " dmg and inflicted Chill (2 turns)!".
-If self's foe's foe_hp is at most 0.
-Ask self to award_victory.
+Decrease my hero's mp by 5.
+Change my hero's guarding to 0.
+Let dmg be 8 + my hero's level * 2.
+Decrease my foe's foe_hp by dmg.
+Change my foe's foe_chill to 2.
+Change my banner to "❄️ FROST BIND hits for " joined with dmg joined with " dmg and chills the enemy (halves next 2 attacks)!".
+Ask me to add_note with "❄️ Frost Bind dealt " joined with dmg joined with " dmg and inflicted Chill (2 turns)!".
+If my foe's foe_hp is at most 0.
+Ask me to award_victory.
 Give back 0.
 Done.
-Ask self to resolve_foe_turn.
+Ask me to resolve_foe_turn.
 Give back 0.
 Done.
 
 To action_cast_mend on a Citadel.
-If self's mode is above 4, give back 0.
-If self's hero's mp is below 4.
-Change self's banner to "Not enough Mana for Starlight Mend (needs 4 MP)!".
+If my mode is above 4, give back 0.
+If my hero's mp is below 4.
+Change my banner to "Not enough Mana for Starlight Mend (needs 4 MP)!".
 Give back 0.
 Done.
-Decrease self's hero's mp by 4.
-Let heal be 14 + self's hero's level * 4.
-Change self's hero's hp to call clamp_max with self's hero's hp + heal and self's hero's max_hp.
-Change self's hero's poison to 0.
-Change self's banner to "✨ STARLIGHT MEND restores +" joined with heal joined with " HP and cleanses Poison!".
-Ask self to add_note with "✨ Starlight Mend restored +" joined with heal joined with " HP.".
-If self's mode is 1, ask self to resolve_foe_turn.
+Decrease my hero's mp by 4.
+Let heal be 14 + my hero's level * 4.
+Change my hero's hp to call clamp_max with my hero's hp + heal and my hero's max_hp.
+Change my hero's poison to 0.
+Change my banner to "✨ STARLIGHT MEND restores +" joined with heal joined with " HP and cleanses Poison!".
+Ask me to add_note with "✨ Starlight Mend restored +" joined with heal joined with " HP.".
+If my mode is 1, ask me to resolve_foe_turn.
 Give back 0.
 Done.
 
 To action_cast_nova on a Citadel.
-If self's mode is not 1, give back 0.
-If self's hero's mp is below 6 or self's hero's combo is below 2.
-Change self's banner to "Astral Nova needs 6 MP and at least 2 Combo stacks!".
+If my mode is not 1, give back 0.
+If my hero's mp is below 6 or my hero's combo is below 2.
+Change my banner to "Astral Nova needs 6 MP and at least 2 Combo stacks!".
 Give back 0.
 Done.
-Decrease self's hero's mp by 6.
-Let stacks be self's hero's combo.
-Change self's hero's combo to 0.
-Change self's hero's guarding to 0.
-Let dmg be (ask self to hero_attack_power) + stacks * 8 + self's hero's level * 2.
-Decrease self's foe's foe_hp by dmg.
-Change self's banner to "🌌 ASTRAL NOVA consumes " joined with stacks joined with " Combo for " joined with dmg joined with " MASSIVE dmg!".
-Ask self to add_note with "🌌 Astral Nova unleashed " joined with stacks joined with " Combo for " joined with dmg joined with " dmg!".
-If self's foe's foe_hp is at most 0.
-Ask self to award_victory.
+Decrease my hero's mp by 6.
+Let stacks be my hero's combo.
+Change my hero's combo to 0.
+Change my hero's guarding to 0.
+Let dmg be (ask me to hero_attack_power) + stacks * 8 + my hero's level * 2.
+Decrease my foe's foe_hp by dmg.
+Change my banner to "🌌 ASTRAL NOVA consumes " joined with stacks joined with " Combo for " joined with dmg joined with " MASSIVE dmg!".
+Ask me to add_note with "🌌 Astral Nova unleashed " joined with stacks joined with " Combo for " joined with dmg joined with " dmg!".
+If my foe's foe_hp is at most 0.
+Ask me to award_victory.
 Give back 0.
 Done.
-Ask self to resolve_foe_turn.
+Ask me to resolve_foe_turn.
 Give back 0.
 Done.
 
 To action_drink_potion on a Citadel.
-If self's mode is above 4, give back 0.
-If self's hero's potions is at most 0.
-Change self's banner to "Your belt has no Healing Potions left!".
+If my mode is above 4, give back 0.
+If my hero's potions is at most 0.
+Change my banner to "Your belt has no Healing Potions left!".
 Give back 0.
 Done.
-Decrease self's hero's potions by 1.
-Let heal be (self's hero's max_hp * 45) / 100.
-Change self's hero's hp to call clamp_max with self's hero's hp + heal and self's hero's max_hp.
-Change self's hero's poison to 0.
-Change self's banner to "🧪 Drank Healing Potion (+" joined with heal joined with " HP, cured poison)!".
-Ask self to add_note with "🧪 Healing Potion restored +" joined with heal joined with " HP.".
-If self's mode is 1, ask self to resolve_foe_turn.
+Decrease my hero's potions by 1.
+Let heal be (my hero's max_hp * 45) / 100.
+Change my hero's hp to call clamp_max with my hero's hp + heal and my hero's max_hp.
+Change my hero's poison to 0.
+Change my banner to "🧪 Drank Healing Potion (+" joined with heal joined with " HP, cured poison)!".
+Ask me to add_note with "🧪 Healing Potion restored +" joined with heal joined with " HP.".
+If my mode is 1, ask me to resolve_foe_turn.
 Give back 0.
 Done.
 
 To action_smoke_bomb on a Citadel.
-If self's mode is not 1, give back 0.
-If self's foe's foe_boss is 1.
-Change self's banner to "💨 You cannot flee from a Floor Boss sanctum!".
+If my mode is not 1, give back 0.
+If my foe's foe_boss is 1.
+Change my banner to "💨 You cannot flee from a Floor Boss sanctum!".
 Give back 0.
 Done.
-If self's hero's bombs is at most 0.
-Change self's banner to "You have no Smoke Bombs left!".
+If my hero's bombs is at most 0.
+Change my banner to "You have no Smoke Bombs left!".
 Give back 0.
 Done.
-Decrease self's hero's bombs by 1.
-Change self's mode to 0.
-Change self's banner to "💨 Smoke Bomb explodes! You slip back into the corridor safely.".
-Ask self to add_note with "💨 Escaped " joined with self's foe's foe_name joined with " using a Smoke Bomb.".
+Decrease my hero's bombs by 1.
+Change my mode to 0.
+Change my banner to "💨 Smoke Bomb explodes! You slip back into the corridor safely.".
+Ask me to add_note with "💨 Escaped " joined with my foe's foe_name joined with " using a Smoke Bomb.".
 Give back 0.
 Done.
 
@@ -773,213 +777,213 @@ Done.
 # ═══════════════════════════════════════════════════════════════════════════
 
 To move_hero on a Citadel with dx as Number and dy as Number.
-If self's mode is not 0, give back 0.
-Let nx be self's px + dx.
-Let ny be self's py + dy.
+If my mode is not 0, give back 0.
+Let nx be my px + dx.
+Let ny be my py + dy.
 If nx is below 0 or nx is above 4 or ny is below 0 or ny is above 4.
-Change self's banner to "Solid citadel stone blocks that direction.".
+Change my banner to "Solid citadel stone blocks that direction.".
 Give back 0.
 Done.
-Change self's px to nx.
-Change self's py to ny.
-Increase self's turns by 1.
-Ask self to reveal_around with nx and ny.
+Change my px to nx.
+Change my py to ny.
+Increase my turns by 1.
+Ask me to reveal_around with nx and ny.
 # Gentle exploration mana recovery
-Change self's hero's mp to call clamp_max with self's hero's mp + 1 and self's hero's max_mp.
+Change my hero's mp to call clamp_max with my hero's mp + 1 and my hero's max_mp.
 Let idx be ny * 5 + nx.
-Let rtype be the item idx of self's rooms.
+Let rtype be the item idx of my rooms.
 If rtype is 2.
-Ask self to spawn_foe with 0.
+Ask me to spawn_foe with 0.
 Otherwise if rtype is 7.
-Ask self to spawn_foe with 1.
+Ask me to spawn_foe with 1.
 Otherwise if rtype is 3.
-Let chest_gold be 22 + self's floor * 12 + (ask self to next_roll with 15).
-If ask self to has_relic with 5 is 1, change chest_gold to (chest_gold * 3) / 2.
-Increase self's hero's gold by chest_gold.
-Increase self's score by 60.
-Call set_list with self's rooms, idx, 0.
-Let bonus_roll be ask self to next_roll with 100.
+Let chest_gold be 22 + my floor * 12 + (ask me to next_roll with 15).
+If ask me to has_relic with 5 is 1, change chest_gold to (chest_gold * 3) / 2.
+Increase my hero's gold by chest_gold.
+Increase my score by 60.
+Change item idx of my rooms to 0.
+Let bonus_roll be ask me to next_roll with 100.
 If bonus_roll is below 55.
-Let found_relic be ask self to grant_random_relic.
+Let found_relic be ask me to grant_random_relic.
 If string_length(found_relic) is positive.
-Change self's banner to "💎 TREASURE VAULT! Found +" joined with chest_gold joined with "g and Relic: " joined with found_relic joined with "!".
-Ask self to add_note with "💎 Vault looted: +" joined with chest_gold joined with "g + " joined with found_relic joined with "!".
+Change my banner to "💎 TREASURE VAULT! Found +" joined with chest_gold joined with "g and Relic: " joined with found_relic joined with "!".
+Ask me to add_note with "💎 Vault looted: +" joined with chest_gold joined with "g + " joined with found_relic joined with "!".
 Otherwise.
-Increase self's hero's potions by 1.
-Change self's banner to "💎 TREASURE VAULT! Found +" joined with chest_gold joined with "g and +1 Healing Potion!".
-Ask self to add_note with "💎 Vault looted: +" joined with chest_gold joined with "g + 1 Potion.".
+Increase my hero's potions by 1.
+Change my banner to "💎 TREASURE VAULT! Found +" joined with chest_gold joined with "g and +1 Healing Potion!".
+Ask me to add_note with "💎 Vault looted: +" joined with chest_gold joined with "g + 1 Potion.".
 Done.
 Otherwise.
-Increase self's hero's potions by 1.
-Change self's banner to "💎 TREASURE VAULT! Found +" joined with chest_gold joined with "g and +1 Healing Potion!".
-Ask self to add_note with "💎 Vault looted: +" joined with chest_gold joined with "g + 1 Potion.".
+Increase my hero's potions by 1.
+Change my banner to "💎 TREASURE VAULT! Found +" joined with chest_gold joined with "g and +1 Healing Potion!".
+Ask me to add_note with "💎 Vault looted: +" joined with chest_gold joined with "g + 1 Potion.".
 Done.
 Otherwise if rtype is 4.
-Change self's mode to 3.
-Change self's banner to "✨ You discover a glowing Starlight Shrine. Choose a blessing!".
-Ask self to add_note with "✨ Reached a Starlight Shrine.".
+Change my mode to 3.
+Change my banner to "✨ You discover a glowing Starlight Shrine. Choose a blessing!".
+Ask me to add_note with "✨ Reached a Starlight Shrine.".
 Otherwise if rtype is 5.
-Change self's mode to 2.
-Change self's banner to "🛒 A hooded Starlight Merchant spreads gleaming wares before you.".
-Ask self to add_note with "🛒 Met the Wandering Merchant.".
+Change my mode to 2.
+Change my banner to "🛒 A hooded Starlight Merchant spreads gleaming wares before you.".
+Ask me to add_note with "🛒 Met the Wandering Merchant.".
 Otherwise if rtype is 6.
-Change self's mode to 4.
-Change self's banner to "⚠️ Runic dart plates line this chamber! Disarm carefully or dash across?".
-Ask self to add_note with "⚠️ Entered an Ancient Trap Chamber!".
+Change my mode to 4.
+Change my banner to "⚠️ Runic dart plates line this chamber! Disarm carefully or dash across?".
+Ask me to add_note with "⚠️ Entered an Ancient Trap Chamber!".
 Otherwise if rtype is 8.
-Change self's banner to "🌀 The open Starlight Stairway glows before you. Tap Descend when ready!".
+Change my banner to "🌀 The open Starlight Stairway glows before you. Tap Descend when ready!".
 Otherwise.
-Change self's banner to "Quiet starlit corridors stretch ahead. Your mana recovers gently (+1 MP).".
+Change my banner to "Quiet starlit corridors stretch ahead. Your mana recovers gently (+1 MP).".
 Done.
 Give back 0.
 Done.
 
 To action_shrine on a Citadel with choice as Number.
-If self's mode is not 3, give back 0.
-Let idx be self's py * 5 + self's px.
-Call set_list with self's rooms, idx, 0.
-Change self's mode to 0.
+If my mode is not 3, give back 0.
+Let idx be my py * 5 + my px.
+Change item idx of my rooms to 0.
+Change my mode to 0.
 If choice is 1.
-Change self's hero's hp to self's hero's max_hp.
-Change self's hero's mp to self's hero's max_mp.
-Change self's hero's poison to 0.
-Change self's banner to "✨ Starlight washes over you! Full HP, full MP, and poison cleansed.".
-Ask self to add_note with "✨ Shrine Restoration: full HP & MP!".
+Change my hero's hp to my hero's max_hp.
+Change my hero's mp to my hero's max_mp.
+Change my hero's poison to 0.
+Change my banner to "✨ Starlight washes over you! Full HP, full MP, and poison cleansed.".
+Ask me to add_note with "✨ Shrine Restoration: full HP & MP!".
 Otherwise.
-Increase self's hero's max_hp by 5.
-Increase self's hero's hp by 5.
-Increase self's hero's atk by 2.
-Increase self's hero's def by 1.
-Change self's hero's empowered to 1.
-Increase self's score by 80.
-Change self's banner to "🌟 Starlight Blessing! Permanently gained +5 Max HP, +2 ATK, +1 DEF & Empowered next strike!".
-Ask self to add_note with "🌟 Shrine Blessing: +5 Max HP, +2 ATK, +1 DEF!".
+Increase my hero's max_hp by 5.
+Increase my hero's hp by 5.
+Increase my hero's atk by 2.
+Increase my hero's def by 1.
+Change my hero's empowered to 1.
+Increase my score by 80.
+Change my banner to "🌟 Starlight Blessing! Permanently gained +5 Max HP, +2 ATK, +1 DEF & Empowered next strike!".
+Ask me to add_note with "🌟 Shrine Blessing: +5 Max HP, +2 ATK, +1 DEF!".
 Done.
 Give back 0.
 Done.
 
 To action_trap on a Citadel with choice as Number.
-If self's mode is not 4, give back 0.
-Let idx be self's py * 5 + self's px.
-Call set_list with self's rooms, idx, 0.
-Change self's mode to 0.
-Let roll be ask self to next_roll with 100.
+If my mode is not 4, give back 0.
+Let idx be my py * 5 + my px.
+Change item idx of my rooms to 0.
+Change my mode to 0.
+Let roll be ask me to next_roll with 100.
 If choice is 1.
 If roll is below 72.
-Let reward be 20 + self's floor * 10.
-Increase self's hero's gold by reward.
-Increase self's hero's xp by 12.
-Increase self's score by 70.
-Change self's banner to "🔧 Masterful disarm! Claimed +" joined with reward joined with "g and +12 XP from the mechanism.".
-Ask self to add_note with "🔧 Disarmed ancient trap (+12 XP, +" joined with reward joined with "g).".
-Ask self to check_level_up.
+Let reward be 20 + my floor * 10.
+Increase my hero's gold by reward.
+Increase my hero's xp by 12.
+Increase my score by 70.
+Change my banner to "🔧 Masterful disarm! Claimed +" joined with reward joined with "g and +12 XP from the mechanism.".
+Ask me to add_note with "🔧 Disarmed ancient trap (+12 XP, +" joined with reward joined with "g).".
+Ask me to check_level_up.
 Otherwise.
-Let trap_dmg be 6 + self's floor * 3.
-Ask self to hurt_hero with trap_dmg and "Ancient Dart Trap".
-If self's mode is 0, change self's banner to "⚠️ The spring snapped! You took a grazing dart but cleared the chamber.".
+Let trap_dmg be 6 + my floor * 3.
+Ask me to hurt_hero with trap_dmg and "Ancient Dart Trap".
+If my mode is 0, change my banner to "⚠️ The spring snapped! You took a grazing dart but cleared the chamber.".
 Done.
 Otherwise.
 If roll is below 55.
-Change self's hero's empowered to 1.
-Increase self's hero's gold by 12.
-Change self's banner to "💨 Clean dash! Dodged every dart, grabbed +12g, and your next strike is Empowered!".
-Ask self to add_note with "💨 Dashed cleanly past the trap (+12g, Empowered)!".
+Change my hero's empowered to 1.
+Increase my hero's gold by 12.
+Change my banner to "💨 Clean dash! Dodged every dart, grabbed +12g, and your next strike is Empowered!".
+Ask me to add_note with "💨 Dashed cleanly past the trap (+12g, Empowered)!".
 Otherwise.
-Let graze be 4 + self's floor * 2.
-Ask self to hurt_hero with graze and "Runic Pressure Plate".
-If self's mode is 0, change self's banner to "💨 You dashed through with a minor scratch and grabbed +10g.".
-Increase self's hero's gold by 10.
+Let graze be 4 + my floor * 2.
+Ask me to hurt_hero with graze and "Runic Pressure Plate".
+If my mode is 0, change my banner to "💨 You dashed through with a minor scratch and grabbed +10g.".
+Increase my hero's gold by 10.
 Done.
 Done.
 Give back 0.
 Done.
 
 To action_buy on a Citadel with item_code as Number.
-If self's mode is not 2, give back 0.
+If my mode is not 2, give back 0.
 If item_code is 1.
-If self's hero's gold is below 20.
-Change self's banner to "Need 20 gold for a Healing Potion!".
+If my hero's gold is below 20.
+Change my banner to "Need 20 gold for a Healing Potion!".
 Give back 0.
 Done.
-Decrease self's hero's gold by 20.
-Increase self's hero's potions by 1.
-Change self's banner to "🧪 Purchased +1 Healing Potion!".
-Ask self to add_note with "🛒 Bought Healing Potion (-20g).".
+Decrease my hero's gold by 20.
+Increase my hero's potions by 1.
+Change my banner to "🧪 Purchased +1 Healing Potion!".
+Ask me to add_note with "🛒 Bought Healing Potion (-20g).".
 Otherwise if item_code is 2.
-Let cost be 35 + self's hero's weapon_tier * 25.
-If self's hero's weapon_tier is at least 4.
-Change self's banner to "Your blade is already Mythic Sovereign tier!".
+Let cost be 35 + my hero's weapon_tier * 25.
+If my hero's weapon_tier is at least 4.
+Change my banner to "Your blade is already Mythic Sovereign tier!".
 Give back 0.
 Done.
-If self's hero's gold is below cost.
-Change self's banner to "Need " joined with cost joined with " gold to reforge your blade!".
+If my hero's gold is below cost.
+Change my banner to "Need " joined with cost joined with " gold to reforge your blade!".
 Give back 0.
 Done.
-Decrease self's hero's gold by cost.
-Increase self's hero's weapon_tier by 1.
-Let wname be call weapon_title with self's hero's weapon_tier.
-Change self's banner to "⚔️ Blade forged into " joined with wname joined with " (+4 ATK)!".
-Ask self to add_note with "🛒 Forged " joined with wname joined with " (-" joined with cost joined with "g).".
+Decrease my hero's gold by cost.
+Increase my hero's weapon_tier by 1.
+Let wname be call weapon_title with my hero's weapon_tier.
+Change my banner to "⚔️ Blade forged into " joined with wname joined with " (+4 ATK)!".
+Ask me to add_note with "🛒 Forged " joined with wname joined with " (-" joined with cost joined with "g).".
 Otherwise if item_code is 3.
-Let cost be 35 + self's hero's armor_tier * 25.
-If self's hero's armor_tier is at least 4.
-Change self's banner to "Your armor is already Celestial Bastion tier!".
+Let cost be 35 + my hero's armor_tier * 25.
+If my hero's armor_tier is at least 4.
+Change my banner to "Your armor is already Celestial Bastion tier!".
 Give back 0.
 Done.
-If self's hero's gold is below cost.
-Change self's banner to "Need " joined with cost joined with " gold to reinforce your armor!".
+If my hero's gold is below cost.
+Change my banner to "Need " joined with cost joined with " gold to reinforce your armor!".
 Give back 0.
 Done.
-Decrease self's hero's gold by cost.
-Increase self's hero's armor_tier by 1.
-Let aname be call armor_title with self's hero's armor_tier.
-Change self's banner to "🛡️ Armor upgraded to " joined with aname joined with " (+3 DEF)!".
-Ask self to add_note with "🛒 Upgraded to " joined with aname joined with " (-" joined with cost joined with "g).".
+Decrease my hero's gold by cost.
+Increase my hero's armor_tier by 1.
+Let aname be call armor_title with my hero's armor_tier.
+Change my banner to "🛡️ Armor upgraded to " joined with aname joined with " (+3 DEF)!".
+Ask me to add_note with "🛒 Upgraded to " joined with aname joined with " (-" joined with cost joined with "g).".
 Otherwise if item_code is 4.
-If self's hero's gold is below 25.
-Change self's banner to "Need 25 gold for a Smoke Bomb!".
+If my hero's gold is below 25.
+Change my banner to "Need 25 gold for a Smoke Bomb!".
 Give back 0.
 Done.
-Decrease self's hero's gold by 25.
-Increase self's hero's bombs by 1.
-Change self's banner to "💨 Purchased +1 Smoke Bomb!".
-Ask self to add_note with "🛒 Bought Smoke Bomb (-25g).".
+Decrease my hero's gold by 25.
+Increase my hero's bombs by 1.
+Change my banner to "💨 Purchased +1 Smoke Bomb!".
+Ask me to add_note with "🛒 Bought Smoke Bomb (-25g).".
 Otherwise if item_code is 5.
-If self's hero's gold is below 55.
-Change self's banner to "Need 55 gold for a Mystery Relic!".
+If my hero's gold is below 55.
+Change my banner to "Need 55 gold for a Mystery Relic!".
 Give back 0.
 Done.
-Let rel be ask self to grant_random_relic.
+Let rel be ask me to grant_random_relic.
 If string_length(rel) is zero.
-Change self's banner to "You already own every ancient relic in the Citadel!".
+Change my banner to "You already own every ancient relic in the Citadel!".
 Give back 0.
 Done.
-Decrease self's hero's gold by 55.
-Change self's banner to "🎁 Unwrapped Mystery Relic: " joined with rel joined with "!".
-Ask self to add_note with "🛒 Bought Relic: " joined with rel joined with " (-55g).".
+Decrease my hero's gold by 55.
+Change my banner to "🎁 Unwrapped Mystery Relic: " joined with rel joined with "!".
+Ask me to add_note with "🛒 Bought Relic: " joined with rel joined with " (-55g).".
 Done.
 Give back 0.
 Done.
 
 To action_leave_room on a Citadel.
-If self's mode is 2 or self's mode is 3 or self's mode is 4.
-Change self's mode to 0.
-Change self's banner to "You return to the citadel corridors.".
+If my mode is 2 or my mode is 3 or my mode is 4.
+Change my mode to 0.
+Change my banner to "You return to the citadel corridors.".
 Done.
 Give back 0.
 Done.
 
 To action_descend on a Citadel.
-If self's mode is not 0, give back 0.
-Let idx be self's py * 5 + self's px.
-If the item idx of self's rooms is not 8.
-Change self's banner to "Defeat the Floor Boss to open the Starlight Stairway first!".
+If my mode is not 0, give back 0.
+Let idx be my py * 5 + my px.
+If the item idx of my rooms is not 8.
+Change my banner to "Defeat the Floor Boss to open the Starlight Stairway first!".
 Give back 0.
 Done.
-If self's floor is below 3.
-Change self's hero's hp to call clamp_max with self's hero's hp + 12 and self's hero's max_hp.
-Change self's hero's mp to self's hero's max_mp.
-Ask self to build_floor with self's floor + 1.
+If my floor is below 3.
+Change my hero's hp to call clamp_max with my hero's hp + 12 and my hero's max_hp.
+Change my hero's mp to my hero's max_mp.
+Ask me to build_floor with my floor + 1.
 Done.
 Give back 0.
 Done.
@@ -993,11 +997,11 @@ Call write_html with page and "<div class='map-grid'>".
 For each y from 0 to 4.
 For each x from 0 to 4.
 Let idx be y * 5 + x.
-Let vis be the item idx of self's visited.
-Let rtype be the item idx of self's rooms.
+Let vis be the item idx of my visited.
+Let rtype be the item idx of my rooms.
 Let cls be "tile fog".
 Let glyph be "·".
-If x is self's px and y is self's py.
+If x is my px and y is my py.
 Change cls to "tile hero".
 Change glyph to "🧙".
 Otherwise if vis is zero.
@@ -1029,47 +1033,47 @@ Done.
 
 To render_explore_html on a Citadel with page as Number.
 Call write_html with page and "<div class='card'>".
-Call write_html with page and "<div class='section-row'><span class='section-title'>" joined with (call floor_title with self's floor) joined with "</span><span class='pill'>Turn " joined with self's turns joined with "</span></div>".
-Ask self to render_map_html with page.
+Call write_html with page and "<div class='section-row'><span class='section-title'>" joined with (call floor_title with my floor) joined with "</span><span class='pill'>Turn " joined with my turns joined with "</span></div>".
+Ask me to render_map_html with page.
 Call write_html with page and "<div class='legend'>🧙 You · ⚔️ Foe · 💎 Vault · ✨ Shrine · 🛒 Shop · ⚠️ Trap · 👑 Boss</div>".
-Let here be self's py * 5 + self's px.
-If the item here of self's rooms is 8.
-Call write_html with page and "<a class='btn btn-gold full' href='/descend'>🌀 Ascend to Floor " joined with (self's floor + 1) joined with " (+12 HP, Full MP)</a>".
+Let here be my py * 5 + my px.
+If the item here of my rooms is 8.
+Call write_html with page and "<a class='btn btn-gold full' href='/descend'>🌀 Ascend to Floor " joined with (my floor + 1) joined with " (+12 HP, Full MP)</a>".
 Done.
 Call write_html with page and "<div class='dpad'>".
 Call write_html with page and "<div></div><a class='btn btn-nav' href='/move/north'>▲ North</a><div></div>".
-Call write_html with page and "<a class='btn btn-nav' href='/move/west'>◀ West</a><div class='coord'>" joined with self's px joined with "," joined with self's py joined with "</div><a class='btn btn-nav' href='/move/east'>East ▶</a>".
+Call write_html with page and "<a class='btn btn-nav' href='/move/west'>◀ West</a><div class='coord'>" joined with my px joined with "," joined with my py joined with "</div><a class='btn btn-nav' href='/move/east'>East ▶</a>".
 Call write_html with page and "<div></div><a class='btn btn-nav' href='/move/south'>▼ South</a><div></div>".
 Call write_html with page and "</div>".
 Call write_html with page and "<div class='btn-grid' style='margin-top:10px'>".
-Call write_html with page and "<a class='btn btn-green' href='/potion'>🧪 Drink Potion (" joined with self's hero's potions joined with ")</a>".
+Call write_html with page and "<a class='btn btn-green' href='/potion'>🧪 Drink Potion (" joined with my hero's potions joined with ")</a>".
 Call write_html with page and "<a class='btn btn-blue' href='/spell/mend'>✨ Starlight Mend (4 MP)</a>".
 Call write_html with page and "</div></div>".
 Done.
 
 To render_combat_html on a Citadel with page as Number.
-Let fhp_pct be call percent_of with self's foe's foe_hp and self's foe's foe_max_hp.
-Let est be call clamp_min with self's foe's foe_atk - (ask self to hero_defense_power) and 1.
-Let intent_txt be call intent_label with self's foe's foe_intent and est.
+Let fhp_pct be call percent_of with my foe's foe_hp and my foe's foe_max_hp.
+Let est be call clamp_min with my foe's foe_atk - (ask me to hero_defense_power) and 1.
+Let intent_txt be call intent_label with my foe's foe_intent and est.
 Let card_cls be "card foe-card".
-If self's foe's foe_boss is 1, change card_cls to "card boss-card".
+If my foe's foe_boss is 1, change card_cls to "card boss-card".
 Call write_html with page and "<div class='" joined with card_cls joined with "'>".
-Call write_html with page and "<div class='foe-head'><div class='foe-emblem'>" joined with self's foe's foe_icon joined with "</div><div>".
-Call write_html with page and "<div class='foe-name'>" joined with self's foe's foe_name joined with "</div>".
-Call write_html with page and "<div class='foe-sub'>ATK " joined with self's foe's foe_atk joined with " · DEF " joined with self's foe's foe_def joined with "</div>".
+Call write_html with page and "<div class='foe-head'><div class='foe-emblem'>" joined with my foe's foe_icon joined with "</div><div>".
+Call write_html with page and "<div class='foe-name'>" joined with my foe's foe_name joined with "</div>".
+Call write_html with page and "<div class='foe-sub'>ATK " joined with my foe's foe_atk joined with " · DEF " joined with my foe's foe_def joined with "</div>".
 Call write_html with page and "</div></div>".
-Call write_html with page and "<div class='bar-label'><span>Enemy HP</span><span>" joined with self's foe's foe_hp joined with " / " joined with self's foe's foe_max_hp joined with "</span></div>".
+Call write_html with page and "<div class='bar-label'><span>Enemy HP</span><span>" joined with my foe's foe_hp joined with " / " joined with my foe's foe_max_hp joined with "</span></div>".
 Call write_html with page and "<div class='bar'><div class='fill hp' style='width:" joined with fhp_pct joined with "%'></div></div>".
 Call write_html with page and "<div class='pills'>".
-If self's foe's foe_boss is 1, call write_html with page and "<span class='pill gold'>👑 FLOOR BOSS</span>".
-If self's foe's foe_enraged is 1, call write_html with page and "<span class='pill red'>🔥 ENRAGED</span>".
-If self's foe's foe_burn is positive, call write_html with page and "<span class='pill red'>🔥 Burning (" joined with self's foe's foe_burn joined with ")</span>".
-If self's foe's foe_chill is positive, call write_html with page and "<span class='pill blue'>❄️ Chilled (" joined with self's foe's foe_chill joined with ")</span>".
+If my foe's foe_boss is 1, call write_html with page and "<span class='pill gold'>👑 FLOOR BOSS</span>".
+If my foe's foe_enraged is 1, call write_html with page and "<span class='pill red'>🔥 ENRAGED</span>".
+If my foe's foe_burn is positive, call write_html with page and "<span class='pill red'>🔥 Burning (" joined with my foe's foe_burn joined with ")</span>".
+If my foe's foe_chill is positive, call write_html with page and "<span class='pill blue'>❄️ Chilled (" joined with my foe's foe_chill joined with ")</span>".
 Call write_html with page and "</div>".
 Call write_html with page and "<div class='intent-box'>" joined with intent_txt joined with "</div>".
-Call write_html with page and "<div class='combo-row'><span>⚡ Combo Stacks: <b>" joined with self's hero's combo joined with " / 5</b></span>".
-If self's hero's empowered is 1, call write_html with page and "<span class='pill gold'>✨ EMPOWERED</span>".
-If self's hero's poison is positive, call write_html with page and "<span class='pill red'>☠️ Poison (" joined with self's hero's poison joined with ")</span>".
+Call write_html with page and "<div class='combo-row'><span>⚡ Combo Stacks: <b>" joined with my hero's combo joined with " / 5</b></span>".
+If my hero's empowered is 1, call write_html with page and "<span class='pill gold'>✨ EMPOWERED</span>".
+If my hero's poison is positive, call write_html with page and "<span class='pill red'>☠️ Poison (" joined with my hero's poison joined with ")</span>".
 Call write_html with page and "</div>".
 Call write_html with page and "<div class='btn-grid'>".
 Call write_html with page and "<a class='btn btn-red' href='/attack'>⚔️ Strike<small>+1 Combo · +1 MP</small></a>".
@@ -1078,9 +1082,9 @@ Call write_html with page and "<a class='btn btn-orange' href='/spell/flare'>�
 Call write_html with page and "<a class='btn btn-blue' href='/spell/frost'>❄️ Frost Bind<small>5 MP · Halves Atk</small></a>".
 Call write_html with page and "<a class='btn btn-green' href='/spell/mend'>✨ Starlight Mend<small>4 MP · Heal + Cure</small></a>".
 Call write_html with page and "<a class='btn btn-purple' href='/spell/nova'>🌌 Astral Nova<small>6 MP · Needs 2+ Combo</small></a>".
-Call write_html with page and "<a class='btn btn-teal' href='/potion'>🧪 Potion (" joined with self's hero's potions joined with ")<small>Restore 45% HP</small></a>".
-If self's foe's foe_boss is zero.
-Call write_html with page and "<a class='btn btn-slate' href='/bomb'>💨 Smoke Bomb (" joined with self's hero's bombs joined with ")<small>Escape Battle</small></a>".
+Call write_html with page and "<a class='btn btn-teal' href='/potion'>🧪 Potion (" joined with my hero's potions joined with ")<small>Restore 45% HP</small></a>".
+If my foe's foe_boss is zero.
+Call write_html with page and "<a class='btn btn-slate' href='/bomb'>💨 Smoke Bomb (" joined with my hero's bombs joined with ")<small>Escape Battle</small></a>".
 Otherwise.
 Call write_html with page and "<div class='btn btn-disabled'>👑 Boss Fight<small>No Escape</small></div>".
 Done.
@@ -1088,8 +1092,8 @@ Call write_html with page and "</div></div>".
 Done.
 
 To render_merchant_html on a Citadel with page as Number.
-Let w_cost be 35 + self's hero's weapon_tier * 25.
-Let a_cost be 35 + self's hero's armor_tier * 25.
+Let w_cost be 35 + my hero's weapon_tier * 25.
+Let a_cost be 35 + my hero's armor_tier * 25.
 Call write_html with page and "<div class='card'>".
 Call write_html with page and "<div class='section-title'>🛒 Wandering Starlight Merchant</div>".
 Call write_html with page and "<p class='flavor'>\"Coin buys steel, and steel buys tomorrow. Choose wisely, traveler.\"</p>".
@@ -1125,7 +1129,7 @@ Done.
 
 To render_endgame_html on a Citadel with page as Number.
 Call write_html with page and "<div class='card endgame'>".
-If self's mode is 5.
+If my mode is 5.
 Call write_html with page and "<div class='end-icon'>🏆</div><div class='end-title gold-text'>CITADEL CONQUERED!</div>".
 Call write_html with page and "<p class='flavor'>The Star-Eater Sovereign shatters into stardust. Dawn returns to the realm!</p>".
 Otherwise.
@@ -1133,12 +1137,12 @@ Call write_html with page and "<div class='end-icon'>💀</div><div class='end-t
 Call write_html with page and "<p class='flavor'>The corridors grow quiet, yet another hero will lift your lantern.</p>".
 Done.
 Call write_html with page and "<div class='stats-box'>".
-Call write_html with page and "<div><span>Final Score</span><b>" joined with self's score joined with "</b></div>".
-Call write_html with page and "<div><span>High Score</span><b>" joined with self's high_score joined with "</b></div>".
-Call write_html with page and "<div><span>Floor Reached</span><b>" joined with self's floor joined with " / 3</b></div>".
-Call write_html with page and "<div><span>Hero Level</span><b>" joined with self's hero's level joined with "</b></div>".
-Call write_html with page and "<div><span>Foes Slain</span><b>" joined with self's slain joined with "</b></div>".
-Call write_html with page and "<div><span>Relics Found</span><b>" joined with (ask self to count_relics) joined with " / 6</b></div>".
+Call write_html with page and "<div><span>Final Score</span><b>" joined with my score joined with "</b></div>".
+Call write_html with page and "<div><span>High Score</span><b>" joined with my high_score joined with "</b></div>".
+Call write_html with page and "<div><span>Floor Reached</span><b>" joined with my floor joined with " / 3</b></div>".
+Call write_html with page and "<div><span>Hero Level</span><b>" joined with my hero's level joined with "</b></div>".
+Call write_html with page and "<div><span>Foes Slain</span><b>" joined with my slain joined with "</b></div>".
+Call write_html with page and "<div><span>Relics Found</span><b>" joined with (ask me to count_relics) joined with " / 6</b></div>".
 Call write_html with page and "</div>".
 Call write_html with page and "<a class='btn btn-gold full' href='/new'>✨ Begin New Expedition</a>".
 Call write_html with page and "</div>".
@@ -1146,13 +1150,13 @@ Done.
 
 To render_full_page on a Citadel returning Text.
 Let page be call create_builder.
-Let hp_pct be call percent_of with self's hero's hp and self's hero's max_hp.
-Let mp_pct be call percent_of with self's hero's mp and self's hero's max_mp.
-Let xp_pct be call percent_of with self's hero's xp and self's hero's next_xp.
-Let atk_now be ask self to hero_attack_power.
-Let def_now be ask self to hero_defense_power.
-Let w_name be call weapon_title with self's hero's weapon_tier.
-Let a_name be call armor_title with self's hero's armor_tier.
+Let hp_pct be call percent_of with my hero's hp and my hero's max_hp.
+Let mp_pct be call percent_of with my hero's mp and my hero's max_mp.
+Let xp_pct be call percent_of with my hero's xp and my hero's next_xp.
+Let atk_now be ask me to hero_attack_power.
+Let def_now be ask me to hero_defense_power.
+Let w_name be call weapon_title with my hero's weapon_tier.
+Let a_name be call armor_title with my hero's armor_tier.
 Call write_html with page and "<!doctype html><html lang='en'><head><meta charset='utf-8'>".
 Call write_html with page and "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>".
 Call write_html with page and "<title>Starlight Citadel — Fluid Prose Ernos</title><style>".
@@ -1228,26 +1232,29 @@ Call write_html with page and ".stats-box div{background:#0f172a;padding:8px 10p
 Call write_html with page and ".foot{text-align:center;font-size:11.5px;color:#64748b;margin-top:4px}".
 Call write_html with page and ".foot a{color:#7dd3fc;text-decoration:none;font-weight:700}".
 Call write_html with page and "</style></head><body><div class='wrap'>".
+
 # Header
 Call write_html with page and "<div class='hdr'><div><div class='title'>⚔️ Starlight Citadel</div><div class='sub'>100% Fluid Prose English Ernos</div></div>".
 Call write_html with page and "<div class='top-links'><a class='mini-btn' href='/source'>📖 Source</a><a class='mini-btn' href='/new'>↻ New</a></div></div>".
+
 # Hero HUD Card
 Call write_html with page and "<div class='card'><div class='hud-top'>".
-Call write_html with page and "<span>🧙 Lv." joined with self's hero's level joined with "</span>".
+Call write_html with page and "<span>🧙 Lv." joined with my hero's level joined with "</span>".
 Call write_html with page and "<span>⚔️ " joined with atk_now joined with " · 🛡️ " joined with def_now joined with "</span>".
-Call write_html with page and "<span>🪙 " joined with self's hero's gold joined with "g</span>".
-Call write_html with page and "<span>🏆 " joined with self's score joined with "</span>".
+Call write_html with page and "<span>🪙 " joined with my hero's gold joined with "g</span>".
+Call write_html with page and "<span>🏆 " joined with my score joined with "</span>".
 Call write_html with page and "</div><div class='bars'>".
-Call write_html with page and "<div><div class='bar-label'><span>HP</span><span>" joined with self's hero's hp joined with "/" joined with self's hero's max_hp joined with "</span></div><div class='bar'><div class='fill hp' style='width:" joined with hp_pct joined with "%'></div></div></div>".
-Call write_html with page and "<div><div class='bar-label'><span>Mana</span><span>" joined with self's hero's mp joined with "/" joined with self's hero's max_mp joined with "</span></div><div class='bar'><div class='fill mp' style='width:" joined with mp_pct joined with "%'></div></div></div>".
-Call write_html with page and "</div><div style='margin-top:7px'><div class='bar-label'><span>XP to Next Level</span><span>" joined with self's hero's xp joined with "/" joined with self's hero's next_xp joined with "</span></div><div class='bar'><div class='fill xp' style='width:" joined with xp_pct joined with "%'></div></div></div>".
+Call write_html with page and "<div><div class='bar-label'><span>HP</span><span>" joined with my hero's hp joined with "/" joined with my hero's max_hp joined with "</span></div><div class='bar'><div class='fill hp' style='width:" joined with hp_pct joined with "%'></div></div></div>".
+Call write_html with page and "<div><div class='bar-label'><span>Mana</span><span>" joined with my hero's mp joined with "/" joined with my hero's max_mp joined with "</span></div><div class='bar'><div class='fill mp' style='width:" joined with mp_pct joined with "%'></div></div></div>".
+Call write_html with page and "</div><div style='margin-top:7px'><div class='bar-label'><span>XP to Next Level</span><span>" joined with my hero's xp joined with "/" joined with my hero's next_xp joined with "</span></div><div class='bar'><div class='fill xp' style='width:" joined with xp_pct joined with "%'></div></div></div>".
 Call write_html with page and "<div class='gear'><span>🗡️ " joined with w_name joined with "</span><span>🛡️ " joined with a_name joined with "</span></div>".
+
 # Relics Shelf
-Let owned_count be ask self to count_relics.
+Let owned_count be ask me to count_relics.
 If owned_count is positive.
 Call write_html with page and "<div class='relics'>".
 For each slot from 0 to 5.
-If ask self to has_relic with slot is 1.
+If ask me to has_relic with slot is 1.
 Let r_icon be call relic_icon with slot.
 Let r_name be call relic_title with slot.
 Let r_d be call relic_desc with slot.
@@ -1257,34 +1264,38 @@ Done.
 Call write_html with page and "</div>".
 Done.
 Call write_html with page and "</div>".
+
 # Event Banner
-Call write_html with page and "<div class='banner'>" joined with self's banner joined with "</div>".
+Call write_html with page and "<div class='banner'>" joined with my banner joined with "</div>".
+
 # Active Stage (Explore / Combat / Merchant / Shrine / Trap / Endgame)
-If self's mode is 0.
-Ask self to render_explore_html with page.
-Otherwise if self's mode is 1.
-Ask self to render_combat_html with page.
-Otherwise if self's mode is 2.
-Ask self to render_merchant_html with page.
-Otherwise if self's mode is 3.
-Ask self to render_shrine_html with page.
-Otherwise if self's mode is 4.
-Ask self to render_trap_html with page.
+If my mode is 0.
+Ask me to render_explore_html with page.
+Otherwise if my mode is 1.
+Ask me to render_combat_html with page.
+Otherwise if my mode is 2.
+Ask me to render_merchant_html with page.
+Otherwise if my mode is 3.
+Ask me to render_shrine_html with page.
+Otherwise if my mode is 4.
+Ask me to render_trap_html with page.
 Otherwise.
-Ask self to render_endgame_html with page.
+Ask me to render_endgame_html with page.
 Done.
+
 # Chronicle Log (newest first)
 Call write_html with page and "<div class='card'><div class='section-title'>📜 Citadel Chronicle</div><ul class='log-list'>".
-Let n_count be the length of self's notes.
+Let n_count be the length of my notes.
 Let rev be n_count - 1.
 Repeat while rev is at least 0.
-Let entry be the item rev of self's notes.
+Let entry be the item rev of my notes.
 Call write_html with page and "<li>" joined with entry joined with "</li>".
 Decrease rev by 1.
 Done.
 Call write_html with page and "</ul></div>".
+
 # Footer
-Call write_html with page and "<div class='foot'>Served live by compiled plain-English Ernos · High Score: " joined with self's high_score joined with " · <a href='/source'>Read the .ep source file</a></div>".
+Call write_html with page and "<div class='foot'>Served live by compiled plain-English Ernos · High Score: " joined with my high_score joined with " · <a href='/source'>Read the .ep source file</a></div>".
 Call write_html with page and "</div><script>(function(){var busy=false;document.addEventListener('click',function(e){var a=e.target.closest('a[href]');if(!a)return;var href=a.getAttribute('href');if(!href||href==='/source'||href.indexOf('http')===0)return;e.preventDefault();if(busy)return;busy=true;var y=window.scrollY;fetch(href,{credentials:'same-origin',cache:'no-store'}).then(function(r){return r.text();}).then(function(html){var doc=new DOMParser().parseFromString(html,'text/html');var nw=doc.querySelector('.wrap');var cw=document.querySelector('.wrap');if(nw&&cw){cw.innerHTML=nw.innerHTML;requestAnimationFrame(function(){window.scrollTo(0,y);});}else{location.href='/';}busy=false;}).catch(function(){busy=false;location.href=href;});});})();</script></body></html>".
 Give back call builder_to_string with page.
 Done.

@@ -1553,6 +1553,50 @@ impl TypeChecker {
     // Expression type inference
     // ──────────────────────────────────────────
 
+    fn edit_distance(a: &str, b: &str) -> usize {
+        let a: Vec<char> = a.chars().collect();
+        let b: Vec<char> = b.chars().collect();
+        let (m, n) = (a.len(), b.len());
+        if m == 0 { return n; }
+        if n == 0 { return m; }
+        let mut prev: Vec<usize> = (0..=n).collect();
+        let mut curr = vec![0usize; n + 1];
+        for i in 1..=m {
+            curr[0] = i;
+            for j in 1..=n {
+                let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+                curr[j] = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
+            }
+            std::mem::swap(&mut prev, &mut curr);
+        }
+        prev[n]
+    }
+
+    fn find_closest_name(&self, needle: &str) -> Option<String> {
+        if needle.len() < 2 {
+            return None;
+        }
+        let max_dist = if needle.len() <= 4 { 1 } else { 2 };
+        let mut best: Option<(usize, String)> = None;
+        for scope in self.env.iter().rev() {
+            for cand in scope.keys() {
+                if cand.starts_with("_ep_") { continue; }
+                let d = Self::edit_distance(needle, cand);
+                if d > 0 && d <= max_dist && best.as_ref().map_or(true, |(bd, _)| d < *bd) {
+                    best = Some((d, cand.clone()));
+                }
+            }
+        }
+        for cand in self.func_types.keys() {
+            if cand.starts_with("ep_") || cand.starts_with("_ep_") { continue; }
+            let d = Self::edit_distance(needle, cand);
+            if d > 0 && d <= max_dist && best.as_ref().map_or(true, |(bd, _)| d < *bd) {
+                best = Some((d, cand.clone()));
+            }
+        }
+        best.map(|(_, name)| name)
+    }
+
     fn check_expr(&mut self, expr: &Expr) -> MonoType {
         match &expr.node {
             ExprNode::Integer(_) => MonoType::Int,
@@ -1577,10 +1621,21 @@ impl TypeChecker {
                     self.fresh_var()
                 } else {
                     // Truly undefined: not a local, parameter, variant, function, or type.
+                    let hint = if let Some(suggestion) = self.find_closest_name(name) {
+                        format!(
+                            "Did you mean '{}'? Otherwise define '{}' first with 'Let {} be ...' or 'Remember {} is ...'.",
+                            suggestion, name, name, name
+                        )
+                    } else {
+                        format!(
+                            "Check the spelling, or define '{}' first with 'Let {} be ...' or 'Remember {} is ...'.",
+                            name, name, name
+                        )
+                    };
                     self.error_with_hint(
-                        format!("Undefined name '{}'", name),
+                        format!("I don't recognize the name '{}'", name),
                         expr.span,
-                        "Check the spelling, or bind it with `set ... to` before use.".into(),
+                        hint,
                     );
                     self.fresh_var()
                 }
@@ -1630,18 +1685,36 @@ impl TypeChecker {
                     
                     if !str_ok(&lt_r, cast_idiom_l) {
                         if let Err(_) = unify(&mut self.subst, &lt, &MonoType::Int, expr.span) {
-                            self.error(
-                                format!("Left operand of arithmetic must be numeric, found {}", self.subst.apply(&lt).display_name()),
-                                left.span,
-                            );
+                            let found = self.subst.apply(&lt);
+                            if is_add && matches!(found, MonoType::Str) {
+                                self.error_with_hint(
+                                    "Cannot use '+' on Text — use 'joined with' to combine text and values.".to_string(),
+                                    left.span,
+                                    "Example: \"Score: \" joined with score".to_string(),
+                                );
+                            } else {
+                                self.error(
+                                    format!("Left side of math must be a number, but found {}", found.display_name()),
+                                    left.span,
+                                );
+                            }
                         }
                     }
                     if !str_ok(&rt_r, cast_idiom_r) {
                         if let Err(_) = unify(&mut self.subst, &rt, &MonoType::Int, expr.span) {
-                            self.error(
-                                format!("Right operand of arithmetic must be numeric, found {}", self.subst.apply(&rt).display_name()),
-                                right.span,
-                            );
+                            let found = self.subst.apply(&rt);
+                            if is_add && matches!(found, MonoType::Str) {
+                                self.error_with_hint(
+                                    "Cannot use '+' on Text — use 'joined with' to combine text and values.".to_string(),
+                                    right.span,
+                                    "Example: \"Score: \" joined with score".to_string(),
+                                );
+                            } else {
+                                self.error(
+                                    format!("Right side of math must be a number, but found {}", found.display_name()),
+                                    right.span,
+                                );
+                            }
                         }
                     }
                     MonoType::Int

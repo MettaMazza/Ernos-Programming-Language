@@ -418,7 +418,7 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
                     if get_list(br and 1) == 0:
                         set castok to 1
             if castok == 0:
-                set ok to append_list(errs and "arithmetic on a string: a Str operand is only allowed in the '+ 0' int-cast idiom")
+                set ok to append_list(errs and "Cannot use math operators on Text — use 'joined with' to combine text and values (example: \"Score: \" joined with score)")
         if brt equals "Str":
             set castok2 to 0
             if bop == 1:
@@ -426,7 +426,7 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
                     if get_list(bl and 1) == 0:
                         set castok2 to 1
             if castok2 == 0:
-                set ok to append_list(errs and "arithmetic on a string: a Str operand is only allowed in the '+ 0' int-cast idiom")
+                set ok to append_list(errs and "Cannot use math operators on Text — use 'joined with' to combine text and values (example: \"Score: \" joined with score)")
         set okl to en_check_expr(bl and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
         set okr to en_check_expr(br and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
         return 0
@@ -660,6 +660,15 @@ define check_program with program:
                 set ok to en_check_callable(get_list(emfn and 2) and get_list(emfn and 3) and emfrt and errs and en_vk and en_vo and en_vf and en_fk and en_fp and fn_rk and fn_rv)
                 set etmi to etmi + 1
             set eti to eti + 1
+
+    # top-level constants / script globals (index 9)
+    if length_list(program) > 9:
+        set top_consts to get_list(program and 9)
+        if length_list(top_consts) > 0:
+            set empty_p1 to create_list()
+            set empty_p2 to create_list()
+            set ok to en_check_callable(empty_p1 and top_consts and "" and errs and en_vk and en_vo and en_vf and en_fk and en_fp and fn_rk and fn_rv)
+            set okc to check_function_parts(empty_p2 and top_consts and errs)
 
     set funcs to get_list(program and 3)
     set n to length_list(funcs)

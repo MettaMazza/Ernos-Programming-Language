@@ -359,7 +359,81 @@ define create_parser_state with tokens:
     set ok to append_list(state and 0)   # in_condition (slot 3): parsing an if/while test
     set ok to append_list(state and 0)   # call_depth   (slot 4): inside function-call arguments
     set ok to append_list(state and 0)   # synth_counter (slot 5): synthetic loop temp counter
+    set ok to append_list(state and 0)   # in_method    (slot 6): inside a struct/trait method
     return state
+
+define get_in_method with state:
+    return get_list(state and 6)
+
+define set_in_method with state and value:
+    return set_list(state and 6 and value)
+
+define describe_tok_type with t:
+    if t == 22:
+        return "a colon ':'"
+    if t == 73:
+        return "a period '.'"
+    if t == 40:
+        return "a dot '.'"
+    if t == 71:
+        return "a comma ','"
+    if t == 74:
+        return "a semicolon ';'"
+    if t == 75:
+        return "possessive ''s'"
+    if t == 23:
+        return "'('"
+    if t == 24:
+        return "')'"
+    if t == 69:
+        return "'['"
+    if t == 70:
+        return "']' or a decimal"
+    if t == 28:
+        return "the end of the line"
+    if t == 76:
+        return "a blank line"
+    if t == 29:
+        return "an indented block"
+    if t == 30:
+        return "the end of an indented block"
+    if t == 31:
+        return "the end of the file"
+    if t == 3:
+        return "'to' / 'be'"
+    if t == 37:
+        return "'from'"
+    if t == 55:
+        return "'in'"
+    if t == 59:
+        return "'of'"
+    if t == 10:
+        return "'with'"
+    if t == 11:
+        return "'and'"
+    if t == 42:
+        return "'as'"
+    if t == 72:
+        return "'is'"
+    if t == 56:
+        return "'on'"
+    if t == 4:
+        return "'if'"
+    if t == 5:
+        return "'else'"
+    if t == 25:
+        return "a number"
+    if t == 26:
+        return "a piece of text"
+    return string_concat("token #" and int_to_string(t))
+
+define describe_tok with tok:
+    set t to get_token_type(tok)
+    if t == 27:
+        return string_concat(string_concat("the word '" and get_token_value(tok)) and "'")
+    if t == 25:
+        return string_concat("the number " and get_token_value(tok))
+    return describe_tok_type(t)
 
 define fresh_temp with state and prefix:
     set cid to get_list(state and 5)
@@ -440,12 +514,12 @@ define expect_token_type with state and expected_type:
     set actual_type to get_token_type(tok)
     if actual_type == expected_type:
         return 1
-    display "Parser Error: Expected token type:"
-    display expected_type
-    display "Found type:"
-    display actual_type
-    display "At line:"
-    display get_token_line(tok)
+    set m1 to string_concat("Parser Error (line " and int_to_string(get_token_line(tok)))
+    set m2 to string_concat(m1 and "): Expected ")
+    set m3 to string_concat(m2 and describe_tok_type(expected_type))
+    set m4 to string_concat(m3 and ", but found ")
+    set m5 to string_concat(m4 and describe_tok(tok))
+    display m5
     set ok to set_parser_error(state)
     return 0
 
@@ -670,25 +744,85 @@ define make_lvalue_field with obj and field_name:
     set ok to append_list(lv and field_name)
     return lv
 
+define make_lvalue_index with list_expr and idx_expr:
+    set lv to create_list() + 0
+    set ok to append_list(lv and 2)
+    set ok to append_list(lv and list_expr)
+    set ok to append_list(lv and idx_expr)
+    return lv
+
 define lvalue_to_expr with lv:
-    if get_list(lv and 0) == 0:
+    set k to get_list(lv and 0)
+    if k == 0:
         return make_node_ident(get_list(lv and 1)) + 0
+    if k == 2:
+        set gargs to create_list() + 0
+        set ok to append_list(gargs and get_list(lv and 1))
+        set ok to append_list(gargs and get_list(lv and 2))
+        return make_node_call("get_list" and gargs) + 0
     return make_node_field_access(get_list(lv and 1) and get_list(lv and 2)) + 0
 
 define lvalue_assign with lv and expr:
-    if get_list(lv and 0) == 0:
+    set k to get_list(lv and 0)
+    if k == 0:
         return make_node_set(get_list(lv and 1) and expr) + 0
+    if k == 2:
+        set sargs to create_list() + 0
+        set ok to append_list(sargs and get_list(lv and 1))
+        set ok to append_list(sargs and get_list(lv and 2))
+        set ok to append_list(sargs and expr)
+        return make_node_expr_stmt(make_node_call("set_list" and sargs) + 0) + 0
     return make_node_field_set(get_list(lv and 1) and get_list(lv and 2) and expr) + 0
 
 define parse_lvalue with state:
     set had_the to 0
     if is_ident_word(state and "the") == 1:
         set t1 to get_token_type(peek_token_at(state and 1))
-        if t1 != 3 && t1 != 40 && t1 != 75:
+        if t1 != 3 && t1 != 72 && t1 != 42 && t1 != 40 && t1 != 75:
             set d to advance_token(state)
             set had_the to 1
+    # `[the] first [item|element] of|in <list>`
+    if is_ident_word(state and "first") == 1:
+        set ft1 to get_token_type(peek_token_at(state and 1))
+        set ft2 to get_token_type(peek_token_at(state and 2))
+        if ft1 == 59 || ft1 == 55 || ((is_ident_word_at(state and 1 and "item") == 1 || is_ident_word_at(state and 1 and "element") == 1) && (ft2 == 59 || ft2 == 55)):
+            set d1 to advance_token(state)
+            if is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1:
+                set d2 to advance_token(state)
+            set d3 to advance_token(state)
+            set lst to parse_expr(state and 6) + 0
+            return make_lvalue_index(lst and make_node_int(0) + 0) + 0
+    # `[the] item|element <idx> of|in <list>` (never matches `set item to 8` or `the item of order`)
+    if is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1:
+        set it1 to get_token_type(peek_token_at(state and 1))
+        set it2 to get_token_type(peek_token_at(state and 2))
+        if it1 == 25 || it1 == 23 || (it1 == 27 && (it2 == 59 || it2 == 55 || it2 == 40 || it2 == 75 || it2 == 23)):
+            set d1 to advance_token(state)
+            set idx_e to parse_expr(state and 6) + 0
+            set nt_o to get_token_type(peek_token(state))
+            if nt_o == 59 || nt_o == 55:
+                set d2 to advance_token(state)
+                set lst to parse_expr(state and 6) + 0
+                return make_lvalue_index(lst and idx_e) + 0
+    # Inside methods: `my <field>['s <field2>...]` -> `self.<field>[.<field2>...]`
+    if get_in_method(state) == 1 && had_the == 0 && is_ident_word(state and "my") == 1 && get_token_type(peek_token_at(state and 1)) == 27:
+        set dm to advance_token(state)
+        set obj_expr to make_node_ident("self") + 0
+        set last_field to get_token_value(advance_token(state))
+        set mloop to 1
+        repeat while mloop == 1:
+            set cnt to get_token_type(peek_token(state))
+            if cnt == 40 || cnt == 75:
+                set d2 to advance_token(state)
+                set obj_expr to make_node_field_access(obj_expr and last_field) + 0
+                set last_field to get_token_value(advance_token(state))
+            else:
+                set mloop to 0
+        return make_lvalue_field(obj_expr and last_field) + 0
     set first_tok to advance_token(state)
     set first_name to get_token_value(first_tok)
+    if get_in_method(state) == 1 && had_the == 0 && "me" equals string_lower(first_name):
+        set first_name to "self"
     if had_the == 1 && get_token_type(peek_token(state)) == 59: # of
         set d to advance_token(state)
         set obj to parse_expr(state and 6) + 0
@@ -964,7 +1098,13 @@ define parse_prose_to_def with state and is_async:
         if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1) && get_token_type(peek_token_at(state and 1)) == 27:
             set d to advance_token(state)
         set ret_type to parse_type_name(state)
+    set prev_m to get_in_method(state)
+    if string_length(method_struct) > 0:
+        set ok to set_in_method(state and 1)
+    else:
+        set ok to set_in_method(state and 0)
     set body to parse_clause_body(state and 1 and 0) + 0
+    set ok to set_in_method(state and prev_m)
     set res to create_list() + 0
     if string_length(method_struct) > 0:
         set mnode to make_node_method_def(name and method_struct and params and body) + 0
@@ -1120,8 +1260,13 @@ define parse_program with state:
                                                         set saw_top_exec to 1
                                                         set ok to parse_statement_into(state and script_stmts + 0 and 0)
                                                     else:
-                                                        display "Parser Error: Unexpected token at top level:"
-                                                        display t
+                                                        if is_prose_closer(state) == 1:
+                                                            display string_concat(string_concat("Parser Error (line " and int_to_string(get_token_line(tok))) and "): Found 'Done.' / 'End.' outside of any open block — check if a 'To', 'If', 'Repeat', 'For', or 'Check' block above was already closed.")
+                                                        else:
+                                                            if t == 5 || is_ident_word(state and "otherwise") == 1:
+                                                                display string_concat(string_concat("Parser Error (line " and int_to_string(get_token_line(tok))) and "): Found 'Otherwise' / 'Else' without a matching 'If', 'Unless', or 'Check' right before it.")
+                                                            else:
+                                                                display string_concat(string_concat(string_concat("Parser Error (line " and int_to_string(get_token_line(tok))) and "): I didn't expect ") and string_concat(describe_tok(tok) and " here at the top level of the file."))
                                                         set ok to set_parser_error(state)
                                                         set loop to 0
 
@@ -1279,7 +1424,10 @@ define parse_method_def with state:
     if get_token_type(next_ret) == 43: # returning
         set dummy to advance_token(state)
         set ret_type to parse_type_name(state)
+    set prev_m to get_in_method(state)
+    set ok to set_in_method(state and 1)
     set body to parse_clause_body(state and 1 and 0) + 0
+    set ok to set_in_method(state and prev_m)
     set mnode to make_node_method_def(method_name and struct_name and params and body) + 0
     set ok to append_list(mnode and ret_type)
     return mnode
@@ -1341,6 +1489,8 @@ define parse_trait_impl with state:
     set ok to skip_newlines(state)
     set ok to expect_token_type(state and 29) # INDENT
     set methods to create_list() + 0
+    set prev_m to get_in_method(state)
+    set ok to set_in_method(state and 1)
     set impl_loop to 1
     repeat while impl_loop == 1:
         set tok to peek_token(state)
@@ -1356,6 +1506,7 @@ define parse_trait_impl with state:
                     set ok to append_list(methods and method)
                 else:
                     set dummy to advance_token(state)
+    set ok to set_in_method(state and prev_m)
     set tok_ded to peek_token(state)
     if get_token_type(tok_ded) == 30:
         set dummy to advance_token(state)
@@ -1427,6 +1578,122 @@ define parse_inline_prose_body with state:
         set d to advance_token(state)
     return stmts
 
+define tok_at_abs with tokens and tlen and idx:
+    if idx < tlen:
+        return get_list(tokens and idx)
+    return get_eof_token()
+
+define is_top_level_decl_at_idx with tokens and tlen and idx:
+    set tok to tok_at_abs(tokens and tlen and idx)
+    set t to get_token_type(tok)
+    if t == 1 || t == 65 || t == 38 || t == 58 || t == 32 || t == 31 || t == 30:
+        return 1
+    set tok1 to tok_at_abs(tokens and tlen and idx + 1)
+    set t1 to get_token_type(tok1)
+    if "to" equals tok_lower_word(tok) && t1 != 23:
+        return 1
+    if t == 27 && t1 == 27:
+        set lw to string_lower(get_token_value(tok))
+        if lw equals "a" || lw equals "an":
+            set tok2 to tok_at_abs(tokens and tlen and idx + 2)
+            if get_token_type(tok2) == 27:
+                set lw2 to string_lower(get_token_value(tok2))
+                if lw2 equals "has":
+                    return 1
+                if lw2 equals "can":
+                    set tok3 to tok_at_abs(tokens and tlen and idx + 3)
+                    if "to" equals tok_lower_word(tok3):
+                        return 1
+    if t == 27 && t1 == 26:
+        set lw to string_lower(get_token_value(tok))
+        if lw equals "use" || lw equals "include":
+            return 1
+    return 0
+
+define is_closer_at_idx with tokens and tlen and idx:
+    set tok to tok_at_abs(tokens and tlen and idx)
+    if get_token_type(tok) != 27:
+        return 0
+    set tok1 to tok_at_abs(tokens and tlen and idx + 1)
+    set t1 to get_token_type(tok1)
+    if t1 == 23:
+        return 0
+    set lw to string_lower(get_token_value(tok))
+    if lw equals "done" && is_closer_term(t1) == 1:
+        return 1
+    if lw equals "end":
+        if is_closer_term(t1) == 1:
+            return 1
+        set w1 to tok_lower_word(tok1)
+        if w1 equals "if" || w1 equals "while" || w1 equals "until" || w1 equals "repeat" || w1 equals "loop" || w1 equals "for" || w1 equals "check" || w1 equals "when" || w1 equals "unless" || w1 equals "function" || w1 equals "procedure" || w1 equals "method":
+            return 2
+        return 0
+    if lw equals "that" && "is" equals tok_lower_word(tok1):
+        set tok2 to tok_at_abs(tokens and tlen and idx + 2)
+        if get_token_type(tok2) == 27 && "all" equals string_lower(get_token_value(tok2)):
+            return 3
+    return 0
+
+define has_explicit_closer_ahead with state:
+    set tokens to get_state_tokens(state)
+    set tlen to length_list(tokens)
+    set idx to get_state_pos(state) + 1
+    set sk to 1
+    repeat while sk == 1 && idx < tlen:
+        set st to get_token_type(get_list(tokens and idx))
+        if st == 28 || st == 76 || st == 73:
+            set idx to idx + 1
+        else:
+            set sk to 0
+    if is_top_level_decl_at_idx(tokens and tlen and idx) == 1:
+        return 0
+    set depth to 0
+    set at_stmt to 1
+    repeat while idx < tlen:
+        set tok to get_list(tokens and idx)
+        set t to get_token_type(tok)
+        if t == 28 || t == 76 || t == 73 || t == 74:
+            set at_stmt to 1
+            set idx to idx + 1
+        else:
+            if at_stmt == 1:
+                if is_top_level_decl_at_idx(tokens and tlen and idx) == 1:
+                    return 0
+                set clen to is_closer_at_idx(tokens and tlen and idx)
+                if clen > 0:
+                    if depth == 0:
+                        return 1
+                    set depth to depth - 1
+                    set idx to idx + clen
+                    set at_stmt to 0
+                else:
+                    set starts_flat to 0
+                    if t == 4 || t == 9 || t == 8 || t == 53 || t == 49:
+                        set starts_flat to 1
+                    if t == 27:
+                        set sw to string_lower(get_token_value(tok))
+                        if sw equals "unless" || sw equals "until" || sw equals "loop":
+                            set starts_flat to 1
+                    if starts_flat == 1:
+                        set j to idx + 1
+                        set jloop to 1
+                        repeat while jloop == 1 && j < tlen:
+                            set jt to get_token_type(get_list(tokens and j))
+                            if jt == 73 || jt == 71 || jt == 22 || jt == 28 || jt == 76 || jt == 31:
+                                set jloop to 0
+                            else:
+                                set j to j + 1
+                        if j < tlen && get_token_type(get_list(tokens and j)) == 73:
+                            set depth to depth + 1
+                        set idx to j + 1
+                        set at_stmt to 1
+                    else:
+                        set at_stmt to 0
+                        set idx to idx + 1
+            else:
+                set idx to idx + 1
+    return 0
+
 define parse_flat_block with state and stop_at_blank_line and stop_at_otherwise:
     set stmts to create_list() + 0
     set floop to 1
@@ -1443,9 +1710,11 @@ define parse_flat_block with state and stop_at_blank_line and stop_at_otherwise:
             set floop to 0
         else:
             if nt == 76: # BlankLine
-                set d to advance_token(state)
-                if stop_at_blank_line == 1:
+                if stop_at_blank_line == 1 && has_explicit_closer_ahead(state) == 0:
+                    set d to advance_token(state)
                     set floop to 0
+                else:
+                    set d to advance_token(state)
             else:
                 if stop_at_otherwise == 1 && (nt == 5 || is_ident_word(state and "otherwise") == 1):
                     set floop to 0
@@ -1458,7 +1727,8 @@ define parse_flat_block with state and stop_at_blank_line and stop_at_otherwise:
     return stmts
 
 define parse_clause_body with state and is_top_level_def and stop_at_otherwise:
-    set nt to get_token_type(peek_token(state))
+    set tok to peek_token(state)
+    set nt to get_token_type(tok)
     if nt == 22: # :
         set d to advance_token(state)
         set nt2 to get_token_type(peek_token(state))
@@ -1475,8 +1745,7 @@ define parse_clause_body with state and is_top_level_def and stop_at_otherwise:
         set d to advance_token(state)
         set ok to skip_single_newlines(state)
         return parse_flat_block(state and is_top_level_def and stop_at_otherwise)
-    display "Parser Error: Expected ':', ',', or '.' to begin body, found type:"
-    display nt
+    display string_concat(string_concat(string_concat("Parser Error (line " and int_to_string(get_token_line(tok))) and "): Expected ':', ',', or '.' to begin this block, but found ") and describe_tok(tok))
     set ok to set_parser_error(state)
     return create_list() + 0
 
@@ -1486,7 +1755,10 @@ define parse_prose_arg_list with state:
         set d to advance_token(state)
         set prev_cond to get_in_condition(state)
         set ok to set_in_condition(state and 0)
-        set arg0 to parse_expr(state and 0) + 0
+        set arg_prec to 0
+        if prev_cond == 1:
+            set arg_prec to 3 # stop before comparisons (is, ==, <, >, contains)
+        set arg0 to parse_expr(state and arg_prec) + 0
         set ok to append_list(args and arg0)
         set aloop to 1
         repeat while aloop == 1:
@@ -1498,7 +1770,7 @@ define parse_prose_arg_list with state:
                     set d to advance_token(state)
                     if get_token_type(peek_token(state)) == 11:
                         set d2 to advance_token(state)
-                    set argn to parse_expr(state and 0) + 0
+                    set argn to parse_expr(state and arg_prec) + 0
                     set ok to append_list(args and argn)
             else:
                 if nt == 11: # and
@@ -1506,7 +1778,7 @@ define parse_prose_arg_list with state:
                         set aloop to 0
                     else:
                         set d to advance_token(state)
-                        set argn to parse_expr(state and 0) + 0
+                        set argn to parse_expr(state and arg_prec) + 0
                         set ok to append_list(args and argn)
                 else:
                     set aloop to 0
@@ -2652,6 +2924,13 @@ define parse_prefix with state:
                 return make_node_bool(1) + 0
             if lw equals "no":
                 return make_node_bool(0) + 0
+            if lw equals "me" && get_in_method(state) == 1:
+                return make_node_ident("self") + 0
+            if lw equals "my" && get_in_method(state) == 1 && nt == 27:
+                set mw to string_lower(get_token_value(next_tok))
+                if (mw equals "or" || mw equals "contains" || mw equals "joined" || mw equals "then" || mw equals "times") == 0:
+                    set fname to get_token_value(advance_token(state))
+                    return make_node_field_access(make_node_ident("self") + 0 and fname) + 0
             if lw equals "a" || lw equals "an":
                 if is_ident_word(state and "new") == 1:
                     set d to advance_token(state)
@@ -2931,7 +3210,7 @@ define parse_prefix with state:
                 set is_ask_m to 0
                 if nt == 27 && get_token_type(peek_token_at(state and 1)) == 3:
                     set is_ask_m to 1
-                if is_ident_word(state and "the") == 1 && get_token_type(peek_token_at(state and 1)) == 27 && get_token_type(peek_token_at(state and 2)) == 3:
+                if (is_ident_word(state and "the") == 1 || (get_in_method(state) == 1 && is_ident_word(state and "my") == 1)) && get_token_type(peek_token_at(state and 1)) == 27 && get_token_type(peek_token_at(state and 2)) == 3:
                     set is_ask_m to 1
                 if is_ask_m == 1:
                     set obj to parse_expr(state and 6) + 0
@@ -2994,8 +3273,7 @@ define parse_prefix with state:
         set ok to expect_token_type(state and 24) # )
         return expr
 
-    display "Parser Error: Expected expression, found token type:"
-    display t
+    display string_concat(string_concat(string_concat("Parser Error (line " and int_to_string(get_token_line(tok))) and "): Expected a value or expression, but found ") and describe_tok(tok))
     set ok to set_parser_error(state)
     return make_node_int(0) + 0
 

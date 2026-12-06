@@ -1981,7 +1981,7 @@ impl Codegen {
             }
             StmtNode::ExprStmt(expr) => {
                 let expr_str = self.gen_expr(expr, var_types)?;
-                self.out.push_str(&format!("    {};\n", expr_str));
+                self.out.push_str(&format!("    (void)({});\n", expr_str));
 
                 // After free_list/free_map calls, null-out the freed variable to prevent
                 // double-free when the variable is later reassigned (pre-free pattern)

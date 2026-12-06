@@ -2207,9 +2207,9 @@ define gen_statement with state and stmt and var_keys and var_values:
     if type == 36: # NODE_EXPR_STMT
         set expr to get_list(stmt and 1)
         set expr_str to gen_expr(state and expr and var_keys and var_values)
-        set line to "    "
+        set line to "    (void)("
         set line to string_concat(line and expr_str)
-        set line to string_concat(line and ";\n")
+        set line to string_concat(line and ");\n")
         set ok to emit(state and line)
         return 0
         
