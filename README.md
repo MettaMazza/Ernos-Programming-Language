@@ -175,6 +175,8 @@ Pre-built bindings for C libraries via `ep_dlopen`/`ep_dlsym`/`ep_dlcall`:
 | Tool | Command | Description |
 |------|---------|-------------|
 | **Compiler** | `ernos program.ep` | Compile to native binary |
+| **Prose Converter** | `ernos to-prose <file\|dir> --verify` | AST-driven Classic → Fluid Prose English converter (`-o`, `--in-place`, `--dry-run`, `--verify`) |
+| **Emitter** | `ernos emit file.ep --prose` | Emit Fluid Prose (`--prose`), Python (`--python`), JS (`--js`), or C (`--c`) |
 | **REPL** | `ernos --repl` | Interactive evaluation with session state |
 | **Formatter** | `ernos format file.ep` | Auto-format source code |
 | **Checker** | `ernos check file.ep` | Full static validation without code generation |
@@ -360,11 +362,11 @@ Source (.ep)
 
 > **Note:** The codegen phase performs additional ownership checks (use-after-move, borrow violations) as a safety net alongside the dedicated borrow checker. Both must pass for compilation to succeed.
 
-### Reference compiler (Rust) — `~33,100` lines across 27 modules
+### Reference compiler (Rust) — `~36,100` lines across 28 modules
 
 | File | Lines | Description |
 |------|-------|-------------|
-| `src/lexer.rs` | 1,033 | Tokenizer with indentation, blank-line paragraphs, possessives, sentence periods, contextual aliases |
+| `src/lexer.rs` | 1,037 | Tokenizer with indentation, blank-line paragraphs, possessives, sentence periods, contextual aliases |
 | `src/parser.rs` | 3,786 | Recursive-descent + Pratt parser supporting classic indented syntax, Fluid Prose English (`my`/`me`, list writes, multi-paragraph `To`), and plain-English diagnostics |
 | `src/type_check.rs` | 2,164 | Type inference via unification with closest-name typo suggestions and plain-English hints |
 | `src/borrow_check.rs` | 862 | Ownership, NLL borrowing, iterator invalidation, Send/Sync analysis |
@@ -376,7 +378,7 @@ Source (.ep)
 | `src/native_codegen.rs` | 661 | ARM64 native-assembly backend (macOS + Linux) |
 | `src/x86_64_codegen.rs` | 631 | x86-64 native-assembly backend (macOS + Linux) |
 | `src/bind_c.rs` | 1,441 | C-header binding generator (zero-dependency) |
-| `src/main.rs` | 2,127 | CLI, imports, REPL, compilation pipeline |
+| `src/main.rs` | 2,705 | CLI (`to-prose`, `emit`, `check`, `doc`, `test`), imports, REPL, compilation pipeline |
 | `src/transpile_py.rs` | 2,673 | Python → Ernos transpiler |
 | `src/transpile_c.rs` | 1,376 | C → Ernos transpiler |
 | `src/transpile_js.rs` | 1,235 | JavaScript → Ernos transpiler |
@@ -385,13 +387,14 @@ Source (.ep)
 | `src/transpile_rb.rs` | 1,080 | Ruby → Ernos transpiler |
 | `src/transpile_java.rs` | 731 | Java → Ernos transpiler |
 | `src/transpile_ts.rs` | 725 | TypeScript → Ernos transpiler |
+| `src/emit_prose.rs` | 2,424 | AST-driven Classic Ernos → Fluid Prose English v1.1 converter (preserves `#` / `###` comments) |
 | `src/emit_c.rs` | 575 | Ernos → C emitter |
 | `src/emit_js.rs` | 628 | Ernos → JavaScript emitter (enums → ES classes, trait-impl dispatch) |
 | `src/emit_python.rs` | 646 | Ernos → Python emitter |
 | `src/arm64.rs` | 264 | ARM64 machine-code encoder |
 | `src/ast.rs` | 199 | Shared abstract syntax tree definitions |
 | `src/token.rs` | 109 | Token and source-span definitions |
-| **Total** | **33,117** | |
+| **Total** | **36,123** | |
 
 ### Shared C runtime — one source of truth, embedded by both compilers
 
@@ -412,7 +415,7 @@ This is the part most languages never finish. Ernos does — and proves it on ev
 
 | File | Lines | Description |
 |------|-------|-------------|
-| `ep_lexer.ep` | 918 | Lexer — indentation, blank-line paragraphs, possessives, sentence periods, f-string desugaring, scientific floats, English keyword aliases |
+| `ep_lexer.ep` | 921 | Lexer — indentation, blank-line paragraphs, possessives, sentence periods, f-string desugaring, scientific floats, English keyword aliases |
 | `ep_parser.ep` | 3,400 | Parser — full classic + Fluid Prose English (`my`/`me`, list writes, multi-paragraph `To`), implicit `main`, plain-English diagnostics, traits, enums, closures |
 | `ep_check.ep` | 711 | Semantic checker — reserved-name shadowing, Send-safety (borrows & borrow vars), iterator invalidation, list homogeneity, top-level constants, variable/return/argument/enum-variant type checking |
 | `ep_optimizer.ep` | 132 | Integer literal constant folding (overflow-guarded) |
@@ -426,11 +429,12 @@ The self-hosted pipeline is a full `lex → parse → **check** → **optimize**
 
 | Gate | Result | Verified by |
 |------|--------|-------------|
-| Rust unit tests | **55 / 55** | `cargo test --release` |
+| Rust unit tests | **59 / 59** | `cargo test --release` |
 | Reference-compiler suite | **84 / 84** | `./run_tests.sh` |
 | Self-hosted parity (runnable programs `epc` compiles + runs correctly) | **55 / 55** | `bash tests/run_epc_parity.sh` |
 | Compile-error gate (programs `epc`'s checker must reject) | **12 / 12**, 0 wrongly accepted | `bash tests/run_epc_parity.sh` |
 | Fluid Prose English ASan/UBSan parity & diagnostics gate (both compilers) | **14 / 14** | `bash tests/run_prose_gate.sh` |
+| Classic → Fluid Prose round-trip gate (bakery, all runnable tests, CLI modes, and self-hosted compiler) | **97 / 97** | `bash tests/run_to_prose_gate.sh` |
 | Differential suite (both compilers agree on 43 adversarial programs) | **43 / 43** | `bash tests/run_differential.sh` |
 | ASan/UBSan adversarial audit probes (both compilers, memory + type + optimizer + runtime) | **25 / 25** | `bash tests/run_audit_probes.sh` |
 | 3-stage self-compilation fixpoint (`gen2 == gen3`, byte-identical) | **OK** | `bash tests/run_fixpoint.sh` |
@@ -462,10 +466,11 @@ The Rust compiler builds the same self-hosted compiler and remains the home of t
 ## The Test Matrix
 
 ```bash
-cargo test --release             # Rust unit tests:                55/55
+cargo test --release             # Rust unit tests:                59/59
 ./run_tests.sh                   # reference (Rust) compiler:      84/84
 bash tests/run_epc_parity.sh     # self-hosted: 55/55 runnable + 12/12 rejections
 bash tests/run_prose_gate.sh     # 14/14 Fluid Prose ASan/UBSan parity & diagnostics
+bash tests/run_to_prose_gate.sh  # 97/97 Classic -> Fluid Prose round-trip & self-hosted proof
 bash tests/run_differential.sh   # both compilers agree on 43 adversarial programs
 bash tests/run_audit_probes.sh   # 25/25 ASan/UBSan adversarial probes (ernos + epc)
 bash tests/run_stdlib_gate.sh    # stdlib coherence + all linkable modules

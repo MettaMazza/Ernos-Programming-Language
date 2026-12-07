@@ -678,6 +678,30 @@ To double with n as Number returning Number, give back n * 2.
 
 All new prose words are matched contextually so existing variables named `a`, `the`, `add`, `count`, `done`, `end`, `say`, `item`, or `times` continue to work without conflict. See [`examples/bakery_prose.ep`](examples/bakery_prose.ep) and [`examples/starlight_citadel.ep`](examples/starlight_citadel.ep) for complete end-to-end programs.
 
+### Converting Existing Classic `.ep` Projects (`ernos to-prose`)
+
+`ernos to-prose` uses the Ernos AST (not fragile regexes) to convert single `.ep` files or entire project directories into Fluid Prose English while preserving file headers, section `#` comments, `###` doc comments, float f-strings, generics, and traits:
+
+```bash
+# Preview a single file on stdout
+ernos to-prose examples/bakery.ep
+
+# Convert a single file with full parse + AST + type/borrow/safety verification
+ernos to-prose examples/bakery.ep -o bakery_prose.ep --verify
+
+# Safely dry-run and verify an entire repository (writes nothing)
+ernos to-prose ./my_project --dry-run --verify
+
+# Convert an entire repository in place (atomic: aborts with 0 files modified if any file fails)
+ernos to-prose ./my_project --in-place --verify
+
+# Or mirror into a new output directory without touching the originals
+ernos to-prose ./my_project -o ./my_project_prose --verify
+
+# Also available via `ernos emit`
+ernos emit examples/bakery.ep --prose -o bakery_prose.ep
+```
+
 ---
 
 <p align="center"><b>Ernos</b> — Code that reads like English. Runs like C.</p>

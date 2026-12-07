@@ -673,15 +673,19 @@ impl<'a> Lexer<'a> {
                         if k < raw.len() { Some(&raw[k].0) } else { None }
                     };
 
+                    // Check whether '(' immediately follows the word with NO space (e.g. `Show(x)`),
+                    // so `If (a or b) and c.` or `Display (x + 1).` still lex as statement keywords!
+                    let immediate_lparen = i + 1 < raw.len()
+                        && matches!(raw[i + 1].0, RawToken::Symbol('('));
+
                     // Case-sensitive identifiers: words starting with uppercase stay
                     // identifiers everywhere EXCEPT unambiguous sentence-starter keywords
-                    // at statement start (not followed by '(') so prose sentences like
-                    // `Let count be 0.` or `If x is 5, say "ok".` work naturally while
-                    // PascalCase types/variants (`Color`, `Red`, `Set`, `Choice`) never clash.
+                    // at statement start (not immediately followed by '(') so prose sentences like
+                    // `Let count be 0.` or `If (x is 5 or y is 6), say "ok".` work naturally while
+                    // PascalCase types/variants (`Color`, `Red`, `Set`, `Choice`, `Show(x)`) never clash.
                     let w_owned: String;
                     let w_lower: &str = if word.chars().next().is_some_and(|ch| ch.is_ascii_uppercase()) {
-                        let followed_by_lparen = matches!(next_non_space, Some(RawToken::Symbol('(')));
-                        if is_stmt_start && !followed_by_lparen {
+                        if is_stmt_start && !immediate_lparen {
                             w_owned = word.to_ascii_lowercase();
                             let is_title_kw = matches!(
                                 w_owned.as_str(),

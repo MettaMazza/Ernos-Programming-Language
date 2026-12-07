@@ -25,6 +25,7 @@ pub mod transpile_ts;
 pub mod emit_python;
 pub mod emit_js;
 pub mod emit_c;
+pub mod emit_prose;
 
 use std::env;
 use std::fs;
@@ -768,10 +769,10 @@ fn main() {
         return;
     }
 
-    // Handle 'ernos emit file.ep --python|--js|--c [-o output]' subcommand
+    // Handle 'ernos emit file.ep --python|--js|--c|--prose [-o output]' subcommand
     if args[1] == "emit" {
         if args.len() < 4 {
-            eprintln!("Usage: ernos emit <file.ep> --python|--js|--c [-o output]");
+            eprintln!("Usage: ernos emit <file.ep> --python|--js|--c|--prose [-o output]");
             std::process::exit(1);
         }
         let source_path = &args[2];
@@ -809,9 +810,10 @@ fn main() {
             "--python" | "--py" => (emit_python::emit_python_from_ep(&program), "py", "Python"),
             "--js" | "--javascript" => (emit_js::emit_js_from_ep(&program), "js", "JavaScript"),
             "--c" => (emit_c::emit_c_from_ep(&program), "c", "C"),
+            "--prose" => (emit_prose::emit_prose_from_ep(&program, Some(&source)), "prose.ep", "Fluid Prose"),
             _ => {
                 eprintln!("Unsupported emit target: {}", target);
-                eprintln!("Supported: --python, --js, --c");
+                eprintln!("Supported: --python, --js, --c, --prose");
                 std::process::exit(1);
             }
         };
@@ -836,6 +838,12 @@ fn main() {
         println!("Emitted ErnosPlain → {}: {}", lang, output_path);
         println!("  Source: {}", source_path);
         println!("  Lines: {}", output.lines().count());
+        return;
+    }
+
+    // Handle 'ernos to-prose <file.ep|dir> [-o output] [--in-place] [--dry-run] [--verify]'
+    if args[1] == "to-prose" {
+        run_to_prose_command(&args[2..]);
         return;
     }
 
@@ -1798,6 +1806,9 @@ fn print_usage() {
     eprintln!("  epc test <filename.ep>          Run as test");
     eprintln!();
     eprintln!("\x1b[1mDEV TOOLS:\x1b[0m");
+    eprintln!("  epc to-prose <file|dir> [opts]  Convert classic .ep files to Fluid Prose English");
+    eprintln!("                                  Options: -o <out>, --in-place, --dry-run, --verify");
+    eprintln!("  epc emit <file.ep> --prose      Emit Fluid Prose (also --python, --js, --c)");
     eprintln!("  epc doc <filename.ep> [-o dir]  Generate markdown documentation");
     eprintln!("  epc --check <filename.ep>       Full static validation (no code generation)");
     eprintln!("  epc --format <filename.ep>      Auto-format source file");
@@ -2123,5 +2134,572 @@ fn run_repl() {
         // Cleanup temp files
         let _ = fs::remove_file(tmp_c);
         let _ = fs::remove_file(tmp_bin);
+    }
+}
+
+fn print_to_prose_usage() {
+    eprintln!("Usage: ernos to-prose <file.ep | directory> [options]");
+    eprintln!();
+    eprintln!("Convert classic Ernos (.ep) source files into Fluid Prose English v1.1.");
+    eprintln!();
+    eprintln!("Options:");
+    eprintln!("  -o <path>     Write converted output to file (single-file) or output directory (dir mode)");
+    eprintln!("  --in-place    Overwrite input file(s) in place (atomic: aborts if any file fails --verify)");
+    eprintln!("  --dry-run     Convert and report status without writing any files");
+    eprintln!("  --verify      Re-parse, check AST parity, and check for zero type/borrow/safety regressions");
+    eprintln!("  -h, --help    Show this help message");
+    eprintln!();
+    eprintln!("Examples:");
+    eprintln!("  ernos to-prose examples/bakery.ep                      # Preview prose on stdout");
+    eprintln!("  ernos to-prose examples/bakery.ep -o bakery_prose.ep --verify");
+    eprintln!("  ernos to-prose ./my_project --dry-run --verify         # Safe repo-wide check");
+    eprintln!("  ernos to-prose ./my_project --in-place --verify        # Convert entire repo safely");
+}
+
+fn collect_ep_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read directory '{}': {}", dir.display(), e))?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Directory entry error: {}", e))?;
+        paths.push(entry.path());
+    }
+    paths.sort();
+
+    for path in paths {
+        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if path.is_dir() {
+            if matches!(
+                fname,
+                ".git" | "target" | "node_modules" | "ernos_modules" | ".venv" | "venv" | "__pycache__"
+            ) {
+                continue;
+            }
+            collect_ep_files(&path, out)?;
+        } else if path.extension().and_then(|s| s.to_str()) == Some("ep") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn check_ast_parity(orig: &ast::Program, conv: &ast::Program) -> Result<(), String> {
+    if orig.imports.len() != conv.imports.len() {
+        return Err(format!(
+            "AST import count mismatch (original {}, converted {})",
+            orig.imports.len(),
+            conv.imports.len()
+        ));
+    }
+    if orig.externals.len() != conv.externals.len() {
+        return Err(format!(
+            "AST external count mismatch (original {}, converted {})",
+            orig.externals.len(),
+            conv.externals.len()
+        ));
+    }
+    if orig.struct_defs.len() != conv.struct_defs.len() {
+        return Err(format!(
+            "AST struct count mismatch (original {}, converted {})",
+            orig.struct_defs.len(),
+            conv.struct_defs.len()
+        ));
+    }
+    if orig.enum_defs.len() != conv.enum_defs.len() {
+        return Err(format!(
+            "AST enum count mismatch (original {}, converted {})",
+            orig.enum_defs.len(),
+            conv.enum_defs.len()
+        ));
+    }
+    if orig.trait_defs.len() != conv.trait_defs.len() {
+        return Err(format!(
+            "AST trait count mismatch (original {}, converted {})",
+            orig.trait_defs.len(),
+            conv.trait_defs.len()
+        ));
+    }
+    if orig.trait_impls.len() != conv.trait_impls.len() {
+        return Err(format!(
+            "AST trait impl count mismatch (original {}, converted {})",
+            orig.trait_impls.len(),
+            conv.trait_impls.len()
+        ));
+    }
+    if orig.top_level_constants.len() != conv.top_level_constants.len() {
+        return Err(format!(
+            "AST top-level constant count mismatch (original {}, converted {})",
+            orig.top_level_constants.len(),
+            conv.top_level_constants.len()
+        ));
+    }
+    if orig.method_defs.len() != conv.method_defs.len() {
+        return Err(format!(
+            "AST method count mismatch (original {}, converted {})",
+            orig.method_defs.len(),
+            conv.method_defs.len()
+        ));
+    }
+    if orig.functions.len() != conv.functions.len() {
+        return Err(format!(
+            "AST function count mismatch (original {}, converted {})",
+            orig.functions.len(),
+            conv.functions.len()
+        ));
+    }
+
+    let mut orig_fns: Vec<(&str, usize)> = orig
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f.params.len()))
+        .collect();
+    let mut conv_fns: Vec<(&str, usize)> = conv
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f.params.len()))
+        .collect();
+    orig_fns.sort();
+    conv_fns.sort();
+    if orig_fns != conv_fns {
+        return Err(format!(
+            "AST function signature mismatch (original {:?}, converted {:?})",
+            orig_fns, conv_fns
+        ));
+    }
+
+    let mut orig_methods: Vec<(&str, &str, usize)> = orig
+        .method_defs
+        .iter()
+        .map(|m| (m.struct_name.as_str(), m.name.as_str(), m.params.len()))
+        .collect();
+    let mut conv_methods: Vec<(&str, &str, usize)> = conv
+        .method_defs
+        .iter()
+        .map(|m| (m.struct_name.as_str(), m.name.as_str(), m.params.len()))
+        .collect();
+    orig_methods.sort();
+    conv_methods.sort();
+    if orig_methods != conv_methods {
+        return Err(format!(
+            "AST method signature mismatch (original {:?}, converted {:?})",
+            orig_methods, conv_methods
+        ));
+    }
+
+    let mut orig_structs: Vec<(&str, usize)> = orig
+        .struct_defs
+        .iter()
+        .map(|s| (s.name.as_str(), s.fields.len()))
+        .collect();
+    let mut conv_structs: Vec<(&str, usize)> = conv
+        .struct_defs
+        .iter()
+        .map(|s| (s.name.as_str(), s.fields.len()))
+        .collect();
+    orig_structs.sort();
+    conv_structs.sort();
+    if orig_structs != conv_structs {
+        return Err(format!(
+            "AST struct field mismatch (original {:?}, converted {:?})",
+            orig_structs, conv_structs
+        ));
+    }
+
+    let mut orig_enums: Vec<(&str, usize)> = orig
+        .enum_defs
+        .iter()
+        .map(|e| (e.name.as_str(), e.variants.len()))
+        .collect();
+    let mut conv_enums: Vec<(&str, usize)> = conv
+        .enum_defs
+        .iter()
+        .map(|e| (e.name.as_str(), e.variants.len()))
+        .collect();
+    orig_enums.sort();
+    conv_enums.sort();
+    if orig_enums != conv_enums {
+        return Err(format!(
+            "AST enum variant mismatch (original {:?}, converted {:?})",
+            orig_enums, conv_enums
+        ));
+    }
+
+    Ok(())
+}
+
+fn assemble_with_imports(file_path: &Path, root_prog: &ast::Program) -> Result<ast::Program, String> {
+    let mut all_functions = Vec::new();
+    let mut all_externals = Vec::new();
+    let mut all_struct_defs = Vec::new();
+    let mut all_enum_defs = Vec::new();
+    let mut all_method_defs = Vec::new();
+    let mut all_trait_defs = Vec::new();
+    let mut all_trait_impls = Vec::new();
+    let mut all_constants = Vec::new();
+    let mut parsed_files = HashSet::new();
+
+    if let Ok(canon) = file_path.canonicalize() {
+        parsed_files.insert(canon);
+    }
+
+    for (imp_path, _) in &root_prog.imports {
+        let resolved = resolve_import_path(file_path, imp_path);
+        if resolved.exists() {
+            parse_all_modules(
+                &resolved,
+                &mut parsed_files,
+                &mut all_functions,
+                &mut all_externals,
+                &mut all_struct_defs,
+                &mut all_enum_defs,
+                &mut all_method_defs,
+                &mut all_trait_defs,
+                &mut all_trait_impls,
+                &mut all_constants,
+            )?;
+        }
+    }
+
+    all_externals.extend(root_prog.externals.clone());
+    all_struct_defs.extend(root_prog.struct_defs.clone());
+    all_enum_defs.extend(root_prog.enum_defs.clone());
+    all_method_defs.extend(root_prog.method_defs.clone());
+    all_trait_defs.extend(root_prog.trait_defs.clone());
+    all_trait_impls.extend(root_prog.trait_impls.clone());
+    all_constants.extend(root_prog.top_level_constants.clone());
+    all_functions.extend(root_prog.functions.clone());
+
+    Ok(ast::Program {
+        imports: Vec::new(),
+        externals: all_externals,
+        functions: all_functions,
+        struct_defs: all_struct_defs,
+        enum_defs: all_enum_defs,
+        method_defs: all_method_defs,
+        trait_defs: all_trait_defs,
+        trait_impls: all_trait_impls,
+        top_level_constants: all_constants,
+    })
+}
+
+fn convert_one_ep_file(path: &Path, verify: bool) -> Result<String, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|e| format!("Error reading '{}': {}", path.display(), e))?;
+
+    let mut lex = lexer::Lexer::new(&source);
+    let tokens = lex
+        .tokenize()
+        .map_err(|e| format!("Lexer error in '{}' at {}:{}: {}", path.display(), e.span.line, e.span.col, e.message))?;
+    let mut par = parser::Parser::new(tokens);
+    let orig_prog = par.parse_program().map_err(|errs| {
+        let msgs: Vec<String> = errs
+            .iter()
+            .map(|e| format!("line {}:{}: {}", e.span.line, e.span.col, e.message))
+            .collect();
+        format!("Parser error in '{}': {}", path.display(), msgs.join("; "))
+    })?;
+
+    let prose = emit_prose::emit_prose_from_ep(&orig_prog, Some(&source));
+
+    if verify {
+        let mut lex2 = lexer::Lexer::new(&prose);
+        let tokens2 = lex2.tokenize().map_err(|e| {
+            format!(
+                "Verification lexer error on converted '{}' at {}:{}: {}",
+                path.display(),
+                e.span.line,
+                e.span.col,
+                e.message
+            )
+        })?;
+        let mut par2 = parser::Parser::new(tokens2);
+        let conv_prog = par2.parse_program().map_err(|errs| {
+            let msgs: Vec<String> = errs
+                .iter()
+                .map(|e| format!("line {}:{}: {}", e.span.line, e.span.col, e.message))
+                .collect();
+            format!(
+                "Verification parser error on converted '{}': {}",
+                path.display(),
+                msgs.join("; ")
+            )
+        })?;
+
+        check_ast_parity(&orig_prog, &conv_prog)
+            .map_err(|e| format!("Verification failed on '{}': {}", path.display(), e))?;
+
+        let orig_full = assemble_with_imports(path, &orig_prog)?;
+        let conv_full = assemble_with_imports(path, &conv_prog)?;
+
+        let (orig_type_errs, _) = type_check::TypeChecker::check_full(&orig_full);
+        let (conv_type_errs, _) = type_check::TypeChecker::check_full(&conv_full);
+        if conv_type_errs.len() > orig_type_errs.len() {
+            let first = conv_type_errs
+                .first()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            return Err(format!(
+                "Verification type regression on '{}' ({} -> {} error(s)): {}",
+                path.display(),
+                orig_type_errs.len(),
+                conv_type_errs.len(),
+                first
+            ));
+        }
+
+        let orig_borrow_errs = borrow_check::BorrowChecker::check(&orig_full);
+        let conv_borrow_errs = borrow_check::BorrowChecker::check(&conv_full);
+        if conv_borrow_errs.len() > orig_borrow_errs.len() {
+            let first = conv_borrow_errs
+                .first()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            return Err(format!(
+                "Verification borrow regression on '{}' ({} -> {} error(s)): {}",
+                path.display(),
+                orig_borrow_errs.len(),
+                conv_borrow_errs.len(),
+                first
+            ));
+        }
+
+        let mut orig_cg = codegen::Codegen::new();
+        let orig_safe = orig_cg.validate_safety(&orig_full).is_ok();
+        let mut conv_cg = codegen::Codegen::new();
+        if let Err(err) = conv_cg.validate_safety(&conv_full) {
+            if orig_safe {
+                return Err(format!(
+                    "Verification safety regression on '{}': {}",
+                    path.display(),
+                    err
+                ));
+            }
+        }
+    }
+
+    Ok(prose)
+}
+
+fn run_to_prose_command(sub_args: &[String]) {
+    if sub_args.is_empty() || sub_args.iter().any(|a| a == "-h" || a == "--help") {
+        print_to_prose_usage();
+        return;
+    }
+
+    let mut target: Option<String> = None;
+    let mut output_opt: Option<String> = None;
+    let mut in_place = false;
+    let mut dry_run = false;
+    let mut verify = false;
+
+    let mut i = 0;
+    while i < sub_args.len() {
+        match sub_args[i].as_str() {
+            "--in-place" | "-i" => in_place = true,
+            "--dry-run" => dry_run = true,
+            "--verify" => verify = true,
+            "-o" | "--output" => {
+                i += 1;
+                if i >= sub_args.len() {
+                    eprintln!("Error: -o requires an output path.");
+                    std::process::exit(1);
+                }
+                output_opt = Some(sub_args[i].clone());
+            }
+            arg if arg.starts_with('-') => {
+                eprintln!("Unknown option for to-prose: {}", arg);
+                print_to_prose_usage();
+                std::process::exit(1);
+            }
+            arg => {
+                if target.is_some() {
+                    eprintln!("Unexpected extra argument: {}", arg);
+                    print_to_prose_usage();
+                    std::process::exit(1);
+                }
+                target = Some(arg.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    let Some(target_str) = target else {
+        eprintln!("Error: missing input <file.ep | directory>.");
+        print_to_prose_usage();
+        std::process::exit(1);
+    };
+
+    if in_place && output_opt.is_some() {
+        eprintln!("Error: cannot combine --in-place with -o.");
+        std::process::exit(1);
+    }
+
+    let target_path = Path::new(&target_str);
+    if !target_path.exists() {
+        eprintln!("Error: '{}' does not exist.", target_str);
+        std::process::exit(1);
+    }
+
+    // Single-file mode
+    if target_path.is_file() {
+        let prose = match convert_one_ep_file(target_path, verify) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("\x1b[1;31m✗\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        };
+
+        if dry_run {
+            let vtag = if verify { " (verified)" } else { "" };
+            println!(
+                "\x1b[1;32m✓\x1b[0m {} → {} lines of Fluid Prose{} [dry-run]",
+                target_path.display(),
+                prose.lines().count(),
+                vtag
+            );
+            return;
+        }
+
+        if in_place {
+            if let Err(e) = fs::write(target_path, &prose) {
+                eprintln!("Error writing '{}': {}", target_path.display(), e);
+                std::process::exit(1);
+            }
+            let vtag = if verify { " (verified)" } else { "" };
+            println!(
+                "\x1b[1;32m✓\x1b[0m Converted {} in place ({} lines){}",
+                target_path.display(),
+                prose.lines().count(),
+                vtag
+            );
+        } else if let Some(out_path) = output_opt {
+            let out_p = Path::new(&out_path);
+            if let Some(parent) = out_p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            if let Err(e) = fs::write(out_p, &prose) {
+                eprintln!("Error writing '{}': {}", out_path, e);
+                std::process::exit(1);
+            }
+            let vtag = if verify { " (verified)" } else { "" };
+            println!(
+                "\x1b[1;32m✓\x1b[0m Converted {} → {} ({} lines){}",
+                target_path.display(),
+                out_path,
+                prose.lines().count(),
+                vtag
+            );
+        } else {
+            // Print prose to stdout for direct preview/piping
+            print!("{}", prose);
+        }
+        return;
+    }
+
+    // Directory mode
+    if !dry_run && !in_place && output_opt.is_none() {
+        eprintln!("Error: directory conversion requires one of: --dry-run, -o <out_dir>, or --in-place.");
+        eprintln!("Tip: run with '--dry-run --verify' first to safely preview conversion across all files.");
+        std::process::exit(1);
+    }
+
+    let mut files = Vec::new();
+    if let Err(e) = collect_ep_files(target_path, &mut files) {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    }
+
+    if files.is_empty() {
+        println!("No .ep files found under '{}'.", target_path.display());
+        return;
+    }
+
+    // Convert (and verify) every file in memory BEFORE writing anything to disk
+    // so --in-place never leaves a repository half-converted on error.
+    let mut converted: Vec<(PathBuf, String)> = Vec::with_capacity(files.len());
+    let mut failures: Vec<(PathBuf, String)> = Vec::new();
+
+    for file in &files {
+        match convert_one_ep_file(file, verify) {
+            Ok(prose) => {
+                if dry_run {
+                    let vtag = if verify { " (verified)" } else { "" };
+                    println!(
+                        "  \x1b[1;32m✓\x1b[0m {} ({} lines){}",
+                        file.display(),
+                        prose.lines().count(),
+                        vtag
+                    );
+                }
+                converted.push((file.clone(), prose));
+            }
+            Err(err) => {
+                eprintln!("  \x1b[1;31m✗\x1b[0m {}", err);
+                failures.push((file.clone(), err));
+            }
+        }
+    }
+
+    if !failures.is_empty() {
+        eprintln!();
+        eprintln!(
+            "\x1b[1;31mConversion aborted:\x1b[0m {} of {} file(s) failed{}. Zero files were modified.",
+            failures.len(),
+            files.len(),
+            if verify { " verification" } else { "" }
+        );
+        std::process::exit(1);
+    }
+
+    if dry_run {
+        println!();
+        println!(
+            "\x1b[1;32m✓\x1b[0m Dry run complete: {}/{} file(s) converted cleanly{}. No files written.",
+            converted.len(),
+            files.len(),
+            if verify { " and verified" } else { "" }
+        );
+        return;
+    }
+
+    if in_place {
+        for (file, prose) in &converted {
+            if let Err(e) = fs::write(file, prose) {
+                eprintln!("Error writing '{}': {}", file.display(), e);
+                std::process::exit(1);
+            }
+        }
+        println!(
+            "\x1b[1;32m✓\x1b[0m Converted {}/{} file(s) in place{}.",
+            converted.len(),
+            files.len(),
+            if verify { " (all verified)" } else { "" }
+        );
+    } else if let Some(out_dir_str) = output_opt {
+        let out_dir = Path::new(&out_dir_str);
+        for (file, prose) in &converted {
+            let rel = file.strip_prefix(target_path).unwrap_or(file.as_path());
+            let dest = out_dir.join(rel);
+            if let Some(parent) = dest.parent() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    eprintln!("Error creating directory '{}': {}", parent.display(), e);
+                    std::process::exit(1);
+                }
+            }
+            if let Err(e) = fs::write(&dest, prose) {
+                eprintln!("Error writing '{}': {}", dest.display(), e);
+                std::process::exit(1);
+            }
+        }
+        println!(
+            "\x1b[1;32m✓\x1b[0m Converted {}/{} file(s) into '{}'{}",
+            converted.len(),
+            files.len(),
+            out_dir_str,
+            if verify { " (all verified)" } else { "" }
+        );
     }
 }

@@ -443,11 +443,14 @@ define tokenize_source with source:
                                 set is_multi_phrase to 0
                                 set stmt_start to lex_is_stmt_start(tokens)
                                 set next_ns to lex_next_nonspace_char(source and pos and source_len)
+                                set next_imm to 0
+                                if pos < source_len:
+                                    set next_imm to get_character(source and pos)
                                 set kw_word to id_str
                                 set skip_kw_match to 0
                                 set first_ch to get_character(id_str and 0)
                                 if first_ch > 64 && first_ch < 91:
-                                    if stmt_start == 1 && next_ns != 40:
+                                    if stmt_start == 1 && next_imm != 40:
                                         set low_w to string_lower(id_str)
                                         if lex_is_title_stmt_kw(low_w) == 1:
                                             set kw_word to low_w
