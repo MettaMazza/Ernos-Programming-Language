@@ -2176,7 +2176,9 @@ fn collect_ep_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
                 continue;
             }
             collect_ep_files(&path, out)?;
-        } else if path.extension().and_then(|s| s.to_str()) == Some("ep") {
+        } else if !fname.starts_with("._")
+            && path.extension().and_then(|s| s.to_str()) == Some("ep")
+        {
             out.push(path);
         }
     }
@@ -2327,7 +2329,109 @@ fn check_ast_parity(orig: &ast::Program, conv: &ast::Program) -> Result<(), Stri
     Ok(())
 }
 
-fn assemble_with_imports(file_path: &Path, root_prog: &ast::Program) -> Result<ast::Program, String> {
+fn parse_cached_module(
+    entry_path: &Path,
+    cache: &mut std::collections::HashMap<PathBuf, ast::Program>,
+    visited: &mut HashSet<PathBuf>,
+    out_functions: &mut Vec<ast::Function>,
+    out_externals: &mut Vec<ast::ExternalFunction>,
+    out_struct_defs: &mut Vec<ast::StructDef>,
+    out_enum_defs: &mut Vec<ast::EnumDef>,
+    out_method_defs: &mut Vec<ast::MethodDef>,
+    out_trait_defs: &mut Vec<ast::TraitDef>,
+    out_trait_impls: &mut Vec<ast::TraitImpl>,
+    out_constants: &mut Vec<ast::Stmt>,
+) -> Result<(), String> {
+    let canonical_path = entry_path
+        .canonicalize()
+        .map_err(|e| format!("Could not canonicalize path '{}': {}", entry_path.display(), e))?;
+    if visited.contains(&canonical_path) {
+        return Ok(());
+    }
+    visited.insert(canonical_path.clone());
+
+    if !cache.contains_key(&canonical_path) {
+        let source = fs::read_to_string(&canonical_path)
+            .map_err(|e| format!("Error reading file '{}': {}", canonical_path.display(), e))?;
+        let mut lex = lexer::Lexer::new(&source);
+        let tokens = lex.tokenize().map_err(|e| {
+            format!(
+                "Lexer error in '{}' at {}:{}: {}",
+                canonical_path.display(),
+                e.span.line,
+                e.span.col,
+                e.message
+            )
+        })?;
+        let mut par = parser::Parser::new(tokens);
+        let prog = par.parse_program().map_err(|errs| {
+            let msgs: Vec<String> = errs
+                .iter()
+                .map(|e| format!("line {}:{}: {}", e.span.line, e.span.col, e.message))
+                .collect();
+            format!("Parser error in '{}': {}", canonical_path.display(), msgs.join("; "))
+        })?;
+        cache.insert(canonical_path.clone(), prog);
+    }
+
+    let imports = cache[&canonical_path].imports.clone();
+    for (imp_path, _) in &imports {
+        let resolved = resolve_import_path_for_verify(&canonical_path, imp_path);
+        if resolved.exists() {
+            parse_cached_module(
+                &resolved,
+                cache,
+                visited,
+                out_functions,
+                out_externals,
+                out_struct_defs,
+                out_enum_defs,
+                out_method_defs,
+                out_trait_defs,
+                out_trait_impls,
+                out_constants,
+            )?;
+        }
+    }
+
+    let prog = &cache[&canonical_path];
+    out_externals.extend(prog.externals.clone());
+    out_struct_defs.extend(prog.struct_defs.clone());
+    out_enum_defs.extend(prog.enum_defs.clone());
+    out_method_defs.extend(prog.method_defs.clone());
+    out_trait_defs.extend(prog.trait_defs.clone());
+    out_trait_impls.extend(prog.trait_impls.clone());
+    out_constants.extend(prog.top_level_constants.clone());
+    out_functions.extend(prog.functions.clone());
+    Ok(())
+}
+
+fn resolve_import_path_for_verify(current_file: &Path, import_path: &str) -> PathBuf {
+    let resolved = resolve_import_path(current_file, import_path);
+    if resolved.exists() {
+        return resolved;
+    }
+    if let Ok(exe_path) = env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            for candidate in [
+                exe_dir.join("..").join("stdlib"),
+                exe_dir.join("..").join("..").join("stdlib"),
+            ] {
+                let exe_stdlib = candidate.join(format!("{}.ep", import_path));
+                if exe_stdlib.exists() {
+                    return exe_stdlib;
+                }
+            }
+        }
+    }
+    resolved
+}
+
+fn assemble_with_imports(
+    file_path: &Path,
+    root_prog: &ast::Program,
+    cache: &mut std::collections::HashMap<PathBuf, ast::Program>,
+) -> Result<ast::Program, String> {
     let mut all_functions = Vec::new();
     let mut all_externals = Vec::new();
     let mut all_struct_defs = Vec::new();
@@ -2336,18 +2440,19 @@ fn assemble_with_imports(file_path: &Path, root_prog: &ast::Program) -> Result<a
     let mut all_trait_defs = Vec::new();
     let mut all_trait_impls = Vec::new();
     let mut all_constants = Vec::new();
-    let mut parsed_files = HashSet::new();
+    let mut visited = HashSet::new();
 
     if let Ok(canon) = file_path.canonicalize() {
-        parsed_files.insert(canon);
+        visited.insert(canon);
     }
 
     for (imp_path, _) in &root_prog.imports {
-        let resolved = resolve_import_path(file_path, imp_path);
+        let resolved = resolve_import_path_for_verify(file_path, imp_path);
         if resolved.exists() {
-            parse_all_modules(
+            parse_cached_module(
                 &resolved,
-                &mut parsed_files,
+                cache,
+                &mut visited,
                 &mut all_functions,
                 &mut all_externals,
                 &mut all_struct_defs,
@@ -2382,7 +2487,11 @@ fn assemble_with_imports(file_path: &Path, root_prog: &ast::Program) -> Result<a
     })
 }
 
-fn convert_one_ep_file(path: &Path, verify: bool) -> Result<String, String> {
+fn convert_one_ep_file(
+    path: &Path,
+    verify: bool,
+    cache: &mut std::collections::HashMap<PathBuf, ast::Program>,
+) -> Result<String, String> {
     let source = fs::read_to_string(path)
         .map_err(|e| format!("Error reading '{}': {}", path.display(), e))?;
 
@@ -2398,6 +2507,10 @@ fn convert_one_ep_file(path: &Path, verify: bool) -> Result<String, String> {
             .collect();
         format!("Parser error in '{}': {}", path.display(), msgs.join("; "))
     })?;
+
+    if let Ok(canon) = path.canonicalize() {
+        cache.entry(canon).or_insert_with(|| orig_prog.clone());
+    }
 
     let prose = emit_prose::emit_prose_from_ep(&orig_prog, Some(&source));
 
@@ -2428,8 +2541,8 @@ fn convert_one_ep_file(path: &Path, verify: bool) -> Result<String, String> {
         check_ast_parity(&orig_prog, &conv_prog)
             .map_err(|e| format!("Verification failed on '{}': {}", path.display(), e))?;
 
-        let orig_full = assemble_with_imports(path, &orig_prog)?;
-        let conv_full = assemble_with_imports(path, &conv_prog)?;
+        let orig_full = assemble_with_imports(path, &orig_prog, cache)?;
+        let conv_full = assemble_with_imports(path, &conv_prog, cache)?;
 
         let (orig_type_errs, _) = type_check::TypeChecker::check_full(&orig_full);
         let (conv_type_errs, _) = type_check::TypeChecker::check_full(&conv_full);
@@ -2540,9 +2653,12 @@ fn run_to_prose_command(sub_args: &[String]) {
         std::process::exit(1);
     }
 
+    let mut parse_cache: std::collections::HashMap<PathBuf, ast::Program> =
+        std::collections::HashMap::new();
+
     // Single-file mode
     if target_path.is_file() {
-        let prose = match convert_one_ep_file(target_path, verify) {
+        let prose = match convert_one_ep_file(target_path, verify, &mut parse_cache) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("\x1b[1;31m✗\x1b[0m {}", e);
@@ -2623,7 +2739,7 @@ fn run_to_prose_command(sub_args: &[String]) {
     let mut failures: Vec<(PathBuf, String)> = Vec::new();
 
     for file in &files {
-        match convert_one_ep_file(file, verify) {
+        match convert_one_ep_file(file, verify, &mut parse_cache) {
             Ok(prose) => {
                 if dry_run {
                     let vtag = if verify { " (verified)" } else { "" };

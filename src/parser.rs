@@ -2468,6 +2468,16 @@ impl Parser {
                 out.push(Stmt::new(StmtNode::ExprStmt(expr)));
                 Ok(())
             }
+            Token::Choice | Token::Field | Token::Variant | Token::Structure
+            | Token::Trait | Token::Range
+                if matches!(self.peek(), Token::Dot | Token::Possessive | Token::LeftParen) =>
+            {
+                self.pos -= 1;
+                let expr = self.parse_expr(Precedence::Lowest)?;
+                self.consume_stmt_end(inline_mode);
+                out.push(Stmt::new(StmtNode::ExprStmt(expr)));
+                Ok(())
+            }
             Token::Receive => Err(ParseError {
                 message: "'receive' is an expression, not a statement. \
                           Use: set <name> to receive from <channel>".to_string(),
@@ -3224,20 +3234,25 @@ impl Parser {
                 Ok(expr)
             }
             Token::Range => {
-                // range(start and end) or range(start, end) or range(end)
-                self.expect(Token::LeftParen)?;
-                self.call_depth += 1;
-                let mut args = Vec::new();
-                if self.peek() != &Token::RightParen {
-                    args.push(self.parse_expr(Precedence::Lowest)?);
-                    while matches!(self.peek(), Token::And | Token::Comma) {
-                        self.advance();
+                if self.peek() == &Token::LeftParen {
+                    // range(start and end) or range(start, end) or range(end)
+                    self.advance(); // consume '('
+                    self.call_depth += 1;
+                    let mut args = Vec::new();
+                    if self.peek() != &Token::RightParen {
                         args.push(self.parse_expr(Precedence::Lowest)?);
+                        while matches!(self.peek(), Token::And | Token::Comma) {
+                            self.advance();
+                            args.push(self.parse_expr(Precedence::Lowest)?);
+                        }
                     }
+                    self.call_depth -= 1;
+                    self.expect(Token::RightParen)?;
+                    Ok(Expr::with_span(ExprNode::Call("range".to_string(), args), span))
+                } else {
+                    // Variable named `range` (matches `ep_parser.ep`)
+                    Ok(Expr::with_span(ExprNode::Identifier("range".to_string()), span))
                 }
-                self.call_depth -= 1;
-                self.expect(Token::RightParen)?;
-                Ok(Expr::with_span(ExprNode::Call("range".to_string(), args), span))
             }
             // Allow keywords as variable names in expression position
             ref kw @ (Token::Choice | Token::Field | Token::Variant | Token::Structure |

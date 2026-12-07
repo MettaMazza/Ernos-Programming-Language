@@ -236,10 +236,16 @@ struct ExprCtx {
     in_inline_struct: bool,
     inside_plus_zero: bool,
     in_fstring: bool,
+    in_method_recv: bool,
+    indent: usize,
 }
 
 impl ExprCtx {
     fn normal() -> Self {
+        Self::normal_at(0)
+    }
+
+    fn normal_at(indent: usize) -> Self {
         Self {
             in_condition: false,
             in_call_args: false,
@@ -247,6 +253,8 @@ impl ExprCtx {
             in_inline_struct: false,
             inside_plus_zero: false,
             in_fstring: false,
+            in_method_recv: false,
+            indent,
         }
     }
 
@@ -258,6 +266,8 @@ impl ExprCtx {
             in_inline_struct: false,
             inside_plus_zero: false,
             in_fstring: false,
+            in_method_recv: false,
+            indent: 0,
         }
     }
 
@@ -269,6 +279,8 @@ impl ExprCtx {
             in_inline_struct: false,
             inside_plus_zero: false,
             in_fstring: true,
+            in_method_recv: false,
+            indent: 0,
         }
     }
 
@@ -280,6 +292,17 @@ impl ExprCtx {
             in_inline_struct: self.in_inline_struct,
             inside_plus_zero: false,
             in_fstring: self.in_fstring,
+            in_method_recv: false,
+            indent: self.indent,
+        }
+    }
+
+    fn method_recv(self) -> Self {
+        Self {
+            in_condition: false,
+            inside_plus_zero: false,
+            in_method_recv: true,
+            ..self
         }
     }
 
@@ -291,6 +314,8 @@ impl ExprCtx {
             in_inline_struct: self.in_inline_struct,
             inside_plus_zero: false,
             in_fstring: self.in_fstring,
+            in_method_recv: false,
+            indent: self.indent,
         }
     }
 
@@ -302,6 +327,8 @@ impl ExprCtx {
             in_inline_struct: true,
             inside_plus_zero: false,
             in_fstring: self.in_fstring,
+            in_method_recv: false,
+            indent: self.indent,
         }
     }
 }
@@ -312,6 +339,7 @@ struct ProseEmitter<'a> {
     original_source: Option<&'a str>,
     enum_variants: HashSet<String>,
     in_method: bool,
+    inside_call_closure: bool,
     /// Untyped parameter names of the current function/method.
     /// We keep builtins like `string_length(p)` / `concat(a, p)` intact when `p`
     /// is an untyped parameter so `ep_codegen.ep`'s usage-based type promotion
@@ -333,6 +361,7 @@ impl<'a> ProseEmitter<'a> {
             original_source,
             enum_variants,
             in_method: false,
+            inside_call_closure: false,
             untyped_params: HashSet::new(),
         }
     }
@@ -1514,25 +1543,19 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn fmt_expr_in_stmt(&self, expr: &Expr, indent: usize) -> String {
-        // Multi-statement closure needs current indentation level.
+        // Multi-statement closure (direct or nested in call args) needs current indentation level.
         if let ExprNode::Closure(params, body) = &expr.node {
             return self.fmt_closure(params, body, indent, false);
         }
-        self.fmt_expr(expr, Prec::Lowest, ExprCtx::normal())
+        self.fmt_expr(expr, Prec::Lowest, ExprCtx::normal_at(indent))
     }
 
     fn fmt_closure(&self, params: &[String], body: &[Stmt], indent: usize, in_call_arg: bool) -> String {
         let param_str = params.join(" and ");
         if body.len() == 1 {
             if let StmtNode::Return(ret) = &body[0].node {
-                let ret_str = self.fmt_expr(ret, Prec::Lowest, ExprCtx::normal());
+                let ret_str = self.fmt_expr(ret, Prec::Lowest, ExprCtx::normal_at(indent));
                 if !ret_str.contains('\n') {
-                    // Use `given x: give back ...` (works everywhere, including inside call args
-                    // without comma collisions!). Wait: inside call args, `given x: return ...`
-                    // parses cleanly; `given x: give back ...` also works in both parsers!
-                    if in_call_arg {
-                        return format!("given {}: give back {}", param_str, ret_str);
-                    }
                     return format!("given {}: give back {}", param_str, ret_str);
                 }
             }
@@ -1547,6 +1570,7 @@ impl<'a> ProseEmitter<'a> {
             original_source: self.original_source,
             enum_variants: self.enum_variants.clone(),
             in_method: self.in_method,
+            inside_call_closure: self.inside_call_closure || in_call_arg,
             untyped_params: params.iter().cloned().collect(),
         };
         let mut known: HashSet<String> = params.iter().cloned().collect();
@@ -1687,7 +1711,7 @@ impl<'a> ProseEmitter<'a> {
             ExprNode::Logical(lhs, op, rhs) => {
                 let (prec, op_str) = match op {
                     LogicalOp::And => {
-                        let kw = if ctx.in_condition && !ctx.in_call_args {
+                        let kw = if ctx.in_condition && !ctx.in_call_args && !self.inside_call_closure {
                             "and"
                         } else {
                             "and also"
@@ -1695,7 +1719,7 @@ impl<'a> ProseEmitter<'a> {
                         (Prec::And, kw)
                     }
                     LogicalOp::Or => {
-                        let kw = if ctx.in_condition && !ctx.in_call_args {
+                        let kw = if ctx.in_condition && !ctx.in_call_args && !self.inside_call_closure {
                             "or"
                         } else {
                             "or else"
@@ -1714,11 +1738,7 @@ impl<'a> ProseEmitter<'a> {
                     }
                     return (format!("my {}", field), Prec::Call);
                 }
-                let sub = ExprCtx {
-                    in_condition: false,
-                    inside_plus_zero: false,
-                    ..ctx
-                };
+                let sub = ctx.method_recv();
                 if is_possessive_receiver(obj) {
                     let o = self.fmt_expr(obj, Prec::Call, sub);
                     return (format!("{}'s {}", o, field), Prec::Call);
@@ -1779,20 +1799,15 @@ impl<'a> ProseEmitter<'a> {
                     let prec = if args.is_empty() { Prec::Call } else { Prec::Lowest };
                     return (self.fmt_ask_method(obj, method, args, false), prec);
                 }
-                let obj_ctx = ExprCtx {
-                    in_condition: false,
-                    inside_plus_zero: false,
-                    ..ctx
-                };
-                let o = self.fmt_expr(obj, Prec::Call, obj_ctx);
+                let o = self.fmt_expr(obj, Prec::Call, ctx.method_recv());
                 let arg_strs: Vec<String> = args
                     .iter()
                     .map(|a| self.fmt_expr(a, Prec::Lowest, ctx.call_arg()))
                     .collect();
-                (format!("{}.{}({})", o, method, arg_strs.join(", ")), Prec::Call)
+                (format!("{}.{}({})", o, method, format_paren_args(&arg_strs, ctx.indent)), Prec::Call)
             }
             ExprNode::Closure(params, body) => {
-                (self.fmt_closure(params, body, 0, ctx.in_call_args), Prec::Lowest)
+                (self.fmt_closure(params, body, ctx.indent, ctx.in_call_args), Prec::Lowest)
             }
             ExprNode::Call(name, args) => self.fmt_call_expr(name, args, ctx),
         }
@@ -1876,7 +1891,7 @@ impl<'a> ProseEmitter<'a> {
             .iter()
             .map(|a| self.fmt_expr(a, Prec::Lowest, ctx.call_arg()))
             .collect();
-        (format!("{}({})", name, arg_strs.join(", ")), Prec::Call)
+        (format!("{}({})", name, format_paren_args(&arg_strs, ctx.indent)), Prec::Call)
     }
 
     fn try_reconstruct_fstring(&self, name: &str, args: &[Expr]) -> Option<String> {
@@ -1934,26 +1949,19 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn can_use_ask_method(&self, obj: &Expr, args: &[Expr], ctx: ExprCtx) -> bool {
-        if ctx.in_fstring {
+        if ctx.in_fstring || ctx.in_method_recv || ctx.in_call_args || ctx.in_inline_list || ctx.in_inline_struct {
             return false;
         }
-        // Receiver must be simple (`me`, `ident`, `my field`, `x's field`)
-        let simple_obj = matches!(
-            &obj.node,
-            ExprNode::Identifier(_) | ExprNode::FieldAccess(_, _)
-        ) && self.try_fmt_lvalue_chain(obj).is_some();
+        // `ask <obj> to <method>` only parses a single identifier receiver (`croissant`, `me`),
+        // NOT possessive chains like `window's crypto` (`FieldAccess`).
+        let simple_obj = matches!(&obj.node, ExprNode::Identifier(id) if !is_prose_index_ambiguous(id) || (self.in_method && id == "self"));
         if !simple_obj {
             return false;
         }
         if args.is_empty() {
             return true;
         }
-        // Inside call args, inline structs, or list literals, `ask ... with ...` could
-        // collide with surrounding `,` / `and`. Inside `If` conditions, 2+ args would
-        // stop at `and` (condition conjunction).
-        if ctx.in_call_args || ctx.in_inline_list || ctx.in_inline_struct {
-            return false;
-        }
+        // Inside `If` conditions, 2+ args would stop at `and` (condition conjunction).
         if ctx.in_condition && args.len() > 1 {
             return false;
         }
@@ -2116,8 +2124,66 @@ fn is_my_reserved_word(word: &str) -> bool {
 fn is_prose_index_ambiguous(word: &str) -> bool {
     matches!(
         word.to_ascii_lowercase().as_str(),
-        "a" | "an" | "the" | "my" | "me" | "yes" | "no" | "first" | "last" | "item" | "element"
+        "a" | "an"
+            | "the"
+            | "my"
+            | "me"
+            | "yes"
+            | "no"
+            | "first"
+            | "last"
+            | "item"
+            | "element"
+            | "count"
+            | "size"
+            | "length"
+            | "number"
+            | "contents"
+            | "uppercase"
+            | "lowercase"
+            | "trimmed"
+            | "value"
+            | "items"
+            | "read"
     )
+}
+
+fn already_closed_at_indent(s: &str, outer_indent: usize) -> bool {
+    if !s.contains('\n') {
+        return false;
+    }
+    let last_line = s.rsplit('\n').next().unwrap_or("");
+    let trimmed = last_line.trim_start_matches(' ');
+    let leading = last_line.len() - trimmed.len();
+    leading == outer_indent * 4 && trimmed.starts_with(')') && trimmed.chars().all(|c| c == ')')
+}
+
+fn format_paren_args(arg_strs: &[String], outer_indent: usize) -> String {
+    if !arg_strs.iter().any(|s| s.contains('\n')) {
+        return arg_strs.join(", ");
+    }
+    let pad = "    ".repeat(outer_indent);
+    let mut out = String::new();
+    for (i, a) in arg_strs.iter().enumerate() {
+        if i > 0 {
+            if arg_strs[i - 1].contains('\n') && !already_closed_at_indent(&arg_strs[i - 1], outer_indent) {
+                out.push('\n');
+                out.push_str(&pad);
+                out.push_str(", ");
+            } else {
+                out.push_str(", ");
+            }
+        }
+        out.push_str(a);
+    }
+    if arg_strs
+        .last()
+        .is_some_and(|s| s.contains('\n') && !already_closed_at_indent(s, outer_indent))
+    {
+        out.push('\n');
+        out.push_str(&pad);
+    }
+    out
 }
 
 fn rhs_starts_with_is_predicate_or_not(expr: &Expr) -> bool {
@@ -2420,5 +2486,58 @@ define main:
 "#;
         let prose = round_trip_check(classic);
         assert!(prose.contains("If (a is 1 or b is 2) and (c is 3 or c is 4), give back 1."), "{}", prose);
+    }
+
+    #[test]
+    fn test_echo_real_world_edge_cases() {
+        let classic = r#"define structure Box:
+    field val as Int
+
+define helper with x and fn:
+    return fn(x)
+
+define main:
+    set range to create_list()
+    append_list(range and 10)
+    append_list(range and 20)
+    set count to 1
+    set item_val to get_list(range and count)
+    display item_val
+    set res to helper(5 and given a:
+        if a == 5 || a == 6:
+            return helper(a and given b:
+                set c to b + 1
+                return c
+            )
+        return a
+    )
+    set wrapped to helper(res and given x:
+        set y to x + 2
+        return y
+    )
+    display wrapped
+    return 0
+"#;
+        let prose = round_trip_check(classic);
+        assert!(prose.contains("the item (count) of range"), "{}", prose);
+        assert!(prose.contains("or else"), "{}", prose);
+
+        // Also test nested wrapper call around a call ending in a multi-statement closure: `wrap(inner(given x: ...))`
+        let nested_wrap = r#"define wrap with v:
+    return v
+
+define run_fn with f:
+    return f(3)
+
+define main:
+    set out to wrap(run_fn(given n:
+        set k to n + 1
+        return k
+    ))
+    display out
+    return 0
+"#;
+        let prose_wrap = round_trip_check(nested_wrap);
+        assert!(prose_wrap.contains("))"), "{}", prose_wrap);
     }
 }

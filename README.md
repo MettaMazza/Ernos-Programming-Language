@@ -362,12 +362,12 @@ Source (.ep)
 
 > **Note:** The codegen phase performs additional ownership checks (use-after-move, borrow violations) as a safety net alongside the dedicated borrow checker. Both must pass for compilation to succeed.
 
-### Reference compiler (Rust) — `~36,100` lines across 28 modules
+### Reference compiler (Rust) — `~36,400` lines across 28 modules
 
 | File | Lines | Description |
 |------|-------|-------------|
 | `src/lexer.rs` | 1,037 | Tokenizer with indentation, blank-line paragraphs, possessives, sentence periods, contextual aliases |
-| `src/parser.rs` | 3,786 | Recursive-descent + Pratt parser supporting classic indented syntax, Fluid Prose English (`my`/`me`, list writes, multi-paragraph `To`), and plain-English diagnostics |
+| `src/parser.rs` | 3,801 | Recursive-descent + Pratt parser supporting classic indented syntax, Fluid Prose English (`my`/`me`, list writes, multi-paragraph `To`), and plain-English diagnostics |
 | `src/type_check.rs` | 2,164 | Type inference via unification with closest-name typo suggestions and plain-English hints |
 | `src/borrow_check.rs` | 862 | Ownership, NLL borrowing, iterator invalidation, Send/Sync analysis |
 | `src/optimizer.rs` | 1,663 | Constant folding, DCE, CSE, LICM, inlining, loop unrolling |
@@ -378,7 +378,7 @@ Source (.ep)
 | `src/native_codegen.rs` | 661 | ARM64 native-assembly backend (macOS + Linux) |
 | `src/x86_64_codegen.rs` | 631 | x86-64 native-assembly backend (macOS + Linux) |
 | `src/bind_c.rs` | 1,441 | C-header binding generator (zero-dependency) |
-| `src/main.rs` | 2,705 | CLI (`to-prose`, `emit`, `check`, `doc`, `test`), imports, REPL, compilation pipeline |
+| `src/main.rs` | 2,821 | CLI (`to-prose`, `emit`, `check`, `doc`, `test`), imports, REPL, compilation pipeline |
 | `src/transpile_py.rs` | 2,673 | Python → Ernos transpiler |
 | `src/transpile_c.rs` | 1,376 | C → Ernos transpiler |
 | `src/transpile_js.rs` | 1,235 | JavaScript → Ernos transpiler |
@@ -387,14 +387,14 @@ Source (.ep)
 | `src/transpile_rb.rs` | 1,080 | Ruby → Ernos transpiler |
 | `src/transpile_java.rs` | 731 | Java → Ernos transpiler |
 | `src/transpile_ts.rs` | 725 | TypeScript → Ernos transpiler |
-| `src/emit_prose.rs` | 2,424 | AST-driven Classic Ernos → Fluid Prose English v1.1 converter (preserves `#` / `###` comments) |
+| `src/emit_prose.rs` | 2,543 | AST-driven Classic Ernos → Fluid Prose English v1.1 converter (preserves `#` / `###` comments) |
 | `src/emit_c.rs` | 575 | Ernos → C emitter |
 | `src/emit_js.rs` | 628 | Ernos → JavaScript emitter (enums → ES classes, trait-impl dispatch) |
 | `src/emit_python.rs` | 646 | Ernos → Python emitter |
 | `src/arm64.rs` | 264 | ARM64 machine-code encoder |
 | `src/ast.rs` | 199 | Shared abstract syntax tree definitions |
 | `src/token.rs` | 109 | Token and source-span definitions |
-| **Total** | **36,123** | |
+| **Total** | **36,373** | |
 
 ### Shared C runtime — one source of truth, embedded by both compilers
 
@@ -429,7 +429,7 @@ The self-hosted pipeline is a full `lex → parse → **check** → **optimize**
 
 | Gate | Result | Verified by |
 |------|--------|-------------|
-| Rust unit tests | **59 / 59** | `cargo test --release` |
+| Rust unit tests | **60 / 60** | `cargo test --release` |
 | Reference-compiler suite | **84 / 84** | `./run_tests.sh` |
 | Self-hosted parity (runnable programs `epc` compiles + runs correctly) | **55 / 55** | `bash tests/run_epc_parity.sh` |
 | Compile-error gate (programs `epc`'s checker must reject) | **12 / 12**, 0 wrongly accepted | `bash tests/run_epc_parity.sh` |
@@ -466,7 +466,7 @@ The Rust compiler builds the same self-hosted compiler and remains the home of t
 ## The Test Matrix
 
 ```bash
-cargo test --release             # Rust unit tests:                59/59
+cargo test --release             # Rust unit tests:                60/60
 ./run_tests.sh                   # reference (Rust) compiler:      84/84
 bash tests/run_epc_parity.sh     # self-hosted: 55/55 runnable + 12/12 rejections
 bash tests/run_prose_gate.sh     # 14/14 Fluid Prose ASan/UBSan parity & diagnostics
