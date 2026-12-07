@@ -1650,7 +1650,7 @@ impl<'a> ProseEmitter<'a> {
                 (format!("not {}", i), Prec::Unary)
             }
             ExprNode::UnaryNeg(inner) => {
-                let i = self.fmt_expr(inner, Prec::Unary, ExprCtx::normal());
+                let i = self.fmt_expr(inner, Prec::Call, ExprCtx::normal());
                 (format!("-{}", i), Prec::Unary)
             }
             ExprNode::Binary(lhs, op, rhs) => {
@@ -1670,11 +1670,10 @@ impl<'a> ProseEmitter<'a> {
                     ..ctx
                 };
                 let l = self.fmt_expr(lhs, prec, lhs_ctx);
-                // Right operand needs strictly higher precedence for non-associative ops (-, /, %)
-                let right_min = match op {
-                    Op::Sub | Op::Div | Op::Mod => Prec::from_u8(prec as u8 + 1),
-                    Op::Add | Op::Mul => prec,
-                };
+                // Strictly higher precedence on RHS preserves explicit right-association
+                // (e.g. `a + (b - c)` or `a + (b + c)` for IEEE-754 / AST parity) without
+                // adding parens to ordinary left-associated chains (`a + b + c`).
+                let right_min = Prec::from_u8(prec as u8 + 1);
                 let r = self.fmt_expr(rhs, right_min, rhs_ctx);
                 let op_str = match op {
                     Op::Add => "+",
@@ -1728,7 +1727,8 @@ impl<'a> ProseEmitter<'a> {
                     }
                 };
                 let l = self.fmt_expr(lhs, prec, ctx);
-                let r = self.fmt_expr(rhs, prec, ctx);
+                let right_min = Prec::from_u8(prec as u8 + 1);
+                let r = self.fmt_expr(rhs, right_min, ctx);
                 (format!("{} {} {}", l, op_str, r), prec)
             }
             ExprNode::FieldAccess(obj, field) => {
@@ -1796,7 +1796,7 @@ impl<'a> ProseEmitter<'a> {
             }
             ExprNode::MethodCall(obj, method, args) => {
                 if self.can_use_ask_method(obj, args, ctx) {
-                    let prec = if args.is_empty() { Prec::Call } else { Prec::Lowest };
+                    let prec = if args.is_empty() { Prec::Unary } else { Prec::Lowest };
                     return (self.fmt_ask_method(obj, method, args, false), prec);
                 }
                 let o = self.fmt_expr(obj, Prec::Call, ctx.method_recv());
@@ -1830,37 +1830,37 @@ impl<'a> ProseEmitter<'a> {
             ("create_map", []) if !ctx.inside_plus_zero => {
                 return ("an empty map".to_string(), Prec::Atom);
             }
-            ("get_list", [lst, idx]) if !ctx.inside_plus_zero => {
+            ("get_list", [lst, idx]) if !ctx.inside_plus_zero && !ctx.in_method_recv => {
                 let l = self.fmt_call_operand(lst);
                 if matches!(idx.node, ExprNode::Integer(0)) {
-                    return (format!("the first item of {}", l), Prec::Call);
+                    return (format!("the first item of {}", l), Prec::Unary);
                 }
                 let i = self.fmt_index_operand(idx);
-                return (format!("the item {} of {}", i, l), Prec::Call);
+                return (format!("the item {} of {}", i, l), Prec::Unary);
             }
-            ("ep_list_last", [lst]) => {
-                return (format!("the last item of {}", self.fmt_call_operand(lst)), Prec::Call);
+            ("ep_list_last", [lst]) if !ctx.in_method_recv => {
+                return (format!("the last item of {}", self.fmt_call_operand(lst)), Prec::Unary);
             }
-            ("ep_len", [x]) => {
-                return (format!("the length of {}", self.fmt_call_operand(x)), Prec::Call);
+            ("ep_len", [x]) if !ctx.in_method_recv => {
+                return (format!("the length of {}", self.fmt_call_operand(x)), Prec::Unary);
             }
-            ("length_list", [x]) if !self.is_untyped_param_expr(x) && !ctx.inside_plus_zero => {
-                return (format!("the length of {}", self.fmt_call_operand(x)), Prec::Call);
+            ("length_list", [x]) if !self.is_untyped_param_expr(x) && !ctx.inside_plus_zero && !ctx.in_method_recv => {
+                return (format!("the length of {}", self.fmt_call_operand(x)), Prec::Unary);
             }
-            ("string_length", [x]) if !self.is_untyped_param_expr(x) && !ctx.inside_plus_zero => {
-                return (format!("the length of {}", self.fmt_call_operand(x)), Prec::Call);
+            ("string_length", [x]) if !self.is_untyped_param_expr(x) && !ctx.inside_plus_zero && !ctx.in_method_recv => {
+                return (format!("the length of {}", self.fmt_call_operand(x)), Prec::Unary);
             }
-            ("string_upper", [x]) => {
-                return (format!("the uppercase of {}", self.fmt_call_operand(x)), Prec::Call);
+            ("string_upper", [x]) if !ctx.in_method_recv => {
+                return (format!("the uppercase of {}", self.fmt_call_operand(x)), Prec::Unary);
             }
-            ("string_lower", [x]) => {
-                return (format!("the lowercase of {}", self.fmt_call_operand(x)), Prec::Call);
+            ("string_lower", [x]) if !ctx.in_method_recv => {
+                return (format!("the lowercase of {}", self.fmt_call_operand(x)), Prec::Unary);
             }
-            ("string_trim", [x]) => {
-                return (format!("the trimmed of {}", self.fmt_call_operand(x)), Prec::Call);
+            ("string_trim", [x]) if !ctx.in_method_recv => {
+                return (format!("the trimmed of {}", self.fmt_call_operand(x)), Prec::Unary);
             }
-            ("read_file_content", [p]) => {
-                return (format!("read the file {}", self.fmt_call_operand(p)), Prec::Call);
+            ("read_file_content", [p]) if !ctx.in_method_recv => {
+                return (format!("read the file {}", self.fmt_call_operand(p)), Prec::Unary);
             }
             ("string_contains", [haystack, needle]) => {
                 let h = self.fmt_expr(haystack, Prec::Sum, ExprCtx::normal());
@@ -2145,6 +2145,29 @@ fn is_prose_index_ambiguous(word: &str) -> bool {
             | "value"
             | "items"
             | "read"
+            // Keyword-variable tokens that `ep_parser.ep` does not lex as `TOK_IDENTIFIER` (27)
+            | "field"
+            | "choice"
+            | "variant"
+            | "range"
+            | "structure"
+            | "trait"
+            | "check"
+            | "implement"
+            | "define"
+            | "describe"
+            | "repeat"
+            | "loop"
+            | "display"
+            | "show"
+            | "break"
+            | "stop"
+            | "continue"
+            | "skip"
+            | "each"
+            | "every"
+            | "returning"
+            | "returns"
     )
 }
 

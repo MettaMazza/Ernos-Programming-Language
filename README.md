@@ -378,7 +378,7 @@ Source (.ep)
 | `src/native_codegen.rs` | 661 | ARM64 native-assembly backend (macOS + Linux) |
 | `src/x86_64_codegen.rs` | 631 | x86-64 native-assembly backend (macOS + Linux) |
 | `src/bind_c.rs` | 1,441 | C-header binding generator (zero-dependency) |
-| `src/main.rs` | 2,821 | CLI (`to-prose`, `emit`, `check`, `doc`, `test`), imports, REPL, compilation pipeline |
+| `src/main.rs` | 3,152 | CLI (`to-prose` with deep AST verifier, `emit`, `check`, `doc`, `test`), imports, REPL, compilation pipeline |
 | `src/transpile_py.rs` | 2,673 | Python → Ernos transpiler |
 | `src/transpile_c.rs` | 1,376 | C → Ernos transpiler |
 | `src/transpile_js.rs` | 1,235 | JavaScript → Ernos transpiler |
@@ -387,20 +387,20 @@ Source (.ep)
 | `src/transpile_rb.rs` | 1,080 | Ruby → Ernos transpiler |
 | `src/transpile_java.rs` | 731 | Java → Ernos transpiler |
 | `src/transpile_ts.rs` | 725 | TypeScript → Ernos transpiler |
-| `src/emit_prose.rs` | 2,543 | AST-driven Classic Ernos → Fluid Prose English v1.1 converter (preserves `#` / `###` comments) |
+| `src/emit_prose.rs` | 2,566 | AST-driven Classic Ernos → Fluid Prose English v1.1 converter (preserves `#` / `###` comments) |
 | `src/emit_c.rs` | 575 | Ernos → C emitter |
-| `src/emit_js.rs` | 628 | Ernos → JavaScript emitter (enums → ES classes, trait-impl dispatch) |
+| `src/emit_js.rs` | 637 | Ernos → JavaScript emitter (enums → ES classes, trait-impl dispatch, Fluid Prose helpers) |
 | `src/emit_python.rs` | 646 | Ernos → Python emitter |
 | `src/arm64.rs` | 264 | ARM64 machine-code encoder |
 | `src/ast.rs` | 199 | Shared abstract syntax tree definitions |
 | `src/token.rs` | 109 | Token and source-span definitions |
-| **Total** | **36,373** | |
+| **Total** | **36,736** | |
 
 ### Shared C runtime — one source of truth, embedded by both compilers
 
 | File | Lines | Description |
 |------|-------|-------------|
-| `runtime/ep_runtime.c` | 5,142 | Generational GC (precise STW + conservative stack scan, `EP_OBJ_ENUM`/`EP_OBJ_CLOSURE` tracing, write barriers, OOM-guarded allocators), pointer-safe object accessors, fluid prose helpers (`ep_len`, `ep_list_last`, `ep_join_text`), coroutine/`EpFuture` scheduler, TCP/HTTP, SQLite, pure-C SHA-256/MD5/HMAC, FFI |
+| `runtime/ep_runtime.c` | 5,145 | Generational GC (precise STW + conservative stack scan, adaptive nursery threshold, O(1) write-barrier dedup, `EP_OBJ_ENUM`/`EP_OBJ_CLOSURE` tracing, OOM-guarded allocators), pointer-safe object accessors, fluid prose helpers (`ep_len`, `ep_list_last`, `ep_join_text`), coroutine/`EpFuture` scheduler, TCP/HTTP, SQLite, pure-C SHA-256/MD5/HMAC, FFI |
 | `runtime/ep_builtins.c` | 235 | Builtin registration glue |
 
 The reference compiler embeds this via `include_str!`; the self-hosted compiler embeds the **byte-for-byte same source** through the generated `ep_runtime_gen.ep` (regenerate with `tools/gen_runtime_ep.ep`). Both compilers therefore emit the identical GC, accessors, and allocators — there is no "runtime drift" between them.
@@ -417,11 +417,11 @@ This is the part most languages never finish. Ernos does — and proves it on ev
 |------|-------|-------------|
 | `ep_lexer.ep` | 921 | Lexer — indentation, blank-line paragraphs, possessives, sentence periods, f-string desugaring, scientific floats, English keyword aliases |
 | `ep_parser.ep` | 3,400 | Parser — full classic + Fluid Prose English (`my`/`me`, list writes, multi-paragraph `To`), implicit `main`, plain-English diagnostics, traits, enums, closures |
-| `ep_check.ep` | 711 | Semantic checker — reserved-name shadowing, Send-safety (borrows & borrow vars), iterator invalidation, list homogeneity, top-level constants, variable/return/argument/enum-variant type checking |
+| `ep_check.ep` | 713 | Semantic checker — O(1) HashMap lookup tables, reserved-name shadowing, Send-safety (borrows & borrow vars), iterator invalidation, list homogeneity, top-level constants, variable/return/argument/enum-variant type checking |
 | `ep_optimizer.ep` | 132 | Integer literal constant folding (overflow-guarded) |
 | `ep_codegen.ep` | 4,399 | C code generator — closures, IEEE-754 floats, traits, iterator protocol, `try`/Result, coroutine async, GC-rooted temporaries, globals |
 | `epc.ep` | 396 | Compiler driver — module flattening, canonical `realpath` import deduplication, aliased imports, `-O2` builds, `test`/`check` subcommands |
-| `ep_runtime_gen.ep` | 5,569 | Generated: emits the shared C runtime verbatim |
+| `ep_runtime_gen.ep` | 5,572 | Generated: emits the shared C runtime verbatim |
 
 The self-hosted pipeline is a full `lex → parse → **check** → **optimize** → codegen`, not just a lex/parse/emit skeleton.
 

@@ -107,7 +107,7 @@ define parse_all_modules with current_file and parsed_files and all_functions an
         return 0
         
     set ok to append_list(parsed_files and canon_file)
-    set source to read_file_content(current_file)
+    set source to read_file_content(canon_file)
     if string_length(source) == 0:
         display "Compiler Error: Failed to read file or file is empty:"
         set ok to display_string(current_file)
@@ -195,7 +195,7 @@ define parse_all_modules with current_file and parsed_files and all_functions an
         set imp_pair to get_list(imports and i_idx)
         set imp to get_list(imp_pair and 0)
         set imp_alias to string_concat(get_list(imp_pair and 1) and "")
-        set resolved_path to resolve_import_path(current_file and imp)
+        set resolved_path to resolve_import_path(canon_file and imp)
         if string_length(imp_alias) == 0:
             set status to parse_all_modules(resolved_path and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants)
             if status != 0:

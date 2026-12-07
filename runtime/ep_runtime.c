@@ -229,6 +229,7 @@ typedef struct EpGCObject {
     long long size;           /* payload size for structs */
     long long num_fields;     /* number of fields for structs (each is long long) */
     int generation;           /* 0 = Nursery/young, 1 = Old */
+    int in_remembered;        /* 1 if currently queued in ep_gc_remembered_set */
     struct EpGCObject* next;  /* intrusive linked list */
 } EpGCObject;
 
@@ -1224,6 +1225,7 @@ static EpGCObject* ep_gc_register_fields(void* ptr, EpObjKind kind, long long nu
     obj->size = 0;
     obj->num_fields = num_fields;
     obj->generation = 0;
+    obj->in_remembered = 0;
     obj->next = ep_gc_head;
     ep_gc_head = obj;
     ep_gc_count++;
@@ -1263,15 +1265,7 @@ static void ep_gc_write_barrier(void* host_ptr, long long val) {
     EpGCObject* host_obj = ep_gc_table_get(host_ptr);
     EpGCObject* val_obj = ep_gc_table_get((void*)val);
     if (host_obj && val_obj && host_obj->generation == 1 && val_obj->generation == 0) {
-        /* Check if already in remembered set */
-        int found = 0;
-        for (long long i = 0; i < ep_gc_remembered_size; i++) {
-            if (ep_gc_remembered_set[i] == (void*)val) {
-                found = 1;
-                break;
-            }
-        }
-        if (!found) {
+        if (!val_obj->in_remembered) {
             if (ep_gc_remembered_size >= ep_gc_remembered_cap) {
                 long long new_cap = ep_gc_remembered_cap == 0 ? 128 : ep_gc_remembered_cap * 2;
                 void** new_set = (void**)realloc(ep_gc_remembered_set, new_cap * sizeof(void*));
@@ -1282,6 +1276,7 @@ static void ep_gc_write_barrier(void* host_ptr, long long val) {
             }
             if (ep_gc_remembered_size < ep_gc_remembered_cap) {
                 ep_gc_remembered_set[ep_gc_remembered_size++] = (void*)val;
+                val_obj->in_remembered = 1;
             }
         }
     }
@@ -1625,7 +1620,10 @@ static void ep_gc_mark_minor(void) {
 
 static void ep_gc_sweep_minor(void) {
     EpGCObject** cur = &ep_gc_head;
-    while (*cur) {
+    /* All generation-0 objects are prepended to ep_gc_head and ep_gc_nursery_count
+       tracks the exact count of generation-0 objects, so stop as soon as all
+       nursery objects have been swept/promoted instead of walking old-gen. */
+    while (*cur && ep_gc_nursery_count > 0) {
         if ((*cur)->generation == 0) {
             if (!(*cur)->marked) {
                 EpGCObject* garbage = *cur;
@@ -1658,6 +1656,7 @@ static void ep_gc_sweep_minor(void) {
             } else {
                 (*cur)->marked = 0;
                 (*cur)->generation = 1;
+                (*cur)->in_remembered = 0;
                 ep_gc_nursery_count--;
                 cur = &(*cur)->next;
             }
@@ -1703,6 +1702,7 @@ static void ep_gc_sweep_major(void) {
             ep_gc_count--;
         } else {
             (*cur)->marked = 0;
+            (*cur)->in_remembered = 0;
             if ((*cur)->generation == 0) {
                 (*cur)->generation = 1;
                 ep_gc_nursery_count--;
@@ -1727,6 +1727,9 @@ static void ep_gc_collect_major(void) {
     ep_gc_sweep_major();
     ep_gc_threshold = ep_gc_count * 2;
     if (ep_gc_threshold < 4096) ep_gc_threshold = 4096;
+    ep_gc_nursery_threshold = ep_gc_count / 2;
+    if (ep_gc_nursery_threshold < 512) ep_gc_nursery_threshold = 512;
+    if (ep_gc_nursery_threshold > 65536) ep_gc_nursery_threshold = 65536;
 }
 
 /* Run a full GC collection — caller MUST hold ep_gc_mutex */

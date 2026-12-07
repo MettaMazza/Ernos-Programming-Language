@@ -31,26 +31,20 @@ define ck_list_remove with lst and name:
 
 define ck_map_get with ks and vs and key:
     set kstr to string_concat(key and "")
-    set n to length_list(ks)
-    set i to 0
-    repeat while i < n:
-        if kstr equals get_list(ks and i):
-            return string_concat(get_list(vs and i) and "")
-        set i to i + 1
+    set slot to map_get_val(ks and kstr)
+    if slot > 0:
+        return string_concat(get_list(vs and slot - 1) and "")
     return ""
 
 define ck_map_put with ks and vs and key and val:
     set kstr to string_concat(key and "")
     set vstr to string_concat(val and "")
-    set n to length_list(ks)
-    set i to 0
-    repeat while i < n:
-        if kstr equals get_list(ks and i):
-            set ok to set_list(vs and i and vstr)
-            return 0
-        set i to i + 1
-    set ok1 to append_list(ks and kstr)
+    set slot to map_get_val(ks and kstr)
+    if slot > 0:
+        set ok to set_list(vs and slot - 1 and vstr)
+        return 0
     set ok2 to append_list(vs and vstr)
+    set ok3 to map_insert(ks and kstr and length_list(vs))
     return 0
 
 # Coarse literal category used for list-homogeneity: 1=numeric, 2=string, 0=other.
@@ -299,6 +293,8 @@ define en_arg_type with arg and vk and vo and var_k and var_v and fn_rk and fn_r
     if t == 24: # STRUCT_CREATE -> struct name
         return string_concat(get_list(arg and 1) and "")
     if t == 1:
+        if get_list(arg and 1) == 0:
+            return "Zero"
         return "Int"
     if t == 2:
         return "Str"
@@ -319,7 +315,7 @@ define en_arg_type with arg and vk and vo and var_k and var_v and fn_rk and fn_r
         set rt to en_arg_type(get_list(arg and 3) and vk and vo and var_k and var_v and fn_rk and fn_rv)
         if lt equals "Float" || rt equals "Float":
             return "Float"
-        if lt equals "Int" && rt equals "Int":
+        if (lt equals "Int" || lt equals "Zero") && (rt equals "Int" || rt equals "Zero"):
             return "Int"
         return ""
     return ""
@@ -349,30 +345,34 @@ define en_type_conflict with dt and arg and vk and vo and var_k and var_v and fn
         return 0
     if dts equals at:
         return 0
-    set is_zero_lit to 0
+    set is_zero_val to 0
+    if at equals "Zero":
+        set is_zero_val to 1
     if get_list(arg and 0) == 1:
         if get_list(arg and 1) == 0:
-            set is_zero_lit to 1
+            set is_zero_val to 1
     if dts equals "Str" || dts equals "DynStr":
         if at equals "Str" || at equals "DynStr":
             return 0
-        if is_zero_lit == 1:
+        if is_zero_val == 1:
             return 0
         if at equals "Int" || at equals "Float" || at equals "Bool" || at equals "List":
             return 1
         return 0
     if dts equals "List":
-        if allow_null == 1 && is_zero_lit == 1:
+        if is_zero_val == 1:
             return 0
         if at equals "Int" || at equals "Str" || at equals "DynStr" || at equals "Float" || at equals "Bool":
             return 1
         return 0
     if dts equals "Int":
+        if is_zero_val == 1:
+            return 0
         if at equals "Str" || at equals "DynStr" || at equals "Float" || at equals "List":
             return 1
         return 0
     if dts equals "Float":
-        if at equals "Str" || at equals "DynStr" || at equals "Int" || at equals "List":
+        if at equals "Str" || at equals "DynStr" || at equals "Int" || at equals "Zero" || at equals "List":
             return 1
         return 0
     if dts equals "Bool":
@@ -395,12 +395,15 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
             if string_length(ft) > 0:
                 set at to string_concat(en_arg_type(arg and vk and vo and var_k and var_v and fn_rk and fn_rv) and "")
                 if string_length(at) > 0:
-                    if at equals ft:
+                    if at equals ft || (ft equals "Int" && at equals "Zero"):
                         set noop to 0
                     else:
                         set msg to string_concat("enum variant field type mismatch: expected " and ft)
                         set msg to string_concat(msg and " but got ")
-                        set msg to string_concat(msg and at)
+                        if at equals "Zero":
+                            set msg to string_concat(msg and "Int")
+                        else:
+                            set msg to string_concat(msg and at)
                         set ok to append_list(errs and msg)
             set oka to en_check_expr(arg and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
             set ai to ai + 1
@@ -434,27 +437,24 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
         set okl to en_check_expr(get_list(expr and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
         set okr to en_check_expr(get_list(expr and 3) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
         return 0
-    if t == 6: # CALL — check each argument against the declared parameter type
+    if t == 6: # CALL — O(1) lookup of declared parameter types
         set cname to string_concat(get_list(expr and 1) and "")
         set cargs to get_list(expr and 2)
-        set fi to 0
-        repeat while fi < length_list(fk):
-            if cname equals get_list(fk and fi):
-                set pi to 0
-                repeat while pi < length_list(cargs):
-                    if pi < length_list(get_list(fp and fi)):
-                        set dt to string_concat(get_list(get_list(fp and fi) and pi) and "")
-                        if en_type_conflict(dt and get_list(cargs and pi) and vk and vo and var_k and var_v and fn_rk and fn_rv and 0) == 1:
-                            set amsg to string_concat("argument type mismatch in call to '" and cname)
-                            set amsg to string_concat(amsg and "': expected ")
-                            set amsg to string_concat(amsg and dt)
-                            set amsg to string_concat(amsg and " but got ")
-                            set amsg to string_concat(amsg and en_arg_type(get_list(cargs and pi) and vk and vo and var_k and var_v and fn_rk and fn_rv))
-                            set ok to append_list(errs and amsg)
-                    set pi to pi + 1
-                set fi to length_list(fk)
-            else:
-                set fi to fi + 1
+        set fslot to map_get_val(fk and cname)
+        if fslot > 0:
+            set fparams to get_list(fp and fslot - 1)
+            set pi to 0
+            repeat while pi < length_list(cargs):
+                if pi < length_list(fparams):
+                    set dt to string_concat(get_list(fparams and pi) and "")
+                    if en_type_conflict(dt and get_list(cargs and pi) and vk and vo and var_k and var_v and fn_rk and fn_rv and 0) == 1:
+                        set amsg to string_concat("argument type mismatch in call to '" and cname)
+                        set amsg to string_concat(amsg and "': expected ")
+                        set amsg to string_concat(amsg and dt)
+                        set amsg to string_concat(amsg and " but got ")
+                        set amsg to string_concat(amsg and en_arg_type(get_list(cargs and pi) and vk and vo and var_k and var_v and fn_rk and fn_rv))
+                        set ok to append_list(errs and amsg)
+                set pi to pi + 1
         set ci to 0
         repeat while ci < length_list(cargs):
             set okc to en_check_expr(get_list(cargs and ci) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
@@ -518,6 +518,8 @@ define en_check_stmts with stmts and errs and vk and vo and vf and fk and fp and
             set ok to en_check_expr(get_list(stmt and 3) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
         if t == 28:
             set ok to en_check_expr(get_list(stmt and 2) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+            # Loop variable shadows any prior outer variable of the same name.
+            set oksh to ck_map_put(var_k and var_v and get_list(stmt and 1) and "")
             set ok to en_check_stmts(get_list(stmt and 3) and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv)
         if t == 27:
             set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
@@ -530,7 +532,7 @@ define en_check_stmts with stmts and errs and vk and vo and vf and fk and fp and
     return 0
 
 define en_check_callable with params and body and drt and errs and vk and vo and vf and fk and fp and fn_rk and fn_rv:
-    set var_k to create_list()
+    set var_k to create_map()
     set var_v to create_list()
     set pi to 0
     repeat while pi < length_list(params):
@@ -573,10 +575,10 @@ define check_program with program:
                 set evi to evi + 1
             set ei to ei + 1
 
-    # Function name -> declared parameter type names & declared return type names.
-    set en_fk to create_list()
+    # Function name -> declared parameter type names & declared return type names (O(1) maps).
+    set en_fk to create_map()
     set en_fp to create_list()
-    set fn_rk to create_list()
+    set fn_rk to create_map()
     set fn_rv to create_list()
     # Seed key builtin return types so local variables initialized from builtins
     # carry known types for return/argument checks.
@@ -617,9 +619,9 @@ define check_program with program:
                 set ptname to get_list(get_list(bpl and bpi) and 2)
             set ok to append_list(pts and ptname)
             set bpi to bpi + 1
-        set bfname to get_list(bfn and 1)
-        set ok to append_list(en_fk and bfname)
+        set bfname to string_concat(get_list(bfn and 1) and "")
         set ok to append_list(en_fp and pts)
+        set okm to map_insert(en_fk and bfname and length_list(en_fp))
         if length_list(bfn) > 5:
             set brt to string_concat(get_list(bfn and 5) and "")
             if string_length(brt) > 0:

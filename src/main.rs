@@ -2326,7 +2326,338 @@ fn check_ast_parity(orig: &ast::Program, conv: &ast::Program) -> Result<(), Stri
         ));
     }
 
+    // Deep AST equivalence check across constants, structs, enums, methods, traits, and functions
+    check_stmts_eq("top_level_constants", &orig.top_level_constants, &conv.top_level_constants)?;
+
+    for (os, cs) in orig.struct_defs.iter().zip(conv.struct_defs.iter()) {
+        if os.name != cs.name || os.type_params != cs.type_params || os.fields.len() != cs.fields.len() {
+            return Err(format!("AST struct mismatch on '{}'", os.name));
+        }
+        for ((on, ot, od), (cn, ct, cd)) in os.fields.iter().zip(cs.fields.iter()) {
+            if on != cn || !type_ann_eq(ot, ct) {
+                return Err(format!("AST struct field mismatch on '{}.{}'", os.name, on));
+            }
+            match (od, cd) {
+                (Some(oe), Some(ce)) => check_expr_eq(&format!("struct {}.{}", os.name, on), oe, ce)?,
+                (None, None) => {}
+                _ => return Err(format!("AST struct default mismatch on '{}.{}'", os.name, on)),
+            }
+        }
+    }
+
+    for (om, cm) in orig.method_defs.iter().zip(conv.method_defs.iter()) {
+        if om.struct_name != cm.struct_name || om.name != cm.name {
+            return Err(format!("AST method order/name mismatch ({}.{} vs {}.{})", om.struct_name, om.name, cm.struct_name, cm.name));
+        }
+        check_params_eq(&format!("method {}.{}", om.struct_name, om.name), &om.params, &cm.params)?;
+        if !opt_type_ann_eq(&om.return_type, &cm.return_type) {
+            return Err(format!("AST method return type mismatch on '{}.{}'", om.struct_name, om.name));
+        }
+        check_stmts_eq(&format!("method {}.{}", om.struct_name, om.name), &om.body, &cm.body)?;
+    }
+
+    for (ot, ct) in orig.trait_impls.iter().zip(conv.trait_impls.iter()) {
+        if ot.trait_name != ct.trait_name || ot.for_type != ct.for_type || ot.methods.len() != ct.methods.len() {
+            return Err(format!("AST trait impl mismatch ({} for {})", ot.trait_name, ot.for_type));
+        }
+        for (om, cm) in ot.methods.iter().zip(ct.methods.iter()) {
+            check_func_eq(&format!("impl {} for {}::{}", ot.trait_name, ot.for_type, om.name), om, cm)?;
+        }
+    }
+
+    // Match functions by name (emit_prose places `main` / `To start.` last)
+    let mut conv_by_name: std::collections::HashMap<&str, Vec<&ast::Function>> = std::collections::HashMap::new();
+    for f in &conv.functions {
+        conv_by_name.entry(f.name.as_str()).or_default().push(f);
+    }
+    let mut seen_idx: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for of in &orig.functions {
+        let idx = *seen_idx.get(of.name.as_str()).unwrap_or(&0);
+        seen_idx.insert(of.name.as_str(), idx + 1);
+        let cf = conv_by_name
+            .get(of.name.as_str())
+            .and_then(|v| v.get(idx))
+            .ok_or_else(|| format!("AST missing converted function '{}'", of.name))?;
+        check_func_eq(&format!("fn {}", of.name), of, cf)?;
+    }
+
     Ok(())
+}
+
+fn type_ann_eq(a: &ast::TypeAnnotation, b: &ast::TypeAnnotation) -> bool {
+    use ast::TypeAnnotation::*;
+    match (a, b) {
+        (Int, Int) | (Float, Float) | (Bool, Bool) | (List, List) => true,
+        (Str | DynStr, Str | DynStr) => true,
+        (UserDefined(x), UserDefined(y)) => x == y,
+        (Generic(n1, a1), Generic(n2, a2)) => {
+            n1 == n2 && a1.len() == a2.len() && a1.iter().zip(a2.iter()).all(|(x, y)| type_ann_eq(x, y))
+        }
+        _ => false,
+    }
+}
+
+fn opt_type_ann_eq(a: &Option<ast::TypeAnnotation>, b: &Option<ast::TypeAnnotation>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => type_ann_eq(x, y),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn check_params_eq(
+    ctx: &str,
+    a: &[(String, bool, Option<ast::TypeAnnotation>)],
+    b: &[(String, bool, Option<ast::TypeAnnotation>)],
+) -> Result<(), String> {
+    if a.len() != b.len() {
+        return Err(format!("AST param count mismatch in {}", ctx));
+    }
+    for ((n1, b1, t1), (n2, b2, t2)) in a.iter().zip(b.iter()) {
+        if n1 != n2 || b1 != b2 || !opt_type_ann_eq(t1, t2) {
+            return Err(format!("AST param mismatch in {}: ({}, {}, {:?}) vs ({}, {}, {:?})", ctx, n1, b1, t1, n2, b2, t2));
+        }
+    }
+    Ok(())
+}
+
+fn check_func_eq(ctx: &str, a: &ast::Function, b: &ast::Function) -> Result<(), String> {
+    if a.name != b.name || a.is_async != b.is_async {
+        return Err(format!("AST function header mismatch in {}", ctx));
+    }
+    check_params_eq(ctx, &a.params, &b.params)?;
+    if !opt_type_ann_eq(&a.return_type, &b.return_type) {
+        return Err(format!("AST return type mismatch in {}", ctx));
+    }
+    check_stmts_eq(ctx, &a.body, &b.body)
+}
+
+fn check_stmts_eq(ctx: &str, a: &[ast::Stmt], b: &[ast::Stmt]) -> Result<(), String> {
+    if a.len() != b.len() {
+        return Err(format!("AST stmt count mismatch in {} (orig {}, conv {})", ctx, a.len(), b.len()));
+    }
+    for (i, (sa, sb)) in a.iter().zip(b.iter()).enumerate() {
+        check_stmt_eq(&format!("{}[{}]", ctx, i), sa, sb)?;
+    }
+    Ok(())
+}
+
+fn check_stmt_eq(ctx: &str, a: &ast::Stmt, b: &ast::Stmt) -> Result<(), String> {
+    use ast::StmtNode::*;
+    match (&a.node, &b.node) {
+        (Set(n1, e1, t1), Set(n2, e2, t2)) => {
+            if n1 != n2 || !opt_type_ann_eq(t1, t2) {
+                return Err(format!("AST Set mismatch in {}: {} vs {}", ctx, n1, n2));
+            }
+            check_expr_eq(ctx, e1, e2)
+        }
+        (If(c1, t1, el1), If(c2, t2, el2)) => {
+            check_expr_eq(ctx, c1, c2)?;
+            check_stmts_eq(&format!("{}.then", ctx), t1, t2)?;
+            let e1: &[ast::Stmt] = el1.as_deref().unwrap_or(&[]);
+            let e2: &[ast::Stmt] = el2.as_deref().unwrap_or(&[]);
+            check_stmts_eq(&format!("{}.else", ctx), e1, e2)
+        }
+        (RepeatWhile(c1, b1), RepeatWhile(c2, b2)) => {
+            check_expr_eq(ctx, c1, c2)?;
+            check_stmts_eq(&format!("{}.while", ctx), b1, b2)
+        }
+        (Return(e1), Return(e2)) | (Display(e1), Display(e2)) | (ExprStmt(e1), ExprStmt(e2)) => {
+            check_expr_eq(ctx, e1, e2)
+        }
+        (Spawn(n1, args1), Spawn(n2, args2)) => {
+            if n1 != n2 || args1.len() != args2.len() {
+                return Err(format!("AST Spawn mismatch in {}", ctx));
+            }
+            for (x, y) in args1.iter().zip(args2.iter()) {
+                check_expr_eq(ctx, x, y)?;
+            }
+            Ok(())
+        }
+        (Send(v1, c1), Send(v2, c2)) => {
+            check_expr_eq(ctx, v1, v2)?;
+            check_expr_eq(ctx, c1, c2)
+        }
+        (FieldSet(o1, f1, v1), FieldSet(o2, f2, v2)) => {
+            if f1 != f2 {
+                return Err(format!("AST FieldSet field mismatch in {}: {} vs {}", ctx, f1, f2));
+            }
+            check_expr_eq(ctx, o1, o2)?;
+            check_expr_eq(ctx, v1, v2)
+        }
+        (Match(e1, arms1), Match(e2, arms2)) => {
+            check_expr_eq(ctx, e1, e2)?;
+            if arms1.len() != arms2.len() {
+                return Err(format!("AST Match arm count mismatch in {}", ctx));
+            }
+            for ((v1, b1, s1), (v2, b2, s2)) in arms1.iter().zip(arms2.iter()) {
+                if v1 != v2 || b1 != b2 {
+                    return Err(format!("AST Match arm mismatch in {}: {} vs {}", ctx, v1, v2));
+                }
+                check_stmts_eq(&format!("{}.arm({})", ctx, v1), s1, s2)?;
+            }
+            Ok(())
+        }
+        (ForEach(v1, it1, b1), ForEach(v2, it2, b2)) => {
+            if v1 != v2 {
+                return Err(format!("AST ForEach var mismatch in {}: {} vs {}", ctx, v1, v2));
+            }
+            check_expr_eq(ctx, it1, it2)?;
+            check_stmts_eq(&format!("{}.for", ctx), b1, b2)
+        }
+        (Break, Break) | (Continue, Continue) => Ok(()),
+        _ => Err(format!("AST stmt kind mismatch in {}: {:?} vs {:?}", ctx, a.node, b.node)),
+    }
+}
+
+fn flatten_join<'a>(e: &'a ast::Expr, out: &mut Vec<&'a ast::Expr>) {
+    if let ast::ExprNode::Call(name, args) = &e.node {
+        if (name == "concat" || name == "ep_join_text") && args.len() == 2 {
+            flatten_join(&args[0], out);
+            flatten_join(&args[1], out);
+            return;
+        }
+    }
+    out.push(e);
+}
+
+fn norm_call_name(name: &str) -> &str {
+    match name {
+        "ep_len" | "length_list" | "string_length" => "__len__",
+        "concat" | "ep_join_text" => "__join__",
+        other => other,
+    }
+}
+
+fn check_expr_eq(ctx: &str, a: &ast::Expr, b: &ast::Expr) -> Result<(), String> {
+    use ast::ExprNode::*;
+    // Normalize empty list literal <-> create_list()
+    let is_empty_list = |e: &ast::Expr| match &e.node {
+        ListLiteral(v) => v.is_empty(),
+        Call(n, args) => n == "create_list" && args.is_empty(),
+        _ => false,
+    };
+    if is_empty_list(a) && is_empty_list(b) {
+        return Ok(());
+    }
+    // Normalize UnaryNeg(Integer(n)) <-> Integer(-n) and FloatLiteral
+    match (&a.node, &b.node) {
+        (Integer(x), UnaryNeg(inner)) => {
+            if let Integer(y) = inner.node {
+                if *x == -y { return Ok(()); }
+            }
+        }
+        (UnaryNeg(inner), Integer(y)) => {
+            if let Integer(x) = inner.node {
+                if -x == *y { return Ok(()); }
+            }
+        }
+        (FloatLiteral(x), UnaryNeg(inner)) => {
+            if let FloatLiteral(y) = inner.node {
+                if *x == -y { return Ok(()); }
+            }
+        }
+        (UnaryNeg(inner), FloatLiteral(y)) => {
+            if let FloatLiteral(x) = inner.node {
+                if -x == *y { return Ok(()); }
+            }
+        }
+        _ => {}
+    }
+    // Normalize concat / ep_join_text associative trees (including f-string re-association)
+    let is_join = |e: &ast::Expr| matches!(&e.node, Call(n, args) if (n == "concat" || n == "ep_join_text") && args.len() == 2);
+    if is_join(a) || is_join(b) {
+        let mut pa = Vec::new();
+        let mut pb = Vec::new();
+        flatten_join(a, &mut pa);
+        flatten_join(b, &mut pb);
+        // Drop redundant empty string pieces when joining multiple parts (f-string edge case)
+        fn filter_join_parts<'a>(parts: Vec<&'a ast::Expr>) -> Vec<&'a ast::Expr> {
+            if parts.len() > 1 {
+                let f: Vec<&'a ast::Expr> = parts
+                    .iter()
+                    .copied()
+                    .filter(|p| !matches!(&p.node, ast::ExprNode::StringLiteral(s) if s.is_empty()))
+                    .collect();
+                if !f.is_empty() { return f; }
+            }
+            parts
+        }
+        let fa = filter_join_parts(pa);
+        let fb = filter_join_parts(pb);
+        if fa.len() == fb.len() && (fa.len() > 1 || (is_join(a) && is_join(b))) {
+            for (x, y) in fa.iter().zip(fb.iter()) {
+                check_expr_eq(ctx, x, y)?;
+            }
+            return Ok(());
+        }
+    }
+
+    match (&a.node, &b.node) {
+        (Integer(x), Integer(y)) if x == y => Ok(()),
+        (FloatLiteral(x), FloatLiteral(y)) if x == y || (x.is_nan() && y.is_nan()) => Ok(()),
+        (BoolLiteral(x), BoolLiteral(y)) if x == y => Ok(()),
+        (StringLiteral(x), StringLiteral(y)) if x == y => Ok(()),
+        (Identifier(x), Identifier(y)) if x == y => Ok(()),
+        (Channel, Channel) => Ok(()),
+        (Binary(l1, op1, r1), Binary(l2, op2, r2)) if op1 == op2 => {
+            check_expr_eq(ctx, l1, l2)?;
+            check_expr_eq(ctx, r1, r2)
+        }
+        (Comparison(l1, op1, r1), Comparison(l2, op2, r2)) if op1 == op2 => {
+            check_expr_eq(ctx, l1, l2)?;
+            check_expr_eq(ctx, r1, r2)
+        }
+        (Logical(l1, op1, r1), Logical(l2, op2, r2)) if op1 == op2 => {
+            check_expr_eq(ctx, l1, l2)?;
+            check_expr_eq(ctx, r1, r2)
+        }
+        (Call(n1, a1), Call(n2, a2)) if norm_call_name(n1) == norm_call_name(n2) && a1.len() == a2.len() => {
+            for (x, y) in a1.iter().zip(a2.iter()) {
+                check_expr_eq(ctx, x, y)?;
+            }
+            Ok(())
+        }
+        (Receive(x), Receive(y))
+        | (Borrow(x), Borrow(y))
+        | (UnaryNot(x), UnaryNot(y))
+        | (UnaryNeg(x), UnaryNeg(y))
+        | (TryExpr(x), TryExpr(y))
+        | (Await(x), Await(y)) => check_expr_eq(ctx, x, y),
+        (FieldAccess(o1, f1), FieldAccess(o2, f2)) if f1 == f2 => check_expr_eq(ctx, o1, o2),
+        (StructCreate(n1, fs1), StructCreate(n2, fs2)) if n1 == n2 && fs1.len() == fs2.len() => {
+            for ((k1, v1), (k2, v2)) in fs1.iter().zip(fs2.iter()) {
+                if k1 != k2 {
+                    return Err(format!("AST StructCreate field mismatch in {}: {} vs {}", ctx, k1, k2));
+                }
+                check_expr_eq(ctx, v1, v2)?;
+            }
+            Ok(())
+        }
+        (EnumCreate(_, v1, a1), EnumCreate(_, v2, a2)) if v1 == v2 && a1.len() == a2.len() => {
+            for (x, y) in a1.iter().zip(a2.iter()) {
+                check_expr_eq(ctx, x, y)?;
+            }
+            Ok(())
+        }
+        (MethodCall(o1, m1, a1), MethodCall(o2, m2, a2)) if m1 == m2 && a1.len() == a2.len() => {
+            check_expr_eq(ctx, o1, o2)?;
+            for (x, y) in a1.iter().zip(a2.iter()) {
+                check_expr_eq(ctx, x, y)?;
+            }
+            Ok(())
+        }
+        (Closure(p1, b1), Closure(p2, b2)) if p1 == p2 => {
+            check_stmts_eq(&format!("{}.closure", ctx), b1, b2)
+        }
+        (ListLiteral(l1), ListLiteral(l2)) if l1.len() == l2.len() => {
+            for (x, y) in l1.iter().zip(l2.iter()) {
+                check_expr_eq(ctx, x, y)?;
+            }
+            Ok(())
+        }
+        _ => Err(format!("AST expr mismatch in {}: {:?} vs {:?}", ctx, a.node, b.node)),
+    }
 }
 
 fn parse_cached_module(

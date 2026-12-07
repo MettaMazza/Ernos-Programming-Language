@@ -164,7 +164,8 @@ fn emit_proto_method(out: &mut String, class_name: &str, name: &str,
     let param_names: HashSet<String> = params.iter().cloned().collect();
     let mut local_vars = HashSet::new();
     collect_set_names_js(body, &mut local_vars);
-    let locals: Vec<&String> = local_vars.iter().filter(|n| !param_names.contains(*n) && *n != "self").collect();
+    let mut locals: Vec<&String> = local_vars.iter().filter(|n| !param_names.contains(*n) && *n != "self").collect();
+    locals.sort();
     if !locals.is_empty() {
         indent(out, 1);
         out.push_str(&format!("let {};\n", locals.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")));
@@ -188,7 +189,8 @@ fn emit_function(out: &mut String, func: &Function) {
     // Pre-declare all local variables (excluding parameters)
     let mut local_vars = HashSet::new();
     collect_set_names_js(&func.body, &mut local_vars);
-    let locals: Vec<&String> = local_vars.iter().filter(|n| !param_names.contains(*n)).collect();
+    let mut locals: Vec<&String> = local_vars.iter().filter(|n| !param_names.contains(*n)).collect();
+    locals.sort();
     if !locals.is_empty() {
         indent(out, 1);
         out.push_str(&format!("let {};\n", locals.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")));
@@ -450,7 +452,7 @@ fn emit_expr(out: &mut String, expr: &ExprNode) {
 
         ExprNode::Call(name, args) => {
             let js_name = match name.as_str() {
-                "concat" if args.len() == 2 => {
+                "concat" | "ep_join_text" if args.len() == 2 => {
                     out.push('(');
                     emit_expr(out, &args[0].node);
                     out.push_str(" + ");
@@ -458,10 +460,17 @@ fn emit_expr(out: &mut String, expr: &ExprNode) {
                     out.push(')');
                     return;
                 }
-                "length" | "length_list" | "string_length" => {
+                "length" | "length_list" | "string_length" | "ep_len" => {
                     if !args.is_empty() {
                         emit_expr(out, &args[0].node);
                         out.push_str(".length");
+                    }
+                    return;
+                }
+                "ep_list_last" => {
+                    if !args.is_empty() {
+                        emit_expr(out, &args[0].node);
+                        out.push_str(".at(-1)");
                     }
                     return;
                 }
