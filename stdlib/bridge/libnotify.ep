@@ -74,9 +74,5 @@ define show_notification with summary as Str and body as Str returning Int:
             set ok2 to notify_uninit()
             return shown
     
-    # Fallback to macOS AppleScript
-    set cmd to concat("osascript -e 'display notification \"" and concat(body and concat("\" with title \"" and concat(summary and "\"'"))))
-    set code to run_command(cmd)
-    if code equals 0:
-        return 1
-    return 0
+    # Fallback to macOS osascript without shell interpolation
+    return ep_osascript_notify(summary and body)

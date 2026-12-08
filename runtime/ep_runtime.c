@@ -1,7 +1,11 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <errno.h>
 #ifdef __wasm__
 #define _SETJMP_H
 typedef int jmp_buf[1];
@@ -58,9 +62,12 @@ typedef int pthread_attr_t;
 #endif
 #if defined(__linux__)
 #include <sys/random.h>
+#include <sys/uio.h>
 #endif
 #include <fcntl.h>
 #if !defined(_WIN32) && !defined(__wasm__)
+#include <poll.h>
+#include <sys/wait.h>
 #include <spawn.h>
 extern char **environ;
 #endif
@@ -69,37 +76,50 @@ extern char **environ;
 #endif
 
 /* Cryptographically secure random bytes. Uses the OS CSPRNG: arc4random on
-   Apple/BSD, getrandom(2) on Linux (falling back to /dev/urandom), and a
-   /dev/urandom read elsewhere. Only if all of those are unavailable does it
-   fall back to rand() — never on a supported platform. */
-static void ep_secure_random_bytes(unsigned char* buf, size_t n) {
+   Apple/BSD, RtlGenRandom on Windows, getrandom(2) on Linux (falling back to
+   /dev/urandom). Fails closed (returns 0) rather than falling back to rand(). */
+static int ep_secure_random_bytes(unsigned char* buf, size_t n) {
+    if (n == 0) return 1;
+    if (!buf) return 0;
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
     arc4random_buf(buf, n);
+    return 1;
 #elif defined(_WIN32)
     /* Windows OS CSPRNG via RtlGenRandom (SystemFunction036 in advapi32). */
     extern unsigned char __stdcall SystemFunction036(void* buffer, unsigned long len);
-    if (!SystemFunction036(buf, (unsigned long)n)) {
-        for (size_t i = 0; i < n; i++) buf[i] = (unsigned char)(rand() & 0xFF);
-    }
+    return SystemFunction036(buf, (unsigned long)n) ? 1 : 0;
+#elif defined(__wasm__)
+    (void)buf; (void)n;
+    return 0;
 #else
     size_t got = 0;
   #if defined(__linux__)
     while (got < n) {
         ssize_t r = getrandom(buf + got, n - got, 0);
-        if (r <= 0) break;
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
         got += (size_t)r;
     }
   #endif
     if (got < n) {
-        FILE* f = fopen("/dev/urandom", "rb");
-        if (f) {
-            got += fread(buf + got, 1, n - got, f);
-            fclose(f);
+        int fd = open("/dev/urandom", O_RDONLY);
+        if (fd >= 0) {
+            while (got < n) {
+                ssize_t r = read(fd, buf + got, n - got);
+                if (r < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (r == 0) break;
+                got += (size_t)r;
+            }
+            close(fd);
         }
     }
-    while (got < n) {
-        buf[got++] = (unsigned char)(rand() & 0xFF);
-    }
+    return got == n ? 1 : 0;
 #endif
 }
 
@@ -513,6 +533,40 @@ static long long ep_await_future(EpFuture* fut) {
 }
 
 static EpGCObject* ep_gc_register(void* ptr, EpObjKind kind);
+
+static char* ep_gc_own_string(char* s) {
+    if (!s) return (char*)"";
+    if (!ep_gc_register(s, EP_OBJ_STRING)) {
+        free(s);
+        return (char*)"";
+    }
+    return s;
+}
+
+static char* ep_gc_own_string_or_null(char* s) {
+    if (!s) return NULL;
+    if (!ep_gc_register(s, EP_OBJ_STRING)) {
+        free(s);
+        return NULL;
+    }
+    return s;
+}
+
+static long long ep_monotonic_ms_now(void) {
+#if defined(_WIN32)
+    return (long long)GetTickCount64();
+#elif defined(__wasm__)
+    return 0;
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+#endif
+}
+
+long long ep_monotonic_ms(void) {
+    return ep_monotonic_ms_now();
+}
 long long create_list(void);
 long long append_list(long long list_ptr, long long value);
 
@@ -1886,13 +1940,28 @@ long long ep_realpath(long long path_ptr);
 long long ep_len(long long val);
 long long ep_list_last(long long list_ptr);
 long long ep_join_text(long long a, long long b);
+long long ep_monotonic_ms(void);
+long long ep_net_recv_deadline(long long fd, long long max_len, long long deadline_ms);
+long long ep_osascript_notify(long long title_val, long long body_val);
+long long ep_static_open_root(long long root_ptr);
+long long ep_static_close_root(long long root_fd);
+long long ep_static_is_dir(long long root_fd, long long rel_ptr);
+long long ep_static_read_file(long long root_fd, long long rel_ptr);
+long long ep_log_escape(long long s_ptr);
+long long ep_http_try_acquire_worker(void);
+long long ep_http_release_worker(void);
+long long ep_http_reserve_bytes(long long n);
+long long ep_http_release_bytes(long long n);
+long long ep_http_try_enqueue(long long chan_ptr, long long msg_ptr, long long byte_cost);
 
 typedef struct EpChannel_ {
     long long* data;
+    long long* item_bytes;
     long long capacity;
     long long head;
     long long tail;
     long long size;
+    long long pending_bytes;
     ep_mutex_t mutex;
     ep_cond_t cond_recv;
     ep_cond_t cond_send;
@@ -1957,9 +2026,17 @@ long long create_channel(void) {
     if (!chan) return 0;
     chan->capacity = 1024;
     chan->data = malloc(chan->capacity * sizeof(long long));
+    chan->item_bytes = calloc(chan->capacity, sizeof(long long));
+    if (!chan->data || !chan->item_bytes) {
+        free(chan->data);
+        free(chan->item_bytes);
+        free(chan);
+        return 0;
+    }
     chan->head = 0;
     chan->tail = 0;
     chan->size = 0;
+    chan->pending_bytes = 0;
     ep_mutex_init(&chan->mutex);
     ep_cond_init(&chan->cond_recv);
     ep_cond_init(&chan->cond_send);
@@ -2006,6 +2083,7 @@ long long send_channel(long long chan_ptr, long long value) {
         ep_cond_wait(&chan->cond_send, &chan->mutex);
     }
     chan->data[chan->tail] = value;
+    if (chan->item_bytes) chan->item_bytes[chan->tail] = 0;
     chan->tail = (chan->tail + 1) % chan->capacity;
     chan->size += 1;
     ep_cond_signal(&chan->cond_recv);
@@ -2026,6 +2104,14 @@ long long receive_channel(long long chan_ptr) {
         ep_cond_wait(&chan->cond_recv, &chan->mutex);
     }
     value = chan->data[chan->head];
+    if (chan->item_bytes) {
+        long long cost = chan->item_bytes[chan->head];
+        chan->item_bytes[chan->head] = 0;
+        if (cost > 0) {
+            chan->pending_bytes -= cost;
+            if (chan->pending_bytes < 0) chan->pending_bytes = 0;
+        }
+    }
     __sync_synchronize(); /* publish shadow-root copy before popping from channel */
     chan->head = (chan->head + 1) % chan->capacity;
     chan->size -= 1;
@@ -2046,6 +2132,14 @@ long long channel_try_recv(long long chan_ptr, long long out_ptr) {
         return 0;
     }
     long long value = chan->data[chan->head];
+    if (chan->item_bytes) {
+        long long cost = chan->item_bytes[chan->head];
+        chan->item_bytes[chan->head] = 0;
+        if (cost > 0) {
+            chan->pending_bytes -= cost;
+            if (chan->pending_bytes < 0) chan->pending_bytes = 0;
+        }
+    }
     chan->head = (chan->head + 1) % chan->capacity;
     chan->size -= 1;
     ep_cond_signal(&chan->cond_send);
@@ -2053,6 +2147,81 @@ long long channel_try_recv(long long chan_ptr, long long out_ptr) {
     if (out_ptr) {
         *((long long*)out_ptr) = value;
     }
+    return 1;
+}
+
+/* HTTP server concurrency, in-flight memory budget, and non-blocking pending queue limits */
+#define EP_HTTP_MAX_WORKERS 64LL
+#define EP_HTTP_MAX_PENDING 64LL
+#define EP_HTTP_MAX_INFLIGHT_BYTES (16LL * 1024LL * 1024LL)
+#define EP_HTTP_MAX_PENDING_BYTES (16LL * 1024LL * 1024LL)
+
+static pthread_mutex_t ep_http_budget_mutex = PTHREAD_MUTEX_INITIALIZER;
+static long long ep_http_active_workers = 0;
+static long long ep_http_inflight_bytes = 0;
+
+long long ep_http_try_acquire_worker(void) {
+    pthread_mutex_lock(&ep_http_budget_mutex);
+    if (ep_http_active_workers >= EP_HTTP_MAX_WORKERS) {
+        pthread_mutex_unlock(&ep_http_budget_mutex);
+        return 0;
+    }
+    ep_http_active_workers++;
+    pthread_mutex_unlock(&ep_http_budget_mutex);
+    return 1;
+}
+
+long long ep_http_release_worker(void) {
+    pthread_mutex_lock(&ep_http_budget_mutex);
+    if (ep_http_active_workers > 0) {
+        ep_http_active_workers--;
+    }
+    pthread_mutex_unlock(&ep_http_budget_mutex);
+    return 0;
+}
+
+long long ep_http_reserve_bytes(long long n) {
+    if (n < 0) return 0;
+    if (n == 0) return 1;
+    pthread_mutex_lock(&ep_http_budget_mutex);
+    if (n > EP_HTTP_MAX_INFLIGHT_BYTES - ep_http_inflight_bytes) {
+        pthread_mutex_unlock(&ep_http_budget_mutex);
+        return 0;
+    }
+    ep_http_inflight_bytes += n;
+    pthread_mutex_unlock(&ep_http_budget_mutex);
+    return 1;
+}
+
+long long ep_http_release_bytes(long long n) {
+    if (n <= 0) return 0;
+    pthread_mutex_lock(&ep_http_budget_mutex);
+    if (n >= ep_http_inflight_bytes) {
+        ep_http_inflight_bytes = 0;
+    } else {
+        ep_http_inflight_bytes -= n;
+    }
+    pthread_mutex_unlock(&ep_http_budget_mutex);
+    return 0;
+}
+
+long long ep_http_try_enqueue(long long chan_ptr, long long msg_ptr, long long byte_cost) {
+    EpChannel* chan = (EpChannel*)chan_ptr;
+    if (!chan || byte_cost < 0 || byte_cost > EP_HTTP_MAX_PENDING_BYTES) return 0;
+    ep_mutex_lock(&chan->mutex);
+    if (chan->size >= EP_HTTP_MAX_PENDING ||
+        chan->size >= chan->capacity ||
+        byte_cost > EP_HTTP_MAX_PENDING_BYTES - chan->pending_bytes) {
+        ep_mutex_unlock(&chan->mutex);
+        return 0;
+    }
+    chan->data[chan->tail] = msg_ptr;
+    if (chan->item_bytes) chan->item_bytes[chan->tail] = byte_cost;
+    chan->pending_bytes += byte_cost;
+    chan->tail = (chan->tail + 1) % chan->capacity;
+    chan->size += 1;
+    ep_cond_signal(&chan->cond_recv);
+    ep_mutex_unlock(&chan->mutex);
     return 1;
 }
 
@@ -2174,9 +2343,12 @@ long long ep_net_send_raw(long long fd, long long data_ptr, long long count) {
 
 char* ep_net_recv(long long fd, long long max_len) {
     (void)fd; (void)max_len;
-    char* empty = malloc(1);
-    if (empty) empty[0] = '\0';
-    return empty;
+    return (char*)"";
+}
+
+long long ep_net_recv_deadline(long long fd, long long max_len, long long deadline_ms) {
+    (void)fd; (void)max_len; (void)deadline_ms;
+    return (long long)"";
 }
 
 long long ep_net_close(long long fd) {
@@ -2202,6 +2374,11 @@ long long ep_play_sound(long long path) {
     return -1;
 }
 
+long long ep_osascript_notify(long long title_val, long long body_val) {
+    (void)title_val; (void)body_val;
+    return 0;
+}
+
 long long ep_dlopen(long long path) {
     (void)path;
     return 0;
@@ -2217,8 +2394,62 @@ long long ep_dlclose(long long handle) {
     return 0;
 }
 #else
-long long ep_net_connect(const char* host, long long port) {
-    if (!host) return -1;
+#define EP_POLL_READ  1
+#define EP_POLL_WRITE 2
+
+static void ep_socket_no_sigpipe(int fd) {
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, (const char*)&one, sizeof(one));
+#else
+    (void)fd;
+#endif
+}
+
+static void ep_socket_set_timeouts(int fd, int seconds) {
+#ifdef _WIN32
+    DWORD ms = (DWORD)(seconds * 1000);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ms, sizeof(ms));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&ms, sizeof(ms));
+#else
+    struct timeval tv;
+    tv.tv_sec = seconds;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv));
+#endif
+}
+
+static int ep_poll_fd_once(int fd, int want, int timeout_ms) {
+    if (timeout_ms < 0) timeout_ms = 0;
+    int pr = 0;
+    EP_GC_ENTER_BLOCKING_REGION();
+#ifdef _WIN32
+    fd_set rset, wset;
+    FD_ZERO(&rset);
+    FD_ZERO(&wset);
+    if (want & EP_POLL_READ) FD_SET((SOCKET)fd, &rset);
+    if (want & EP_POLL_WRITE) FD_SET((SOCKET)fd, &wset);
+    struct timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    pr = select(0, (want & EP_POLL_READ) ? &rset : NULL,
+                   (want & EP_POLL_WRITE) ? &wset : NULL, NULL, &tv);
+#else
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = 0;
+    if (want & EP_POLL_READ) pfd.events |= POLLIN;
+    if (want & EP_POLL_WRITE) pfd.events |= POLLOUT;
+    pfd.revents = 0;
+    pr = poll(&pfd, 1, timeout_ms);
+#endif
+    ep_gc_leave_blocking_region();
+    return pr;
+}
+
+static int ep_tcp_connect_deadline(const char* host, long long port, long long deadline_ms) {
+    if (!host || port <= 0 || port > 65535) return -1;
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
@@ -2233,36 +2464,103 @@ long long ep_net_connect(const char* host, long long port) {
         freeaddrinfo(res);
         return -1;
     }
+    ep_socket_no_sigpipe(sockfd);
 #ifdef _WIN32
-    if (connect(sockfd, res->ai_addr, (int)res->ai_addrlen) < 0) {
-        freeaddrinfo(res);
-        closesocket(sockfd);
-        return -1;
+    u_long nonblock = 1;
+    ioctlsocket(sockfd, FIONBIO, &nonblock);
+    int cr = connect(sockfd, res->ai_addr, (int)res->ai_addrlen);
+    freeaddrinfo(res);
+    if (cr < 0) {
+        int err = WSAGetLastError();
+        if (err != WSAEWOULDBLOCK && err != WSAEINPROGRESS) {
+            closesocket(sockfd);
+            return -1;
+        }
+        long long rem = deadline_ms - ep_monotonic_ms_now();
+        if (rem <= 0) { closesocket(sockfd); return -1; }
+        int pr = ep_poll_fd_once(sockfd, EP_POLL_WRITE, (int)(rem > INT_MAX ? INT_MAX : rem));
+        if (pr <= 0) { closesocket(sockfd); return -1; }
+        int so_err = 0;
+        int slen = (int)sizeof(so_err);
+        if (getsockopt(sockfd, SOL_SOCKET, SO_ERROR, (char*)&so_err, &slen) < 0 || so_err != 0) {
+            closesocket(sockfd);
+            return -1;
+        }
     }
-    freeaddrinfo(res);
+    nonblock = 0;
+    ioctlsocket(sockfd, FIONBIO, &nonblock);
 #else
-    // Bounded connect: an unreachable peer must not block ~75s on the OS SYN
-    // timeout (this stalled node startup). Non-blocking connect + 5s select, then
-    // restore blocking mode for the rest of the session.
-    int _ep_flags = fcntl(sockfd, F_GETFL, 0);
-    fcntl(sockfd, F_SETFL, _ep_flags | O_NONBLOCK);
-    int _ep_cr = connect(sockfd, res->ai_addr, res->ai_addrlen);
+    int flags = fcntl(sockfd, F_GETFL, 0);
+    if (flags < 0) { freeaddrinfo(res); close(sockfd); return -1; }
+    if (fcntl(sockfd, F_SETFL, flags | O_NONBLOCK) < 0) { freeaddrinfo(res); close(sockfd); return -1; }
+    int cr = connect(sockfd, res->ai_addr, res->ai_addrlen);
     freeaddrinfo(res);
-    if (_ep_cr < 0) {
+    if (cr < 0) {
         if (errno != EINPROGRESS) { close(sockfd); return -1; }
-        fd_set _ep_wset; FD_ZERO(&_ep_wset); FD_SET(sockfd, &_ep_wset);
-        struct timeval _ep_tv; _ep_tv.tv_sec = 5; _ep_tv.tv_usec = 0;
-        int _ep_sel = select(sockfd + 1, NULL, &_ep_wset, NULL, &_ep_tv);
-        if (_ep_sel <= 0) { close(sockfd); return -1; } // timeout or error
-        int _ep_so_err = 0; socklen_t _ep_slen = sizeof(_ep_so_err);
-        if (getsockopt(sockfd, SOL_SOCKET, SO_ERROR, &_ep_so_err, &_ep_slen) < 0 || _ep_so_err != 0) {
+        while (1) {
+            long long rem = deadline_ms - ep_monotonic_ms_now();
+            if (rem <= 0) { close(sockfd); return -1; }
+            int pr = ep_poll_fd_once(sockfd, EP_POLL_WRITE, (int)(rem > INT_MAX ? INT_MAX : rem));
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr <= 0) { close(sockfd); return -1; }
+            break;
+        }
+        int so_err = 0;
+        socklen_t slen = sizeof(so_err);
+        if (getsockopt(sockfd, SOL_SOCKET, SO_ERROR, &so_err, &slen) < 0 || so_err != 0) {
             close(sockfd);
             return -1;
         }
     }
-    fcntl(sockfd, F_SETFL, _ep_flags);
+    fcntl(sockfd, F_SETFL, flags);
 #endif
     return sockfd;
+}
+
+static int ep_socket_send_all_deadline(int fd, const char* data, size_t len, long long deadline_ms) {
+    if (len == 0) return 1;
+    if (!data) return 0;
+    ep_socket_no_sigpipe(fd);
+    size_t off = 0;
+#ifndef _WIN32
+    int send_flags = MSG_DONTWAIT;
+  #ifdef MSG_NOSIGNAL
+    send_flags |= MSG_NOSIGNAL;
+  #endif
+#endif
+    while (off < len) {
+        long long rem = deadline_ms - ep_monotonic_ms_now();
+        if (rem <= 0) return 0;
+        int pr = ep_poll_fd_once(fd, EP_POLL_WRITE, (int)(rem > INT_MAX ? INT_MAX : rem));
+#ifndef _WIN32
+        if (pr < 0 && errno == EINTR) continue;
+#endif
+        if (pr <= 0) return 0;
+#ifdef _WIN32
+        int chunk = (len - off) > (size_t)INT_MAX ? INT_MAX : (int)(len - off);
+        int n = send(fd, data + off, chunk, 0);
+        if (n < 0) {
+            int werr = WSAGetLastError();
+            if (werr == WSAEINTR || werr == WSAEWOULDBLOCK) continue;
+            return 0;
+        }
+        if (n == 0) return 0;
+        off += (size_t)n;
+#else
+        ssize_t n = send(fd, data + off, len - off, send_flags);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            return 0;
+        }
+        if (n == 0) return 0;
+        off += (size_t)n;
+#endif
+    }
+    return 1;
+}
+
+long long ep_net_connect(const char* host, long long port) {
+    return (long long)ep_tcp_connect_deadline(host, port, ep_monotonic_ms_now() + 5000LL);
 }
 
 long long ep_net_listen(long long port) {
@@ -2283,7 +2581,7 @@ long long ep_net_listen(long long port) {
 #endif
         return -1;
     }
-    if (listen(sockfd, 10) < 0) {
+    if (listen(sockfd, 128) < 0) {
 #ifdef _WIN32
         closesocket(sockfd);
 #else
@@ -2297,15 +2595,21 @@ long long ep_net_listen(long long port) {
 long long ep_net_accept(long long server_fd) {
     struct sockaddr_in cli_addr;
     socklen_t clilen = sizeof(cli_addr);
-    int newsockfd = accept((int)server_fd, (struct sockaddr*)&cli_addr, &clilen);
+    int newsockfd = -1;
+    EP_GC_ENTER_BLOCKING_REGION();
+    while (1) {
+        newsockfd = accept((int)server_fd, (struct sockaddr*)&cli_addr, &clilen);
+#ifndef _WIN32
+        if (newsockfd < 0 && errno == EINTR) continue;
+#endif
+        break;
+    }
+    ep_gc_leave_blocking_region();
     if (newsockfd >= 0) {
+        ep_socket_no_sigpipe(newsockfd);
         /* Bound how long a single recv/send may block so a slow or silent
            client cannot pin a handler thread forever (slowloris). */
-        struct timeval tv;
-        tv.tv_sec = 30;
-        tv.tv_usec = 0;
-        setsockopt(newsockfd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
-        setsockopt(newsockfd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv));
+        ep_socket_set_timeouts(newsockfd, 30);
     }
     return newsockfd;
 }
@@ -2317,18 +2621,25 @@ long long ep_net_send(long long fd, const char* data) {
 
 long long ep_net_send_raw(long long fd, long long data_ptr, long long count) {
     if (data_ptr == 0 || count <= 0) return 0;
+    ep_socket_no_sigpipe((int)fd);
 
     /* send() may write fewer bytes than requested. Keep sending until the
        explicit byte count is exhausted, including bytes after embedded NULs. */
     const char* data = (const char*)data_ptr;
     long long off = 0;
+#ifndef _WIN32
+    int send_flags = 0;
+  #ifdef MSG_NOSIGNAL
+    send_flags |= MSG_NOSIGNAL;
+  #endif
+#endif
     while (off < count) {
 #ifdef _WIN32
         int chunk = count - off > INT_MAX ? INT_MAX : (int)(count - off);
         int n = send((int)fd, data + off, chunk, 0);
         if (n < 0 && WSAGetLastError() == WSAEINTR) continue;
 #else
-        ssize_t n = send((int)fd, data + off, (size_t)(count - off), 0);
+        ssize_t n = send((int)fd, data + off, (size_t)(count - off), send_flags);
         if (n < 0 && errno == EINTR) continue;
 #endif
         if (n <= 0) break;
@@ -2338,21 +2649,67 @@ long long ep_net_send_raw(long long fd, long long data_ptr, long long count) {
 }
 
 char* ep_net_recv(long long fd, long long max_len) {
-    char* buf = malloc(max_len + 1);
-    if (!buf) {
-        char* empty = malloc(1);
-        if (empty) empty[0] = '\0';
-        return empty;
-    }
+    if (max_len <= 0) return (char*)"";
+    if ((unsigned long long)max_len > 16777216ULL) max_len = 16777216LL;
+    char* buf = (char*)malloc((size_t)max_len + 1);
+    if (!buf) return (char*)"";
+    ssize_t n = 0;
+    while (1) {
 #ifdef _WIN32
-    int n = recv((int)fd, buf, (int)max_len, 0);
+        int r = recv((int)fd, buf, (int)max_len, 0);
+        if (r < 0 && WSAGetLastError() == WSAEINTR) continue;
+        n = (ssize_t)r;
 #else
-    ssize_t n = recv((int)fd, buf, max_len, 0);
+        n = recv((int)fd, buf, (size_t)max_len, 0);
+        if (n < 0 && errno == EINTR) continue;
 #endif
-    if (n < 0) n = 0;
+        break;
+    }
+    if (n <= 0) {
+        free(buf);
+        return (char*)"";
+    }
     buf[n] = '\0';
-    ep_gc_register(buf, EP_OBJ_STRING);
-    return buf;
+    return ep_gc_own_string(buf);
+}
+
+long long ep_net_recv_deadline(long long fd, long long max_len, long long deadline_ms) {
+    if (max_len <= 0) return (long long)"";
+    if ((unsigned long long)max_len > 16777216ULL) max_len = 16777216LL;
+    while (1) {
+        long long rem = deadline_ms - ep_monotonic_ms_now();
+        if (rem <= 0) return (long long)"";
+        int pr = ep_poll_fd_once((int)fd, EP_POLL_READ, (int)(rem > INT_MAX ? INT_MAX : rem));
+#ifndef _WIN32
+        if (pr < 0 && errno == EINTR) continue;
+#endif
+        if (pr <= 0) return (long long)"";
+        char* buf = (char*)malloc((size_t)max_len + 1);
+        if (!buf) return (long long)"";
+#ifdef _WIN32
+        int r = recv((int)fd, buf, (int)max_len, 0);
+        if (r < 0) {
+            int werr = WSAGetLastError();
+            free(buf);
+            if (werr == WSAEINTR || werr == WSAEWOULDBLOCK) continue;
+            return (long long)"";
+        }
+        if (r == 0) { free(buf); return (long long)""; }
+        buf[r] = '\0';
+        return (long long)ep_gc_own_string(buf);
+#else
+        ssize_t n = recv((int)fd, buf, (size_t)max_len, MSG_DONTWAIT);
+        if (n < 0) {
+            int err = errno;
+            free(buf);
+            if (err == EINTR || err == EAGAIN || err == EWOULDBLOCK) continue;
+            return (long long)"";
+        }
+        if (n == 0) { free(buf); return (long long)""; }
+        buf[n] = '\0';
+        return (long long)ep_gc_own_string(buf);
+#endif
+    }
 }
 
 long long ep_net_close(long long fd) {
@@ -2382,10 +2739,7 @@ long long ep_system(long long cmd) {
 long long ep_play_sound(long long path) {
     const char* p = (const char*)path;
     if (!p || p[0] == '\0') return -1;
-#ifdef _WIN32
-    (void)p;
-    return -1;
-#else
+#ifdef __APPLE__
     pid_t pid = 0;
     char* argv[3];
     argv[0] = (char*)"afplay";
@@ -2393,6 +2747,40 @@ long long ep_play_sound(long long path) {
     argv[2] = NULL;
     int rc = posix_spawnp(&pid, "afplay", NULL, NULL, argv, environ);
     return rc == 0 ? 0 : -1;
+#else
+    (void)p;
+    return -1;
+#endif
+}
+
+long long ep_osascript_notify(long long title_val, long long body_val) {
+    const char* title = title_val ? (const char*)title_val : "";
+    const char* body = body_val ? (const char*)body_val : "";
+#ifdef __APPLE__
+    static const char script[] =
+        "on run argv\n"
+        "display notification (item 2 of argv) with title (item 1 of argv)\n"
+        "end run";
+    pid_t pid = 0;
+    char* argv[7];
+    argv[0] = (char*)"osascript";
+    argv[1] = (char*)"-e";
+    argv[2] = (char*)script;
+    argv[3] = (char*)"--";
+    argv[4] = (char*)title;
+    argv[5] = (char*)body;
+    argv[6] = NULL;
+    int rc = posix_spawnp(&pid, "osascript", NULL, NULL, argv, environ);
+    if (rc != 0) return 0;
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno == EINTR) continue;
+        return 0;
+    }
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 1 : 0;
+#else
+    (void)title; (void)body;
+    return 0;
 #endif
 }
 
@@ -2650,6 +3038,20 @@ static int ep_safe_probe_byte(uintptr_t addr, unsigned char* out_byte) {
         return 1;
     }
     return 0;
+#elif defined(__linux__)
+    unsigned char probe = 0;
+    struct iovec local_iov;
+    struct iovec remote_iov;
+    local_iov.iov_base = &probe;
+    local_iov.iov_len = 1;
+    remote_iov.iov_base = (void*)addr;
+    remote_iov.iov_len = 1;
+    ssize_t r = process_vm_readv(getpid(), &local_iov, 1, &remote_iov, 1, 0);
+    if (r == 1) {
+        *out_byte = probe;
+        return 1;
+    }
+    return 0;
 #else
     static int ep_devnull_fd = -2;
     if (ep_devnull_fd == -2) {
@@ -2850,9 +3252,10 @@ long long map_keys(long long map_ptr) {
     long long list = create_list();
     for (long long i = 0; i < map->capacity; i++) {
         if (map->entries[i].used && map->entries[i].key) {
-            char* copy = strdup(map->entries[i].key);
-            ep_gc_register(copy, EP_OBJ_STRING);
-            append_list(list, (long long)copy);
+            char* copy = ep_gc_own_string_or_null(strdup(map->entries[i].key));
+            if (copy) {
+                append_list(list, (long long)copy);
+            }
         }
     }
     return list;
@@ -2998,8 +3401,10 @@ long long fs_scan_dir(long long path_val) {
         if (strcmp(dir->d_name, ".") == 0 || strcmp(dir->d_name, "..") == 0) {
             continue;
         }
-        char* name = strdup(dir->d_name);
-        append_list(list_ptr, (long long)name);
+        char* name = ep_gc_own_string_or_null(strdup(dir->d_name));
+        if (name) {
+            append_list(list_ptr, (long long)name);
+        }
     }
     closedir(d);
     return list_ptr;
@@ -3074,7 +3479,7 @@ long long fs_get_size(long long path_val) {
 #ifdef __wasm__
 long long ep_http_request(long long method_val, long long url_val, long long headers_val, long long body_val) {
     (void)method_val; (void)url_val; (void)headers_val; (void)body_val;
-    return (long long)strdup("Error: HTTP request is not supported on WebAssembly");
+    return (long long)ep_gc_own_string(strdup("Error: HTTP request is not supported on WebAssembly"));
 }
 #else
 long long ep_http_request(long long method_val, long long url_val, long long headers_val, long long body_val) {
@@ -3082,24 +3487,29 @@ long long ep_http_request(long long method_val, long long url_val, long long hea
     const char* url = (const char*)url_val;
     const char* headers = (const char*)headers_val;
     const char* body = (const char*)body_val;
-    if (!method || !url) return (long long)strdup("");
+    if (!method || !url) return (long long)ep_gc_own_string(strdup(""));
     if (strncmp(url, "http://", 7) != 0) {
-        return (long long)strdup("Error: only http:// protocol supported");
+        return (long long)ep_gc_own_string(strdup("Error: only http:// protocol supported"));
     }
     const char* host_start = url + 7;
     const char* path_start = strchr(host_start, '/');
     char host[256];
     char path[1024];
     if (path_start) {
-        size_t host_len = path_start - host_start;
+        size_t host_len = (size_t)(path_start - host_start);
         if (host_len >= sizeof(host)) host_len = sizeof(host) - 1;
-        strncpy(host, host_start, host_len);
+        memcpy(host, host_start, host_len);
         host[host_len] = '\0';
-        strncpy(path, path_start, sizeof(path) - 1);
-        path[sizeof(path) - 1] = '\0';
+        size_t path_len = strlen(path_start);
+        if (path_len >= sizeof(path)) {
+            return (long long)ep_gc_own_string(strdup("Error: URL path exceeds limit"));
+        }
+        memcpy(path, path_start, path_len + 1);
     } else {
-        strncpy(host, host_start, sizeof(host) - 1);
-        host[sizeof(host) - 1] = '\0';
+        size_t host_len = strlen(host_start);
+        if (host_len >= sizeof(host)) host_len = sizeof(host) - 1;
+        memcpy(host, host_start, host_len);
+        host[host_len] = '\0';
         strcpy(path, "/");
     }
     int port = 80;
@@ -3108,34 +3518,13 @@ long long ep_http_request(long long method_val, long long url_val, long long hea
         *colon = '\0';
         port = atoi(colon + 1);
     }
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    char port_str[16];
-    snprintf(port_str, sizeof(port_str), "%d", port);
-    if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
-        char* err = strdup("Error: host resolution failed");
-        ep_gc_register(err, EP_OBJ_STRING);
-        return (long long)err;
+    if (host[0] == '\0' || port <= 0 || port > 65535) {
+        return (long long)ep_gc_own_string(strdup("Error: invalid host or port"));
     }
-    int sockfd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (sockfd < 0) {
-        freeaddrinfo(res);
-        char* err = strdup("Error: socket creation failed");
-        ep_gc_register(err, EP_OBJ_STRING);
-        return (long long)err;
-    }
-    if (connect(sockfd, res->ai_addr, res->ai_addrlen) < 0) {
-        freeaddrinfo(res);
-        close(sockfd);
-        char* err = strdup("Error: connection failed");
-        ep_gc_register(err, EP_OBJ_STRING);
-        return (long long)err;
-    }
-    freeaddrinfo(res);
+
     char req[4096];
     size_t body_len = body ? strlen(body) : 0;
+    size_t hdr_len = headers ? strlen(headers) : 0;
     int req_len = snprintf(req, sizeof(req),
         "%s %s HTTP/1.1\r\n"
         "Host: %s\r\n"
@@ -3143,68 +3532,121 @@ long long ep_http_request(long long method_val, long long url_val, long long hea
         "Connection: close\r\n"
         "%s%s"
         "\r\n",
-        method, path, host, body_len, headers ? headers : "", (headers && strlen(headers) > 0 && headers[strlen(headers)-1] != '\n') ? "\r\n" : "");
-    if (req_len < 0) {
-        close(sockfd);
-        char* err = strdup("Error: request formatting failed");
-        ep_gc_register(err, EP_OBJ_STRING);
-        return (long long)err;
+        method, path, host, body_len,
+        headers ? headers : "",
+        (hdr_len > 0 && headers[hdr_len - 1] != '\n') ? "\r\n" : "");
+    if (req_len < 0 || (size_t)req_len >= sizeof(req)) {
+        return (long long)ep_gc_own_string(strdup("Error: HTTP request headers exceed limit"));
     }
-    size_t send_len = (size_t)req_len < sizeof(req) ? (size_t)req_len : (sizeof(req) - 1);
-    if (send(sockfd, req, send_len, 0) < 0) {
-        close(sockfd);
-        char* err = strdup("Error: send failed");
-        ep_gc_register(err, EP_OBJ_STRING);
-        return (long long)err;
+
+    /* Single 30-second deadline spanning connect, request send, and response receive. */
+    long long deadline_ms = ep_monotonic_ms_now() + 30000LL;
+    int sockfd = ep_tcp_connect_deadline(host, (long long)port, deadline_ms);
+    if (sockfd < 0) {
+        return (long long)ep_gc_own_string(strdup("Error: connection failed"));
+    }
+    ep_socket_set_timeouts(sockfd, 30);
+
+    if (!ep_socket_send_all_deadline(sockfd, req, (size_t)req_len, deadline_ms)) {
+        ep_net_close(sockfd);
+        return (long long)ep_gc_own_string(strdup("Error: send failed"));
     }
     if (body_len > 0) {
-        if (send(sockfd, body, body_len, 0) < 0) {
-            close(sockfd);
-            char* err = strdup("Error: send body failed");
-            ep_gc_register(err, EP_OBJ_STRING);
-            return (long long)err;
+        if (!ep_socket_send_all_deadline(sockfd, body, body_len, deadline_ms)) {
+            ep_net_close(sockfd);
+            return (long long)ep_gc_own_string(strdup("Error: send body failed"));
         }
     }
+
+    const size_t max_resp = 10485760; /* 10 MiB ceiling */
     size_t resp_cap = 4096;
     size_t resp_len = 0;
-    char* resp = malloc(resp_cap);
+    char* resp = (char*)malloc(resp_cap);
     if (!resp) {
-        close(sockfd);
-        char* empty = strdup("");
-        ep_gc_register(empty, EP_OBJ_STRING);
-        return (long long)empty;
+        ep_net_close(sockfd);
+        return (long long)"";
     }
     char recv_buf[4096];
-    ssize_t n;
-    while ((n = recv(sockfd, recv_buf, sizeof(recv_buf), 0)) > 0) {
-        if (resp_len + n >= resp_cap) {
-            resp_cap *= 2;
-            char* new_resp = realloc(resp, resp_cap);
+    while (1) {
+        long long rem = deadline_ms - ep_monotonic_ms_now();
+        if (rem <= 0) {
+            free(resp);
+            ep_net_close(sockfd);
+            return (long long)ep_gc_own_string(strdup("Error: HTTP response timed out"));
+        }
+        int pr = ep_poll_fd_once(sockfd, EP_POLL_READ, (int)(rem > INT_MAX ? INT_MAX : rem));
+#ifndef _WIN32
+        if (pr < 0 && errno == EINTR) continue;
+#endif
+        if (pr == 0) {
+            free(resp);
+            ep_net_close(sockfd);
+            return (long long)ep_gc_own_string(strdup("Error: HTTP response timed out"));
+        }
+        if (pr < 0) {
+            free(resp);
+            ep_net_close(sockfd);
+            return (long long)ep_gc_own_string(strdup("Error: HTTP receive failed"));
+        }
+#ifdef _WIN32
+        int nr = recv(sockfd, recv_buf, (int)sizeof(recv_buf), 0);
+        if (nr < 0) {
+            int werr = WSAGetLastError();
+            if (werr == WSAEINTR || werr == WSAEWOULDBLOCK) continue;
+            free(resp);
+            ep_net_close(sockfd);
+            return (long long)ep_gc_own_string(strdup("Error: HTTP receive failed"));
+        }
+        if (nr == 0) break;
+        size_t chunk = (size_t)nr;
+#else
+        ssize_t nr = recv(sockfd, recv_buf, sizeof(recv_buf), MSG_DONTWAIT);
+        if (nr < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            free(resp);
+            ep_net_close(sockfd);
+            return (long long)ep_gc_own_string(strdup("Error: HTTP receive failed"));
+        }
+        if (nr == 0) break;
+        size_t chunk = (size_t)nr;
+#endif
+        if (chunk > max_resp - resp_len) {
+            free(resp);
+            ep_net_close(sockfd);
+            return (long long)ep_gc_own_string(strdup("Error: HTTP response exceeds 10 MiB limit"));
+        }
+        if (resp_len + chunk + 1 > resp_cap) {
+            size_t new_cap = resp_cap;
+            while (new_cap < resp_len + chunk + 1) {
+                if (new_cap > (max_resp + 1) / 2) {
+                    new_cap = max_resp + 1;
+                    break;
+                }
+                new_cap *= 2;
+            }
+            char* new_resp = (char*)realloc(resp, new_cap);
             if (!new_resp) {
                 free(resp);
-                close(sockfd);
-                char* err = strdup("Error: memory allocation failed");
-                ep_gc_register(err, EP_OBJ_STRING);
-                return (long long)err;
+                ep_net_close(sockfd);
+                return (long long)ep_gc_own_string(strdup("Error: memory allocation failed"));
             }
             resp = new_resp;
+            resp_cap = new_cap;
         }
-        memcpy(resp + resp_len, recv_buf, n);
-        resp_len += n;
+        memcpy(resp + resp_len, recv_buf, chunk);
+        resp_len += chunk;
     }
     resp[resp_len] = '\0';
-    close(sockfd);
-    // Strip HTTP headers — return only the body after \r\n\r\n
+    ep_net_close(sockfd);
+    /* Strip HTTP headers — return only the body after \r\n\r\n */
     char* http_body = strstr(resp, "\r\n\r\n");
     if (http_body) {
         http_body += 4;
         char* result = strdup(http_body);
         free(resp);
-        ep_gc_register(result, EP_OBJ_STRING);
-        return (long long)result;
+        return (long long)ep_gc_own_string(result);
     }
-    ep_gc_register(resp, EP_OBJ_STRING);
-    return (long long)resp;
+    return (long long)ep_gc_own_string(resp);
 }
 #endif
 
@@ -3305,15 +3747,13 @@ char* ep_sha256(const char* s) {
     ep_sha256_update(&ctx, (const unsigned char*)s, strlen(s));
     unsigned char hash[32];
     ep_sha256_final(&ctx, hash);
-    char* result = malloc(65);
-    if (result) {
-        for (int i = 0; i < 32; i++) {
-            snprintf(result + (i * 2), 3, "%02x", hash[i]);
-        }
-        result[64] = '\0';
-        ep_gc_register(result, EP_OBJ_STRING);
+    char* result = (char*)malloc(65);
+    if (!result) return (char*)"";
+    for (int i = 0; i < 32; i++) {
+        snprintf(result + (i * 2), 3, "%02x", hash[i]);
     }
-    return result;
+    result[64] = '\0';
+    return ep_gc_own_string(result);
 }
 
 /* RFC 2104 HMAC-SHA256. Operates on raw bytes with explicit lengths (binary
@@ -3362,14 +3802,12 @@ long long ep_hmac_sha256(long long key_ptr, long long key_len, long long msg_ptr
     ep_sha256_final(&oc, mac);
 
     char* out = (char*)malloc(65);
-    if (out) {
-        for (int i = 0; i < 32; i++) {
-            snprintf(out + (i * 2), 3, "%02x", mac[i]);
-        }
-        out[64] = '\0';
-        ep_gc_register(out, EP_OBJ_STRING);
+    if (!out) return (long long)"";
+    for (int i = 0; i < 32; i++) {
+        snprintf(out + (i * 2), 3, "%02x", mac[i]);
     }
-    return (long long)out;
+    out[64] = '\0';
+    return (long long)ep_gc_own_string(out);
 }
 
 typedef struct {
@@ -3480,58 +3918,50 @@ char* ep_md5(const char* s) {
     ep_md5_update(&ctx, (const unsigned char*)s, strlen(s));
     unsigned char hash[16];
     ep_md5_final(&ctx, hash);
-    char* result = malloc(33);
-    if (result) {
-        for (int i = 0; i < 16; i++) {
-            snprintf(result + (i * 2), 3, "%02x", hash[i]);
-        }
-        result[32] = '\0';
-        ep_gc_register(result, EP_OBJ_STRING);
+    char* result = (char*)malloc(33);
+    if (!result) return (char*)"";
+    for (int i = 0; i < 16; i++) {
+        snprintf(result + (i * 2), 3, "%02x", hash[i]);
     }
-    return result;
+    result[32] = '\0';
+    return ep_gc_own_string(result);
+}
+
+static char* ep_read_file_checked(const char* filepath) {
+    if (!filepath) return ep_gc_own_string(strdup(""));
+    FILE* f = fopen(filepath, "rb");
+    if (!f) return ep_gc_own_string(strdup(""));
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return ep_gc_own_string(strdup(""));
+    }
+    long size = ftell(f);
+    if (size < 0 || (unsigned long)size >= (unsigned long)SIZE_MAX) {
+        fclose(f);
+        return ep_gc_own_string(strdup(""));
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return ep_gc_own_string(strdup(""));
+    }
+    char* buf = (char*)malloc((size_t)size + 1);
+    if (!buf) {
+        fclose(f);
+        return (char*)"";
+    }
+    size_t read_bytes = fread(buf, 1, (size_t)size, f);
+    int had_err = ferror(f);
+    fclose(f);
+    if (had_err) {
+        free(buf);
+        return ep_gc_own_string(strdup(""));
+    }
+    buf[read_bytes] = '\0';
+    return ep_gc_own_string(buf);
 }
 
 char* read_file_content(const char* filepath) {
-    char mode[3];
-    mode[0] = 'r';
-    mode[1] = 'b';
-    mode[2] = '\0';
-    FILE* f = fopen(filepath, mode);
-    if (!f) {
-        char* empty = malloc(1);
-        if (empty) empty[0] = '\0';
-        ep_gc_register(empty, EP_OBJ_STRING);
-        return empty;
-    }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        char* empty = malloc(1);
-        if (empty) empty[0] = '\0';
-        ep_gc_register(empty, EP_OBJ_STRING);
-        return empty;
-    }
-    long size = ftell(f);
-    if (size < 0) {
-        fclose(f);
-        char* empty = malloc(1);
-        if (empty) empty[0] = '\0';
-        ep_gc_register(empty, EP_OBJ_STRING);
-        return empty;
-    }
-    fseek(f, 0, SEEK_SET);
-    char* buf = malloc((size_t)size + 1);
-    if (!buf) {
-        fclose(f);
-        char* empty = malloc(1);
-        if (empty) empty[0] = '\0';
-        ep_gc_register(empty, EP_OBJ_STRING);
-        return empty;
-    }
-    size_t read_bytes = fread(buf, 1, (size_t)size, f);
-    buf[read_bytes] = '\0';
-    fclose(f);
-    ep_gc_register(buf, EP_OBJ_STRING);
-    return buf;
+    return ep_read_file_checked(filepath);
 }
 
 long long string_length(const char* s) {
@@ -3611,10 +4041,11 @@ long long free_list(long long list_ptr) {
 }
 
 static int sqlite_list_callback(void* arg, int argc, char** argv, char** col_names) {
+    (void)col_names;
     EpList* rows = (EpList*)arg;
     EpList* row = (EpList*)create_list();
     for (int i = 0; i < argc; i++) {
-        char* val = argv[i] ? strdup(argv[i]) : strdup("");
+        char* val = ep_gc_own_string(argv[i] ? strdup(argv[i]) : strdup(""));
         append_list((long long)row, (long long)val);
     }
     append_list((long long)rows, (long long)row);
@@ -3690,11 +4121,7 @@ long long ep_sqlite3_column_count(long long stmt) {
 
 long long ep_sqlite3_column_text(long long stmt, long long col) {
     const unsigned char* t = sqlite3_column_text((sqlite3_stmt*)stmt, (int)col);
-    char* copy = (!t) ? strdup("") : strdup((const char*)t);
-    /* Register the copy with the GC so it is reclaimed (not leaked) and so
-       ep_auto_to_string recognizes it as a string deterministically via
-       ep_gc_find, rather than relying on the memory-probe heuristic. */
-    if (copy) ep_gc_register(copy, EP_OBJ_STRING);
+    char* copy = ep_gc_own_string((!t) ? strdup("") : strdup((const char*)t));
     return (long long)copy;
 }
 
@@ -3909,21 +4336,7 @@ long long screen_write(const char* s) {
 #endif
 
 long long ep_read_file(long long path_ptr) {
-    const char* path = (const char*)path_ptr;
-    if (!path) return (long long)"";
-    FILE* f = fopen(path, "rb");
-    if (!f) return (long long)"";
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return (long long)""; }
-    long size = ftell(f);
-    if (size < 0) { fclose(f); return (long long)""; }
-    fseek(f, 0, SEEK_SET);
-    char* buf = (char*)malloc((size_t)size + 1);
-    if (!buf) { fclose(f); return (long long)""; }
-    size_t read_bytes = fread(buf, 1, (size_t)size, f);
-    buf[read_bytes] = '\0';
-    fclose(f);
-    ep_gc_register(buf, EP_OBJ_STRING);
-    return (long long)buf;
+    return (long long)ep_read_file_checked((const char*)path_ptr);
 }
 
 long long ep_write_file(long long path_ptr, long long content_ptr) {
@@ -3968,16 +4381,18 @@ long long ep_file_size(long long path_ptr) {
 
 long long ep_list_directory(long long path_ptr) {
     const char* path = (const char*)path_ptr;
-    DIR* dir = opendir(path);
-    if (!dir) return (long long)create_list();
     long long list = create_list();
+    if (!path) return list;
+    DIR* dir = opendir(path);
+    if (!dir) return list;
     struct dirent* entry;
     while ((entry = readdir(dir)) != NULL) {
         if (entry->d_name[0] == '.' && (entry->d_name[1] == '\0' || 
             (entry->d_name[1] == '.' && entry->d_name[2] == '\0'))) continue;
-        char* name = strdup(entry->d_name);
-        ep_gc_register(name, EP_OBJ_STRING);
-        append_list(list, (long long)name);
+        char* name = ep_gc_own_string_or_null(strdup(entry->d_name));
+        if (name) {
+            append_list(list, (long long)name);
+        }
     }
     closedir(dir);
     return list;
@@ -4128,20 +4543,12 @@ long long ep_get_cwd(void) {
 long long ep_realpath(long long path_ptr) {
     const char* p = (const char*)path_ptr;
     if (!p || p[0] == '\0') return (long long)"";
-#if defined(__wasm__)
-    char* copy = strdup(p);
-    ep_gc_register(copy, EP_OBJ_STRING);
-    return (long long)copy;
-#elif defined(_WIN32)
-    char* resolved = _fullpath(NULL, p, 0);
-    if (!resolved) return (long long)"";
-    ep_gc_register(resolved, EP_OBJ_STRING);
-    return (long long)resolved;
+#if defined(__wasm__) || defined(_WIN32)
+    return (long long)"";
 #else
     char* resolved = realpath(p, NULL);
     if (!resolved) return (long long)"";
-    ep_gc_register(resolved, EP_OBJ_STRING);
-    return (long long)resolved;
+    return (long long)ep_gc_own_string(resolved);
 #endif
 }
 
@@ -4191,19 +4598,54 @@ long long ep_run_command(long long cmd_ptr) {
 #else
 long long ep_run_command(long long cmd_ptr) {
     const char* cmd = (const char*)cmd_ptr;
+    if (!cmd) return (long long)"";
     FILE* fp = popen(cmd, "r");
     if (!fp) return (long long)"";
-    char* result = (char*)malloc(65536);
+    size_t cap = 4096;
     size_t total = 0;
+    char* result = (char*)malloc(cap);
+    if (!result) {
+        pclose(fp);
+        return (long long)"";
+    }
     char buf[4096];
-    while (fgets(buf, sizeof(buf), fp)) {
-        size_t len = strlen(buf);
-        memcpy(result + total, buf, len);
-        total += len;
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        if (n > SIZE_MAX - total - 1) {
+            free(result);
+            pclose(fp);
+            return (long long)"";
+        }
+        size_t needed = total + n + 1;
+        if (needed > cap) {
+            size_t new_cap = cap;
+            while (new_cap < needed) {
+                if (new_cap > SIZE_MAX / 2) {
+                    new_cap = needed;
+                    break;
+                }
+                new_cap *= 2;
+            }
+            char* grown = (char*)realloc(result, new_cap);
+            if (!grown) {
+                free(result);
+                pclose(fp);
+                return (long long)"";
+            }
+            result = grown;
+            cap = new_cap;
+        }
+        memcpy(result + total, buf, n);
+        total += n;
+    }
+    int had_err = ferror(fp);
+    pclose(fp);
+    if (had_err) {
+        free(result);
+        return (long long)"";
     }
     result[total] = '\0';
-    pclose(fp);
-    return (long long)result;
+    return (long long)ep_gc_own_string(result);
 }
 #endif
 
@@ -4531,16 +4973,24 @@ long long ep_regex_find(long long pattern_ptr, long long text_ptr) {
     regmatch_t match;
     const char* pattern = (const char*)pattern_ptr;
     const char* text = (const char*)text_ptr;
+    if (!pattern || !text) return (long long)"";
     int ret = regcomp(&regex, pattern, REG_EXTENDED);
     if (ret) return (long long)"";
     ret = regexec(&regex, text, 1, &match, 0);
-    if (ret != 0) { regfree(&regex); return (long long)""; }
-    int len = match.rm_eo - match.rm_so;
+    if (ret != 0 || match.rm_so < 0 || match.rm_eo < match.rm_so) {
+        regfree(&regex);
+        return (long long)"";
+    }
+    size_t len = (size_t)(match.rm_eo - match.rm_so);
     char* result = (char*)malloc(len + 1);
+    if (!result) {
+        regfree(&regex);
+        return (long long)"";
+    }
     memcpy(result, text + match.rm_so, len);
     result[len] = '\0';
     regfree(&regex);
-    return (long long)result;
+    return (long long)ep_gc_own_string(result);
 }
 
 long long ep_regex_find_all(long long pattern_ptr, long long text_ptr) {
@@ -4549,15 +4999,20 @@ long long ep_regex_find_all(long long pattern_ptr, long long text_ptr) {
     const char* pattern = (const char*)pattern_ptr;
     const char* text = (const char*)text_ptr;
     long long list = create_list();
+    if (!pattern || !text) return list;
     int ret = regcomp(&regex, pattern, REG_EXTENDED);
     if (ret) return list;
     const char* cursor = text;
     while (regexec(&regex, cursor, 1, &match, 0) == 0) {
-        int len = match.rm_eo - match.rm_so;
+        if (match.rm_so < 0 || match.rm_eo < match.rm_so) break;
+        size_t len = (size_t)(match.rm_eo - match.rm_so);
         char* result = (char*)malloc(len + 1);
+        if (!result) break;
         memcpy(result, cursor + match.rm_so, len);
         result[len] = '\0';
-        append_list(list, (long long)result);
+        char* owned = ep_gc_own_string_or_null(result);
+        if (!owned) break;
+        append_list(list, (long long)owned);
         cursor += match.rm_eo;
         if (match.rm_eo == 0) break;
     }
@@ -4572,20 +5027,33 @@ long long ep_regex_replace(long long pattern_ptr, long long text_ptr, long long 
     const char* pattern = (const char*)pattern_ptr;
     const char* text = (const char*)text_ptr;
     const char* repl = (const char*)repl_ptr;
+    if (!pattern || !text || !repl) return text ? text_ptr : (long long)"";
     int ret = regcomp(&regex, pattern, REG_EXTENDED);
     if (ret) return text_ptr;
     ret = regexec(&regex, text, 1, &match, 0);
-    if (ret != 0) { regfree(&regex); return text_ptr; }
+    if (ret != 0 || match.rm_so < 0 || match.rm_eo < match.rm_so) {
+        regfree(&regex);
+        return text_ptr;
+    }
     size_t tlen = strlen(text);
     size_t rlen = strlen(repl);
-    size_t new_len = tlen - (match.rm_eo - match.rm_so) + rlen;
+    size_t match_len = (size_t)(match.rm_eo - match.rm_so);
+    if (rlen > SIZE_MAX - (tlen - match_len) - 1) {
+        regfree(&regex);
+        return (long long)"";
+    }
+    size_t new_len = (tlen - match_len) + rlen;
     char* result = (char*)malloc(new_len + 1);
-    memcpy(result, text, match.rm_so);
+    if (!result) {
+        regfree(&regex);
+        return (long long)"";
+    }
+    memcpy(result, text, (size_t)match.rm_so);
     memcpy(result + match.rm_so, repl, rlen);
-    memcpy(result + match.rm_so + rlen, text + match.rm_eo, tlen - match.rm_eo);
+    memcpy(result + match.rm_so + rlen, text + match.rm_eo, tlen - (size_t)match.rm_eo);
     result[new_len] = '\0';
     regfree(&regex);
-    return (long long)result;
+    return (long long)ep_gc_own_string(result);
 }
 
 long long ep_regex_split(long long pattern_ptr, long long text_ptr) {
@@ -4595,23 +5063,29 @@ long long ep_regex_split(long long pattern_ptr, long long text_ptr) {
     regmatch_t match;
     const char* pattern = (const char*)pattern_ptr;
     const char* text = (const char*)text_ptr;
+    if (!pattern || !text) return list;
     int ret = regcomp(&regex, pattern, REG_EXTENDED);
     if (ret) {
-        append_list(list, text_ptr);
+        char* copy = ep_gc_own_string_or_null(strdup(text));
+        if (copy) append_list(list, (long long)copy);
         return list;
     }
     const char* cursor = text;
     while (regexec(&regex, cursor, 1, &match, 0) == 0) {
-        int len = match.rm_so;
+        if (match.rm_so < 0 || match.rm_eo < match.rm_so) break;
+        size_t len = (size_t)match.rm_so;
         char* part = (char*)malloc(len + 1);
+        if (!part) break;
         memcpy(part, cursor, len);
         part[len] = '\0';
-        append_list(list, (long long)part);
+        char* owned = ep_gc_own_string_or_null(part);
+        if (!owned) break;
+        append_list(list, (long long)owned);
         cursor += match.rm_eo;
         if (match.rm_eo == 0) break;
     }
-    char* rest = strdup(cursor);
-    append_list(list, (long long)rest);
+    char* rest = ep_gc_own_string_or_null(strdup(cursor));
+    if (rest) append_list(list, (long long)rest);
     regfree(&regex);
     return list;
 }
@@ -4621,28 +5095,33 @@ static const char b64_table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 
 long long ep_base64_encode(long long data_ptr) {
     const unsigned char* data = (const unsigned char*)data_ptr;
+    if (!data) return (long long)"";
     size_t len = strlen((const char*)data);
+    if (len > (SIZE_MAX / 4) - 3) return (long long)"";
     size_t out_len = 4 * ((len + 2) / 3);
     char* out = (char*)malloc(out_len + 1);
+    if (!out) return (long long)"";
     size_t i, j = 0;
     for (i = 0; i < len; i += 3) {
-        unsigned int n = data[i] << 16;
-        if (i + 1 < len) n |= data[i+1] << 8;
-        if (i + 2 < len) n |= data[i+2];
+        unsigned int n = ((unsigned int)data[i]) << 16;
+        if (i + 1 < len) n |= ((unsigned int)data[i+1]) << 8;
+        if (i + 2 < len) n |= (unsigned int)data[i+2];
         out[j++] = b64_table[(n >> 18) & 63];
         out[j++] = b64_table[(n >> 12) & 63];
         out[j++] = (i + 1 < len) ? b64_table[(n >> 6) & 63] : '=';
         out[j++] = (i + 2 < len) ? b64_table[n & 63] : '=';
     }
     out[j] = '\0';
-    ep_gc_register(out, EP_OBJ_STRING);
-    return (long long)out;
+    return (long long)ep_gc_own_string(out);
 }
 
 long long ep_uuid_v4(void) {
-    char* uuid = (char*)malloc(37);
     unsigned char bytes[16];
-    ep_secure_random_bytes(bytes, 16);
+    if (!ep_secure_random_bytes(bytes, 16)) {
+        return (long long)"";
+    }
+    char* uuid = (char*)malloc(37);
+    if (!uuid) return (long long)"";
     bytes[6] = (bytes[6] & 0x0F) | 0x40;
     bytes[8] = (bytes[8] & 0x3F) | 0x80;
     snprintf(uuid, 37, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
@@ -4650,26 +5129,11 @@ long long ep_uuid_v4(void) {
         bytes[4], bytes[5], bytes[6], bytes[7],
         bytes[8], bytes[9], bytes[10], bytes[11],
         bytes[12], bytes[13], bytes[14], bytes[15]);
-    ep_gc_register(uuid, EP_OBJ_STRING);
-    return (long long)uuid;
+    return (long long)ep_gc_own_string(uuid);
 }
 
 long long file_read(long long path_val) {
-    const char* path = (const char*)path_val;
-    if (!path) { char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
-    FILE* f = fopen(path, "rb");
-    if (!f) { char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
-    long size = ftell(f);
-    if (size < 0) { fclose(f); char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
-    fseek(f, 0, SEEK_SET);
-    char* buf = malloc((size_t)size + 1);
-    if (!buf) { fclose(f); char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
-    size_t read_bytes = fread(buf, 1, (size_t)size, f);
-    buf[read_bytes] = '\0';
-    fclose(f);
-    ep_gc_register(buf, EP_OBJ_STRING);
-    return (long long)buf;
+    return (long long)ep_read_file_checked((const char*)path_val);
 }
 
 long long file_write(long long path_val, long long content_val) {
@@ -5095,7 +5559,10 @@ long long ep_random_int(long long min, long long max) {
     unsigned long long limit = UINT64_MAX - (UINT64_MAX % range);
     unsigned long long r;
     do {
-        ep_secure_random_bytes((unsigned char*)&r, sizeof(r));
+        if (!ep_secure_random_bytes((unsigned char*)&r, sizeof(r))) {
+            fprintf(stderr, "Runtime Error: OS cryptographic entropy unavailable\n");
+            exit(1);
+        }
     } while (r >= limit);
     return min + (long long)(r % range);
 }
@@ -5268,13 +5735,14 @@ static unsigned int sha1_left_rotate(unsigned int x, int n) {
 
 long long ep_sha1(long long data_val) {
     const unsigned char* data = (const unsigned char*)data_val;
-    if (!data) { char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
+    if (!data) return (long long)ep_gc_own_string(strdup(""));
     size_t len = strlen((const char*)data);
 
     unsigned int h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
     size_t new_len = len + 1;
     while (new_len % 64 != 56) new_len++;
     unsigned char* msg = (unsigned char*)calloc(new_len + 8, 1);
+    if (!msg) return (long long)"";
     memcpy(msg, data, len);
     msg[len] = 0x80;
     unsigned long long bits_len = (unsigned long long)len * 8;
@@ -5312,6 +5780,7 @@ long long ep_sha1(long long data_val) {
     // Base64 encode the 20-byte hash
     size_t b64_len = 4 * ((20 + 2) / 3);
     char* result = (char*)malloc(b64_len + 1);
+    if (!result) return (long long)"";
     size_t j = 0;
     for (size_t bi = 0; bi < 20; bi += 3) {
         unsigned int n2 = ((unsigned int)hash[bi]) << 16;
@@ -5323,42 +5792,278 @@ long long ep_sha1(long long data_val) {
         result[j++] = (bi + 2 < 20) ? b64_table[n2 & 0x3F] : '=';
     }
     result[j] = '\0';
-    ep_gc_register(result, EP_OBJ_STRING);
-    return (long long)result;
+    return (long long)ep_gc_own_string(result);
 }
 
-// Read exact N bytes from a socket
+// Read exact N bytes from a socket within a 30-second total deadline.
+// Returns 0 on short read, EOF, timeout, invalid count, or error.
 #ifdef __wasm__
 long long ep_net_recv_bytes(long long fd, long long count) {
     (void)fd; (void)count;
-    char* e = strdup("");
-    ep_gc_register(e, EP_OBJ_STRING);
-    return (long long)e;
+    return 0;
 }
 #else
 long long ep_net_recv_bytes(long long fd, long long count) {
-    if (count <= 0) { char* e = strdup(""); ep_gc_register(e, EP_OBJ_STRING); return (long long)e; }
-    char* buf = (char*)malloc(count + 1);
-#ifdef _WIN32
-    int total = 0;
-    while (total < (int)count) {
-        int n = recv((int)fd, buf + total, (int)(count - total), 0);
-        if (n <= 0) break;
-        total += n;
-    }
-#else
-    ssize_t total = 0;
-    while (total < count) {
-        ssize_t n = recv((int)fd, buf + total, count - total, 0);
-        if (n <= 0) break;
-        total += n;
-    }
+    if (count == 0) return (long long)"";
+    if (count < 0 || count > 16777216LL) return 0;
+    char* buf = (char*)malloc((size_t)count + 1);
+    if (!buf) return 0;
+    long long deadline_ms = ep_monotonic_ms_now() + 30000LL;
+    size_t total = 0;
+    size_t target = (size_t)count;
+    while (total < target) {
+        long long rem = deadline_ms - ep_monotonic_ms_now();
+        if (rem <= 0) {
+            free(buf);
+            return 0;
+        }
+        int pr = ep_poll_fd_once((int)fd, EP_POLL_READ, (int)(rem > INT_MAX ? INT_MAX : rem));
+#ifndef _WIN32
+        if (pr < 0 && errno == EINTR) continue;
 #endif
+        if (pr <= 0) {
+            free(buf);
+            return 0;
+        }
+#ifdef _WIN32
+        int chunk = (target - total) > (size_t)INT_MAX ? INT_MAX : (int)(target - total);
+        int n = recv((int)fd, buf + total, chunk, 0);
+        if (n < 0) {
+            int werr = WSAGetLastError();
+            if (werr == WSAEINTR || werr == WSAEWOULDBLOCK) continue;
+            free(buf);
+            return 0;
+        }
+        if (n == 0) {
+            free(buf);
+            return 0;
+        }
+        total += (size_t)n;
+#else
+        ssize_t n = recv((int)fd, buf + total, target - total, MSG_DONTWAIT);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            free(buf);
+            return 0;
+        }
+        if (n == 0) {
+            free(buf);
+            return 0;
+        }
+        total += (size_t)n;
+#endif
+    }
     buf[total] = '\0';
-    ep_gc_register(buf, EP_OBJ_STRING);
-    return (long long)buf;
+    return (long long)ep_gc_own_string_or_null(buf);
 }
 #endif
+
+/* ========== Confined Static File Server & Log Escaping ========== */
+
+long long ep_static_open_root(long long root_ptr) {
+    const char* root = (const char*)root_ptr;
+    if (!root || root[0] == '\0') return -1;
+#if defined(__wasm__) || defined(_WIN32)
+    return -1;
+#else
+    char* resolved = realpath(root, NULL);
+    if (!resolved) return -1;
+    int fd = open(resolved, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    free(resolved);
+    return (long long)fd;
+#endif
+}
+
+long long ep_static_close_root(long long root_fd) {
+#if !defined(__wasm__) && !defined(_WIN32)
+    if (root_fd >= 0) close((int)root_fd);
+#else
+    (void)root_fd;
+#endif
+    return 0;
+}
+
+#if !defined(__wasm__) && !defined(_WIN32)
+static int ep_static_open_rel(int root_fd, const char* rel, int expect_dir) {
+    if (root_fd < 0 || !rel || rel[0] == '\0' || rel[0] == '/') return -1;
+    int cur_fd = root_fd;
+    const char* p = rel;
+    while (*p != '\0') {
+        const char* slash = strchr(p, '/');
+        size_t seg_len = slash ? (size_t)(slash - p) : strlen(p);
+        if (seg_len == 0 || seg_len >= 4096) {
+            if (cur_fd != root_fd) close(cur_fd);
+            return -1;
+        }
+        if ((seg_len == 1 && p[0] == '.') || (seg_len == 2 && p[0] == '.' && p[1] == '.')) {
+            if (cur_fd != root_fd) close(cur_fd);
+            return -1;
+        }
+        for (size_t i = 0; i < seg_len; i++) {
+            if (p[i] == '\\') {
+                if (cur_fd != root_fd) close(cur_fd);
+                return -1;
+            }
+        }
+        char seg[4096];
+        memcpy(seg, p, seg_len);
+        seg[seg_len] = '\0';
+
+        int is_last = (slash == NULL);
+        int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC;
+        if (!is_last || expect_dir) {
+            flags |= O_DIRECTORY;
+        }
+        int next_fd = openat(cur_fd, seg, flags);
+        if (cur_fd != root_fd) close(cur_fd);
+        if (next_fd < 0) return -1;
+        cur_fd = next_fd;
+
+        if (is_last) break;
+        p = slash + 1;
+        if (*p == '\0') {
+            /* Trailing slash on a relative path is not canonical */
+            close(cur_fd);
+            return -1;
+        }
+    }
+    if (!expect_dir) {
+        struct stat st;
+        if (fstat(cur_fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            close(cur_fd);
+            return -1;
+        }
+    }
+    return cur_fd;
+}
+#endif
+
+long long ep_static_is_dir(long long root_fd, long long rel_ptr) {
+#if defined(__wasm__) || defined(_WIN32)
+    (void)root_fd; (void)rel_ptr;
+    return 0;
+#else
+    if (root_fd < 0) return 0;
+    const char* rel = (const char*)rel_ptr;
+    if (!rel || rel[0] == '\0') return 1;
+    int fd = ep_static_open_rel((int)root_fd, rel, 1);
+    if (fd >= 0) {
+        close(fd);
+        return 1;
+    }
+    return 0;
+#endif
+}
+
+long long ep_static_read_file(long long root_fd, long long rel_ptr) {
+#if defined(__wasm__) || defined(_WIN32)
+    (void)root_fd; (void)rel_ptr;
+    return 0;
+#else
+    if (root_fd < 0) return 0;
+    const char* rel = (const char*)rel_ptr;
+    if (!rel || rel[0] == '\0') return 0;
+    const size_t max_bytes = 10485760; /* 10 MiB ceiling */
+    int fd = ep_static_open_rel((int)root_fd, rel, 0);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size > max_bytes) {
+        close(fd);
+        return 0;
+    }
+    off_t end_off = lseek(fd, 0, SEEK_END);
+    if (end_off < 0 || (uint64_t)end_off > max_bytes) {
+        close(fd);
+        return 0;
+    }
+    if (lseek(fd, 0, SEEK_SET) != 0) {
+        close(fd);
+        return 0;
+    }
+    size_t cap = (size_t)end_off + 1;
+    if (cap < 64) cap = 64;
+    if (cap > max_bytes + 1) cap = max_bytes + 1;
+    char* buf = (char*)malloc(cap);
+    if (!buf) {
+        close(fd);
+        return 0;
+    }
+    size_t total = 0;
+    while (1) {
+        if (total == max_bytes) {
+            char extra = 0;
+            ssize_t r = read(fd, &extra, 1);
+            if (r < 0 && errno == EINTR) continue;
+            if (r != 0) {
+                free(buf);
+                close(fd);
+                return 0;
+            }
+            break;
+        }
+        if (total + 1 >= cap) {
+            size_t new_cap = cap * 2;
+            if (new_cap > max_bytes + 1) new_cap = max_bytes + 1;
+            if (new_cap <= cap) {
+                free(buf);
+                close(fd);
+                return 0;
+            }
+            char* grown = (char*)realloc(buf, new_cap);
+            if (!grown) {
+                free(buf);
+                close(fd);
+                return 0;
+            }
+            buf = grown;
+            cap = new_cap;
+        }
+        size_t to_read = (cap - 1) - total;
+        if (to_read > max_bytes - total) to_read = max_bytes - total;
+        ssize_t r = read(fd, buf + total, to_read);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            free(buf);
+            close(fd);
+            return 0;
+        }
+        if (r == 0) break;
+        total += (size_t)r;
+    }
+    close(fd);
+    buf[total] = '\0';
+    return (long long)ep_gc_own_string_or_null(buf);
+#endif
+}
+
+long long ep_log_escape(long long s_ptr) {
+    const unsigned char* s = (const unsigned char*)s_ptr;
+    if (!s) return (long long)"";
+    size_t len = strlen((const char*)s);
+    size_t out_len = 0;
+    for (size_t i = 0; i < len; i++) {
+        size_t add = (s[i] < 0x20 || s[i] == 0x7f) ? 4 : 1;
+        if (add > SIZE_MAX - out_len - 1) return (long long)"";
+        out_len += add;
+    }
+    char* out = (char*)malloc(out_len + 1);
+    if (!out) return (long long)"";
+    static const char hex[] = "0123456789abcdef";
+    size_t j = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = s[i];
+        if (c < 0x20 || c == 0x7f) {
+            out[j++] = '\\';
+            out[j++] = 'x';
+            out[j++] = hex[(c >> 4) & 0x0f];
+            out[j++] = hex[c & 0x0f];
+        } else {
+            out[j++] = (char)c;
+        }
+    }
+    out[j] = '\0';
+    return (long long)ep_gc_own_string(out);
+}
 
 long long ep_get_args(void) {
     long long list_ptr = create_list();

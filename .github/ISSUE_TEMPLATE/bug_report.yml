@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a bug in ernos, self-hosted epc, the runtime, or stdlib
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clearly describe what went wrong and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Paste a minimal .ep snippet and the commands used to reproduce.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: compiler
+    attributes:
+      label: Affected Compiler / Component
+      options:
+        - Both ernos and epc
+        - ernos (Rust compiler)
+        - epc (Self-hosted compiler)
+        - C runtime / stdlib
+        - Package manager / CLI / LSP
+        - Multilingual / Fluid Prose
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "e.g., macOS ARM64 / Linux ARM64, commit hash"

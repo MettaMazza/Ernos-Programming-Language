@@ -295,6 +295,7 @@ define join with parts and separator:
 # ---- StringBuilder (native realloc-backed) ----
 
 external define ep_sb_create with dummy returning Int
+external define ep_sb_free with sb returning Int
 external define ep_sb_append with sb and s returning Int
 external define ep_sb_append_int with sb and n returning Int
 external define ep_sb_to_string with sb returning Str
@@ -302,6 +303,9 @@ external define ep_sb_length with sb returning Int
 
 define create_builder:
     return ep_sb_create(0)
+
+define builder_free with builder:
+    return ep_sb_free(builder)
 
 define builder_append with builder and s:
     return ep_sb_append(builder and s)
@@ -316,6 +320,7 @@ define builder_length with builder:
     return ep_sb_length(builder)
 
 define builder_clear with builder:
+    set ok to ep_sb_free(builder)
     return ep_sb_create(0)
 
 # ---- String Conversion ----

@@ -1,0 +1,18 @@
+name: Feature Request
+description: Suggest an improvement or new language/tooling feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: Describe the feature or improvement and the use case it solves.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example Syntax / Behavior
+      description: Show how you envision using it in Classic or Fluid Prose ErnosPlain.
+      render: text

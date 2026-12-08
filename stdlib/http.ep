@@ -22,6 +22,10 @@ define http_max_body_size:
 # Worker thread per connection
 define http_server_client_handler with client_fd and chan:
     set sb to create_builder()
+    if sb == 0:
+        set ok to net_close(client_fd)
+        set ok to ep_http_release_worker()
+        return 0
     set req to ""
     set headers_buf to ""
     set header_len to 0
@@ -30,71 +34,91 @@ define http_server_client_handler with client_fd and chan:
     set header_end to 0 - 1
     set valid to 1
     set running to 1
+    set reserved_bytes to 0
+    set deadline to ep_monotonic_ms() + 30000
 
-    # Loop to read headers and body
+    # Loop to read headers and body under a shared 16 MiB budget and 30s deadline
     repeat while running == 1:
-        set chunk to net_recv(client_fd and 4096)
+        set chunk to ep_net_recv_deadline(client_fd and 4096 and deadline)
         set chunk_len to string_length(chunk)
         if chunk_len == 0:
-            # Connection closed or recv timed out. Only acceptable once the
-            # full request has been read; otherwise it is an incomplete request.
+            # Connection closed or request deadline expired. Only acceptable
+            # once the complete headers and declared body have been read.
             if header_end < 0:
                 set valid to 0
+            else:
+                if body_read < content_len:
+                    set valid to 0
             set running to 0
         else:
-            set ok to builder_append(sb and chunk)
-
-            # If we haven't found the end of headers yet, check
-            if header_end < 0:
-                set headers_buf to concat(headers_buf and chunk)
-                set total_len to string_length(headers_buf)
-
-                # Guard against excessively large headers — reject, do not forward.
-                if total_len > 16384:
+            if ep_http_reserve_bytes(chunk_len) == 0:
+                set valid to 0
+                set running to 0
+            else:
+                set reserved_bytes to reserved_bytes + chunk_len
+                set ok to builder_append(sb and chunk)
+                if ok == 0:
                     set valid to 0
                     set running to 0
-                else:
-                    set pos to string_index_of(headers_buf and "\r\n\r\n")
-                    if pos >= 0:
-                        set header_end to pos
-                        set header_len to 4
+
+            # If we haven't found the end of headers yet, check
+            if running == 1:
+                if header_end < 0:
+                    set headers_buf to concat(headers_buf and chunk)
+                    set total_len to string_length(headers_buf)
+
+                    # Guard against excessively large headers — reject, do not forward.
+                    if total_len > 16384:
+                        set valid to 0
+                        set running to 0
                     else:
-                        set pos2 to string_index_of(headers_buf and "\n\n")
-                        if pos2 >= 0:
-                            set header_end to pos2
-                            set header_len to 2
-
-                    # If headers are now complete, parse Content-Length
-                    if header_end >= 0:
-                        set headers to substring(headers_buf and 0 and header_end)
-                        set lower_headers to string_to_lower(headers)
-                        # Anchor the match to the start of a header line so a
-                        # value like "X-Foo: content-length: 9" cannot spoof it.
-                        set cl_pos to string_index_of(concat("\n" and lower_headers) and "\ncontent-length:")
-                        if cl_pos >= 0:
-                            set val_start to cl_pos + 15
-                            set cl_sub to substring(lower_headers and val_start and string_length(lower_headers) - val_start)
-                            set nl_pos to string_index_of(cl_sub and "\r")
-                            if nl_pos < 0:
-                                set nl_pos to string_index_of(cl_sub and "\n")
-
-                            set raw_val_sub to substring(headers and val_start and string_length(headers) - val_start)
-                            set cl_val_str to ""
-                            if nl_pos >= 0:
-                                set cl_val_str to substring(raw_val_sub and 0 and nl_pos)
-                            else:
-                                set cl_val_str to raw_val_sub
-
-                            set content_len to string_to_int(string_trim(cl_val_str))
-
-                        if content_len > http_max_body_size():
-                            # Declared body too large — reject, do not forward.
-                            set valid to 0
-                            set running to 0
+                        set pos to string_index_of(headers_buf and "\r\n\r\n")
+                        if pos >= 0:
+                            set header_end to pos
+                            set header_len to 4
                         else:
-                            set body_read to total_len - (header_end + header_len)
-            else:
-                set body_read to body_read + chunk_len
+                            set pos2 to string_index_of(headers_buf and "\n\n")
+                            if pos2 >= 0:
+                                set header_end to pos2
+                                set header_len to 2
+
+                        # If headers are now complete, parse Content-Length
+                        if header_end >= 0:
+                            set headers to substring(headers_buf and 0 and header_end)
+                            set lower_headers to string_to_lower(headers)
+                            # Anchor the match to the start of a header line so a
+                            # value like "X-Foo: content-length: 9" cannot spoof it.
+                            set cl_pos to string_index_of(concat("\n" and lower_headers) and "\ncontent-length:")
+                            if cl_pos >= 0:
+                                set val_start to cl_pos + 15
+                                set cl_sub to substring(lower_headers and val_start and string_length(lower_headers) - val_start)
+                                set nl_pos to string_index_of(cl_sub and "\r")
+                                if nl_pos < 0:
+                                    set nl_pos to string_index_of(cl_sub and "\n")
+
+                                set raw_val_sub to substring(headers and val_start and string_length(headers) - val_start)
+                                set cl_val_str to ""
+                                if nl_pos >= 0:
+                                    set cl_val_str to substring(raw_val_sub and 0 and nl_pos)
+                                else:
+                                    set cl_val_str to raw_val_sub
+
+                                set content_len to string_to_int(string_trim(cl_val_str))
+
+                            if content_len < 0 || content_len > http_max_body_size():
+                                # Invalid or oversized declared body — reject, do not forward.
+                                set valid to 0
+                                set running to 0
+                            else:
+                                set body_read to total_len - (header_end + header_len)
+                                if body_read > http_max_body_size():
+                                    set valid to 0
+                                    set running to 0
+                else:
+                    set body_read to body_read + chunk_len
+                    if body_read > http_max_body_size():
+                        set valid to 0
+                        set running to 0
 
             if running == 1:
                 if header_end >= 0:
@@ -103,20 +127,33 @@ define http_server_client_handler with client_fd and chan:
 
     if valid == 1:
         set req to builder_to_string(sb)
-        # We send a message [client_fd, req] to the channel
+        set req_len to string_length(req)
+        # Enqueue [client_fd, req] non-blockingly into the bounded pending queue
         set msg to create_list()
         set ok to append_list(msg and client_fd)
         set ok to append_list(msg and req)
-        send msg to chan
+        set queued to ep_http_try_enqueue(chan and msg and req_len)
+        if queued == 0:
+            set ok to net_close(client_fd)
     else:
+        set ok to builder_free(sb)
         set ok to net_close(client_fd)
+
+    set ok to ep_http_release_bytes(reserved_bytes)
+    set ok to ep_http_release_worker()
+    return 0
 
 # Background connection accepter thread
 define http_server_accepter with server_fd and chan:
     repeat while 1:
         set client_fd to net_accept(server_fd)
-        if client_fd > 0:
-            spawn http_server_client_handler(client_fd and chan)
+        if client_fd >= 0:
+            if ep_http_try_acquire_worker() == 1:
+                spawn http_server_client_handler(client_fd and chan)
+            else:
+                set ok to net_close(client_fd)
+        else:
+            set ok to ep_sleep_ms(5)
 
 # Starts listening and returns a channel on which HTTP requests will be delivered.
 # The user receives lists: [client_fd, request_string] from the returned channel.

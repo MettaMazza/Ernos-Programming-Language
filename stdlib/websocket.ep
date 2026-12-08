@@ -129,6 +129,8 @@ define ws_read_frame with client_fd:
                 return ""
         if pong_len > 0:
             set pong_data to ep_net_recv_bytes(client_fd and pong_len)
+            if pong_data == 0:
+                return ""
         return "PONG_IGNORED"
 
     

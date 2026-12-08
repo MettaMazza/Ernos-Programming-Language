@@ -28,6 +28,7 @@ pub mod emit_c;
 pub mod emit_prose;
 pub mod i18n_tables;
 pub mod i18n;
+pub mod package_fs;
 
 use std::env;
 use std::fs;
@@ -1000,28 +1001,23 @@ fn handle_package_command(args: &[String]) {
                 eprintln!("Error parsing manifest: {}", e);
                 std::process::exit(1);
             });
+            let pkg_name = package_fs::validate_single_component("package name", &manifest.name)
+                .unwrap_or_else(|e| {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                });
+            let pkg_version = package_fs::validate_single_component("package version", &manifest.version)
+                .unwrap_or_else(|e| {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                });
             let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
-            let reg_dir = Path::new(&home).join(".ernos_registry").join(&manifest.name).join(&manifest.version);
-            fs::create_dir_all(&reg_dir).expect("Failed to create registry dir");
-            fs::copy("ernos.toml", reg_dir.join("ernos.toml")).expect("Failed to copy ernos.toml");
-            if Path::new("src").exists() {
-                let dst_src = reg_dir.join("src");
-                fs::create_dir_all(&dst_src).expect("Failed to create src dir in registry");
-                if let Ok(entries) = fs::read_dir("src") {
-                    for entry in entries {
-                        if let Ok(entry) = entry {
-                            let path = entry.path();
-                            if path.is_file() {
-                                let filename = path.file_name().unwrap();
-                                fs::copy(&path, dst_src.join(filename)).expect("Failed to copy file");
-                            }
-                        }
-                    }
-                }
-            } else if Path::new("lib.ep").exists() {
-                fs::copy("lib.ep", reg_dir.join("lib.ep")).expect("Failed to copy lib.ep");
+            let registry_root = Path::new(&home).join(".ernos_registry");
+            if let Err(e) = package_fs::publish_package_dir(&registry_root, pkg_name, pkg_version, Path::new(".")) {
+                eprintln!("Error publishing package: {}", e);
+                std::process::exit(1);
             }
-            println!("Successfully published package '{}' version {} to local registry.", manifest.name, manifest.version);
+            println!("Successfully published package '{}' version {} to local registry.", pkg_name, pkg_version);
         }
         "install" => {
             let toml_content = fs::read_to_string("ernos.toml")
@@ -1033,41 +1029,42 @@ fn handle_package_command(args: &[String]) {
                 eprintln!("Error parsing manifest: {}", e);
                 std::process::exit(1);
             });
-            
-            fs::create_dir_all("ernos_modules").expect("Failed to create ernos_modules");
+
+            // Validate ALL dependency names and versions BEFORE making any filesystem changes
             for (dep_name, dep_ver) in &manifest.dependencies {
-                let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
-                let reg_dep_dir = Path::new(&home).join(".ernos_registry").join(dep_name).join(dep_ver);
-                if !reg_dep_dir.exists() {
+                if let Err(e) = package_fs::validate_single_component("dependency name", dep_name) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+                if let Err(e) = package_fs::validate_single_component("dependency version", dep_ver) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+
+            let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+            let registry_root = Path::new(&home).join(".ernos_registry");
+            let modules_root = Path::new("ernos_modules");
+
+            // Check that every dependency exists in registry before modifying ernos_modules
+            for (dep_name, dep_ver) in &manifest.dependencies {
+                let reg_dep_dir = registry_root.join(dep_name).join(dep_ver);
+                let Ok(meta) = fs::symlink_metadata(&reg_dep_dir) else {
                     eprintln!("Error: Dependency '{}' version '{}' not found in registry!", dep_name, dep_ver);
                     std::process::exit(1);
-                }
-                let target_dir = Path::new("ernos_modules").join(dep_name);
-                if target_dir.exists() {
-                    let _ = fs::remove_dir_all(&target_dir);
-                }
-                fs::create_dir_all(&target_dir).expect("Failed to create module dir");
-                
-                fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
-                    if !dst.exists() {
-                        fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-                    }
-                    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
-                        let entry = entry.map_err(|e| e.to_string())?;
-                        let path = entry.path();
-                        let dest_path = dst.join(entry.file_name());
-                        if path.is_dir() {
-                            copy_dir_all(&path, &dest_path)?;
-                        } else {
-                            fs::copy(&path, &dest_path).map_err(|e| e.to_string())?;
-                        }
-                    }
-                    Ok(())
-                }
-                copy_dir_all(&reg_dep_dir, &target_dir).unwrap_or_else(|e| {
-                    eprintln!("Failed to copy package contents: {}", e);
+                };
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    eprintln!("Error: Registry entry '{}' version '{}' is invalid (symlink or non-directory)!", dep_name, dep_ver);
                     std::process::exit(1);
-                });
+                }
+            }
+
+            for (dep_name, dep_ver) in &manifest.dependencies {
+                let reg_dep_dir = registry_root.join(dep_name).join(dep_ver);
+                if let Err(e) = package_fs::install_package_dir(modules_root, dep_name, &reg_dep_dir) {
+                    eprintln!("Failed to install dependency '{}': {}", dep_name, e);
+                    std::process::exit(1);
+                }
                 println!("Installed dependency: {} ({})", dep_name, dep_ver);
             }
             println!("All dependencies installed successfully.");

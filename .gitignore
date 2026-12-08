@@ -107,6 +107,7 @@ tests/*
 !tests/*.ep
 !tests/*.expected
 !tests/*.md
+!tests/*.rs
 !tests/*.sh
 
 # Bootstrap build output (keep the frozen C, not the binary)

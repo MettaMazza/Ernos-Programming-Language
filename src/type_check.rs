@@ -1126,11 +1126,25 @@ impl TypeChecker {
         self.func_types.insert("ep_net_send".into(), (vec![MonoType::Int, MonoType::Str], MonoType::Int));
         self.func_types.insert("ep_net_send_raw".into(), (vec![MonoType::Int, MonoType::Int, MonoType::Int], MonoType::Int));
         self.func_types.insert("ep_net_recv".into(), (vec![MonoType::Int, MonoType::Int], MonoType::DynStr));
+        self.func_types.insert("ep_net_recv_deadline".into(), (vec![MonoType::Int, MonoType::Int, MonoType::Int], MonoType::DynStr));
         self.func_types.insert("ep_net_recv_bytes".into(), (vec![MonoType::Int, MonoType::Int], MonoType::DynStr));
         self.func_types.insert("ep_net_close".into(), (vec![MonoType::Int], MonoType::Int));
 
-        // HTTP
+        // HTTP & Confined Static Server & Process/Builder Helpers
         self.func_types.insert("ep_http_request".into(), (vec![MonoType::Str, MonoType::Str, MonoType::Str, MonoType::Str], MonoType::DynStr));
+        self.func_types.insert("ep_http_try_acquire_worker".into(), (vec![], MonoType::Int));
+        self.func_types.insert("ep_http_release_worker".into(), (vec![], MonoType::Int));
+        self.func_types.insert("ep_http_reserve_bytes".into(), (vec![MonoType::Int], MonoType::Int));
+        self.func_types.insert("ep_http_release_bytes".into(), (vec![MonoType::Int], MonoType::Int));
+        self.func_types.insert("ep_http_try_enqueue".into(), (vec![MonoType::Any, MonoType::Any, MonoType::Int], MonoType::Int));
+        self.func_types.insert("ep_monotonic_ms".into(), (vec![], MonoType::Int));
+        self.func_types.insert("ep_osascript_notify".into(), (vec![MonoType::Str, MonoType::Str], MonoType::Int));
+        self.func_types.insert("ep_sb_free".into(), (vec![MonoType::Int], MonoType::Int));
+        self.func_types.insert("ep_static_open_root".into(), (vec![MonoType::Str], MonoType::Int));
+        self.func_types.insert("ep_static_close_root".into(), (vec![MonoType::Int], MonoType::Int));
+        self.func_types.insert("ep_static_is_dir".into(), (vec![MonoType::Int, MonoType::Str], MonoType::Int));
+        self.func_types.insert("ep_static_read_file".into(), (vec![MonoType::Int, MonoType::Str], MonoType::Any));
+        self.func_types.insert("ep_log_escape".into(), (vec![MonoType::Str], MonoType::DynStr));
 
         // Crypto
         self.func_types.insert("ep_md5".into(), (vec![MonoType::Str], MonoType::DynStr));

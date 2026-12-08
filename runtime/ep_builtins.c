@@ -27,24 +27,54 @@ typedef struct { char* data; long long len; long long cap; } EpStringBuilder;
 long long ep_sb_create(long long dummy) {
     (void)dummy;
     EpStringBuilder* sb = (EpStringBuilder*)malloc(sizeof(EpStringBuilder));
+    if (!sb) return 0;
     sb->cap = 256;
     sb->len = 0;
-    sb->data = (char*)malloc(sb->cap);
+    sb->data = (char*)malloc((size_t)sb->cap);
+    if (!sb->data) {
+        free(sb);
+        return 0;
+    }
     sb->data[0] = '\0';
     return (long long)sb;
 }
 
+long long ep_sb_free(long long sb_ptr) {
+    if (!sb_ptr) return 0;
+    EpStringBuilder* sb = (EpStringBuilder*)sb_ptr;
+    free(sb->data);
+    sb->data = NULL;
+    sb->len = 0;
+    sb->cap = 0;
+    free(sb);
+    return 0;
+}
+
 long long ep_sb_append(long long sb_ptr, long long str_ptr) {
+    if (!sb_ptr) return 0;
     EpStringBuilder* sb = (EpStringBuilder*)sb_ptr;
     const char* s = (const char*)str_ptr;
     if (!s) return sb_ptr;
-    long long slen = strlen(s);
-    while (sb->len + slen + 1 > sb->cap) {
-        sb->cap *= 2;
-        sb->data = (char*)realloc(sb->data, sb->cap);
+    size_t slen = strlen(s);
+    if (slen == 0) return sb_ptr;
+    if (sb->len < 0 || (size_t)sb->len > SIZE_MAX - slen - 1) return 0;
+    size_t needed = (size_t)sb->len + slen + 1;
+    if (needed > (size_t)sb->cap) {
+        size_t new_cap = sb->cap > 0 ? (size_t)sb->cap : 256;
+        while (new_cap < needed) {
+            if (new_cap > SIZE_MAX / 2) {
+                new_cap = needed;
+                break;
+            }
+            new_cap *= 2;
+        }
+        char* grown = (char*)realloc(sb->data, new_cap);
+        if (!grown) return 0;
+        sb->data = grown;
+        sb->cap = (long long)new_cap;
     }
     memcpy(sb->data + sb->len, s, slen);
-    sb->len += slen;
+    sb->len += (long long)slen;
     sb->data[sb->len] = '\0';
     return sb_ptr;
 }
@@ -56,16 +86,26 @@ long long ep_sb_append_int(long long sb_ptr, long long val) {
 }
 
 long long ep_sb_to_string(long long sb_ptr) {
+    if (!sb_ptr) return (long long)"";
     EpStringBuilder* sb = (EpStringBuilder*)sb_ptr;
-    char* result = (char*)malloc(sb->len + 1);
-    memcpy(result, sb->data, sb->len + 1);
-    ep_gc_register(result, EP_OBJ_STRING);
+    char* result = NULL;
+    if (sb->data && sb->len >= 0 && (size_t)sb->len < SIZE_MAX) {
+        result = (char*)malloc((size_t)sb->len + 1);
+        if (result) {
+            memcpy(result, sb->data, (size_t)sb->len + 1);
+            if (!ep_gc_register(result, EP_OBJ_STRING)) {
+                free(result);
+                result = NULL;
+            }
+        }
+    }
     free(sb->data);
     free(sb);
-    return (long long)result;
+    return result ? (long long)result : (long long)"";
 }
 
 long long ep_sb_length(long long sb_ptr) {
+    if (!sb_ptr) return 0;
     return ((EpStringBuilder*)sb_ptr)->len;
 }
 

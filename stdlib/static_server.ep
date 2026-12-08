@@ -101,18 +101,27 @@ define sanitize_path with path:
         return "/index.html"
     return decoded
 
-define is_path_within_root with root_dir and candidate_path:
-    # Resolve symlinks on both root and target and require canonical containment.
+define canonical_relative_path with root_dir and candidate_path:
+    # Resolve symlinks on both root and target; return the canonical relative
+    # path under root_dir ("" for root itself), or "/" if outside/invalid.
     set real_root to ep_realpath(root_dir)
     set real_target to ep_realpath(candidate_path)
     if string_length(real_root) == 0 || string_length(real_target) == 0:
-        return 0
+        return "/"
     if concat(real_target and "") equals real_root:
-        return 1
+        return ""
     set root_prefix to concat(real_root and "/")
     if string_index_of(real_target and root_prefix) == 0:
-        return 1
-    return 0
+        set pfx_len to string_length(root_prefix)
+        return substring(real_target and pfx_len and string_length(real_target) - pfx_len)
+    return "/"
+
+define is_path_within_root with root_dir and candidate_path:
+    # Resolve symlinks on both root and target and require canonical containment.
+    set rel to canonical_relative_path(root_dir and candidate_path)
+    if concat(rel and "") equals "/":
+        return 0
+    return 1
 
 # ───────────── HTTP Request Parsing ─────────────
 
@@ -136,49 +145,65 @@ define extract_request_method with raw_request:
 
 # ───────────── Static File Server ─────────────
 
+define serve_static_request with root_fd and root_dir and client_fd and req_str:
+    # Parse the request
+    set method to extract_request_method(req_str)
+    set raw_path to extract_request_path(req_str)
+    set safe_path to sanitize_path(raw_path)
+
+    # Strip all leading slashes for relative join
+    set rel_path to safe_path
+    repeat while string_length(rel_path) > 0 && get_character(rel_path and 0) == 47:
+        set rel_path to substring(rel_path and 1 and string_length(rel_path) - 1)
+
+    # Build full filesystem path for canonicalization and logging
+    set file_path to path_join(root_dir and rel_path)
+
+    # Log the request with control bytes escaped to prevent log forging / terminal injection
+    set log_line to concat(concat(method and " ") and concat(raw_path and concat(" -> " and file_path)))
+    display ep_log_escape(log_line)
+
+    if root_fd < 0:
+        send_response(client_fd and 404 and "text/plain" and "404 Not Found")
+        return 0
+
+    set canon_rel to canonical_relative_path(root_dir and file_path)
+    if concat(canon_rel and "") equals "/":
+        send_response(client_fd and 404 and "text/plain" and "404 Not Found")
+        return 0
+
+    # Serve file relative to the already-open root descriptor using O_NOFOLLOW + 10 MiB cap
+    if ep_static_is_dir(root_fd and canon_rel) == 1:
+        set index_candidate to path_join(file_path and "index.html")
+        set index_rel to canonical_relative_path(root_dir and index_candidate)
+        if concat(index_rel and "") equals "/" || string_length(index_rel) == 0:
+            send_response(client_fd and 404 and "text/plain" and "Not Found")
+            return 0
+        set content to ep_static_read_file(root_fd and index_rel)
+        if content != 0:
+            send_response(client_fd and 200 and "text/html" and content)
+        else:
+            send_response(client_fd and 404 and "text/plain" and "Not Found")
+    else:
+        set content to ep_static_read_file(root_fd and canon_rel)
+        if content != 0:
+            set ext to path_extension(canon_rel)
+            set mime to get_mime_type(ext)
+            send_response(client_fd and 200 and mime and content)
+        else:
+            send_response(client_fd and 404 and "text/plain" and "404 Not Found")
+    return 0
+
 define serve_static with port and root_dir:
     display concat("🌐 Static file server starting on port " and int_to_string(port))
-    display concat("📁 Serving files from: " and root_dir)
+    display concat("📁 Serving files from: " and ep_log_escape(root_dir))
+    set root_fd to ep_static_open_root(root_dir)
     set server to start_server(port)
     
     repeat while 1 == 1:
         set request to receive from server
         set client_fd to get_list(request and 0)
         set req_str to get_list(request and 1)
-        
-        # Parse the request
-        set method to extract_request_method(req_str)
-        set raw_path to extract_request_path(req_str)
-        set safe_path to sanitize_path(raw_path)
-        
-        # Strip leading slash for path_join
-        set rel_path to safe_path
-        if string_length(safe_path) > 1:
-            set first_char to get_character(safe_path and 0)
-            if first_char == 47:
-                set rel_path to substring(safe_path and 1 and string_length(safe_path) - 1)
-        
-        # Build full filesystem path
-        set file_path to path_join(root_dir and rel_path)
-        
-        # Log the request
-        display concat(concat(method and " ") and concat(raw_path and concat(" -> " and file_path)))
-        
-        # Serve the file or 404 (enforce canonical symlink containment under root_dir)
-        if file_exists(file_path) && is_path_within_root(root_dir and file_path) == 1:
-            if is_directory(file_path):
-                # Try index.html inside directory
-                set index_path to path_join(file_path and "index.html")
-                if file_exists(index_path) && is_path_within_root(root_dir and index_path) == 1:
-                    set content to read_file(index_path)
-                    send_response(client_fd and 200 and "text/html" and content)
-                else:
-                    send_response(client_fd and 404 and "text/plain" and "Not Found")
-            else:
-                set content to read_file(file_path)
-                set ext to path_extension(file_path)
-                set mime to get_mime_type(ext)
-                send_response(client_fd and 200 and mime and content)
-        else:
-            send_response(client_fd and 404 and "text/plain" and "404 Not Found")
+        set ok to serve_static_request(root_fd and root_dir and client_fd and req_str)
+    set ok to ep_static_close_root(root_fd)
     return 0
