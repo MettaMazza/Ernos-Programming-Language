@@ -863,10 +863,10 @@ define can_start_prose_stmt with state:
             return 1
     return 0
 
-# Check if an identifier starts with uppercase (for enum variant detection)
+# Check if an identifier starts with uppercase or non-ASCII caseless script (for enum variant detection)
 define is_uppercase_start with name:
     set ch to get_character(name and 0)
-    if ch > 64 && ch < 91:
+    if (ch > 64 && ch < 91) || ch >= 128:
         return 1
     return 0
 
@@ -1453,7 +1453,7 @@ define parse_trait_def with state:
             if t == 28 || t == 76:
                 set dummy to advance_token(state)
             else:
-                if t == 1: # define
+                if t == 1 || is_word(state and "to") == 1: # define or To
                     set dummy to advance_token(state)
                     set sig_tok to advance_token(state)
                     set sig_name to get_token_value(sig_tok)
@@ -1501,7 +1501,7 @@ define parse_trait_impl with state:
             if t == 28 || t == 76:
                 set dummy to advance_token(state)
             else:
-                if t == 1: # define
+                if t == 1 || is_word(state and "to") == 1: # define or To
                     set method to parse_function_async(state and 0) + 0
                     set ok to append_list(methods and method)
                 else:
@@ -1513,7 +1513,10 @@ define parse_trait_impl with state:
     return make_node_trait_impl(trait_name and type_name and methods)
 
 define parse_function_async with state and is_async:
-    set ok to expect_token_type(state and 1) # define
+    if is_word(state and "to") == 1:
+        set dummy_to to advance_token(state)
+    else:
+        set ok to expect_token_type(state and 1) # define
     
     set tok_name to advance_token(state)
     set name to get_token_value(tok_name)

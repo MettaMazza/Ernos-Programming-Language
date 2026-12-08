@@ -48,7 +48,7 @@ define match_next_word with source and start_pos and next_word:
         
     if matches == 1:
         set next_ch to get_character(source and p + nw_len)
-        set is_id_part to (next_ch > 96 && next_ch < 123) || (next_ch > 64 && next_ch < 91) || (next_ch > 47 && next_ch < 58) || next_ch == 95
+        set is_id_part to (next_ch > 96 && next_ch < 123) || (next_ch > 64 && next_ch < 91) || (next_ch > 47 && next_ch < 58) || next_ch == 95 || next_ch >= 128
         if is_id_part == 0:
             return p + nw_len
             
@@ -421,14 +421,14 @@ define tokenize_source with source:
                             set tok to create_token(num_type and num_str and current_line and current_col - num_len) + 0
                             set ok to append_list(tokens and tok)
                         else:
-                            # Parse Identifier or Keyword
-                            set is_id_start to (c > 96 && c < 123) || (c > 64 && c < 91) || c == 95
+                            # Parse Identifier or Keyword (ASCII + UTF-8 Unicode identifiers)
+                            set is_id_start to (c > 96 && c < 123) || (c > 64 && c < 91) || c == 95 || c >= 128
                             if is_id_start:
                                 set id_start to pos
                                 set id_loop to 1
                                 repeat while pos < source_len && id_loop == 1:
                                     set ch to get_character(source and pos)
-                                    set is_id_part to (ch > 96 && ch < 123) || (ch > 64 && ch < 91) || (ch > 47 && ch < 58) || ch == 95
+                                    set is_id_part to (ch > 96 && ch < 123) || (ch > 64 && ch < 91) || (ch > 47 && ch < 58) || ch == 95 || ch >= 128
                                     if is_id_part:
                                         set pos to pos + 1
                                         set current_col to current_col + 1

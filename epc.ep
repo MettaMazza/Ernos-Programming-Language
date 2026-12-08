@@ -1,4 +1,5 @@
 # ErnosPlain Self-Hosted Compiler Driver
+import "ep_i18n"
 import "ep_lexer"
 import "ep_parser"
 import "ep_check"
@@ -100,7 +101,7 @@ define resolve_import_path with current_file and import_path:
             return resolved
     return string_concat(resolved and ".ep")
 
-define parse_all_modules with current_file and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants:
+define parse_all_modules with current_file and lang_override and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants:
     set canon_file to canonical_module_path(current_file)
     set has_parsed to contains_string(parsed_files and canon_file)
     if has_parsed == 1:
@@ -113,6 +114,7 @@ define parse_all_modules with current_file and parsed_files and all_functions an
         set ok to display_string(current_file)
         return 1
         
+    set source to i18n_normalize_source(source and lang_override)
     set tokens to tokenize_source(source)
     if tokens == 0:
         display "Compiler Error: Lexing failed (unterminated string or invalid token) in:"
@@ -197,7 +199,7 @@ define parse_all_modules with current_file and parsed_files and all_functions an
         set imp_alias to string_concat(get_list(imp_pair and 1) and "")
         set resolved_path to resolve_import_path(canon_file and imp)
         if string_length(imp_alias) == 0:
-            set status to parse_all_modules(resolved_path and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants)
+            set status to parse_all_modules(resolved_path and "" and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants)
             if status != 0:
                 return status
         else:
@@ -207,7 +209,7 @@ define parse_all_modules with current_file and parsed_files and all_functions an
             # the Rust driver.
             set mod_funcs to create_list()
             set mod_externals to create_list()
-            set status to parse_all_modules(resolved_path and parsed_files and mod_funcs and mod_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants)
+            set status to parse_all_modules(resolved_path and "" and parsed_files and mod_funcs and mod_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants)
             if status != 0:
                 return status
             set mf_len to length_list(mod_funcs)
@@ -254,24 +256,46 @@ define main:
         return 1
         
     set first_arg to get_argument(1)
+    if "--list-languages" equals first_arg:
+        display "Supported ErnosPlain Languages (10):"
+        display "  en  English            (default)"
+        display "  es  Spanish            Idioma: español."
+        display "  zh  Chinese (Mandarin) 语言: 中文。"
+        display "  hi  Hindi              भाषा: हिंदी।"
+        display "  pt  Portuguese         Idioma: português."
+        display "  fr  French             Langue: français."
+        display "  ar  Arabic             اللغة: العربية."
+        display "  de  German             Sprache: deutsch."
+        display "  ja  Japanese           言語: 日本語。"
+        display "  ru  Russian            Язык: русский."
+        return 0
+
     set is_test_mode to 0
     set check_only to 0
-    set input_path to get_argument(1)
+    set lang_override to ""
+    set input_path to ""
 
-    if "test" equals first_arg:
-        if arg_count < 3:
-            display "Usage: epc test <filename.ep>"
-            return 1
-        set is_test_mode to 1
-        set input_path to get_argument(2)
+    set ai to 1
+    repeat while ai < arg_count:
+        set a to get_argument(ai)
+        if "test" equals a && ai == 1:
+            set is_test_mode to 1
+        else:
+            if "check" equals a && ai == 1:
+                set check_only to 1
+            else:
+                if "--lang" equals a:
+                    if ai + 1 < arg_count:
+                        set ai to ai + 1
+                        set lang_override to get_argument(ai)
+                else:
+                    if string_length(input_path) == 0:
+                        set input_path to a
+        set ai to ai + 1
 
-    # `epc check <file>`: run lexing/parsing/semantic checks only, no codegen.
-    if "check" equals first_arg:
-        if arg_count < 3:
-            display "Usage: epc check <filename.ep>"
-            return 1
-        set check_only to 1
-        set input_path to get_argument(2)
+    if string_length(input_path) == 0:
+        display "Usage: epc <filename.ep> [--lang <code>] or epc test|check <filename.ep>"
+        return 1
         
     set stem to get_file_stem(input_path)
     set out_dir to get_file_dir(input_path)
@@ -291,7 +315,7 @@ define main:
     set all_trait_impls to create_list()
     set all_constants to create_list()
     set parsed_files to create_list()
-    set status to parse_all_modules(input_path and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants)
+    set status to parse_all_modules(input_path and lang_override and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants)
     if status != 0:
         return 1
         

@@ -91,6 +91,10 @@ demos/*
 examples/*
 !examples/*.ep
 !examples/*.md
+!examples/multilingual/
+examples/multilingual/*
+!examples/multilingual/*.ep
+!examples/multilingual/*.md
 scratch/*
 !scratch/*.ep
 !scratch/*.md

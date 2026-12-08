@@ -26,6 +26,8 @@ pub mod emit_python;
 pub mod emit_js;
 pub mod emit_c;
 pub mod emit_prose;
+pub mod i18n_tables;
+pub mod i18n;
 
 use std::env;
 use std::fs;
@@ -88,6 +90,7 @@ fn resolve_import_path(current_file: &Path, import_path: &str) -> PathBuf {
 
 fn parse_all_modules(
     entry_path: &Path,
+    lang_override: Option<&str>,
     parsed_files: &mut HashSet<PathBuf>,
     all_functions: &mut Vec<ast::Function>,
     all_externals: &mut Vec<ast::ExternalFunction>,
@@ -107,7 +110,7 @@ fn parse_all_modules(
 
     let source = fs::read_to_string(&canonical_path).map_err(|e| format!("Error reading file '{}': {}", canonical_path.display(), e))?;
     
-    let mut lexer = lexer::Lexer::new(&source);
+    let mut lexer = lexer::Lexer::new_with_lang(&source, lang_override);
     let tokens = match lexer.tokenize() {
         Ok(toks) => toks,
         Err(e) => {
@@ -154,7 +157,7 @@ fn parse_all_modules(
             let mut mod_traits: Vec<ast::TraitDef> = Vec::new();
             let mut mod_trait_impls: Vec<ast::TraitImpl> = Vec::new();
             let mut mod_constants: Vec<ast::Stmt> = Vec::new();
-            parse_all_modules(&resolved_path, parsed_files, &mut mod_funcs, &mut mod_externs, &mut mod_structs, &mut mod_enums, &mut mod_methods, &mut mod_traits, &mut mod_trait_impls, &mut mod_constants)?;
+            parse_all_modules(&resolved_path, None, parsed_files, &mut mod_funcs, &mut mod_externs, &mut mod_structs, &mut mod_enums, &mut mod_methods, &mut mod_traits, &mut mod_trait_impls, &mut mod_constants)?;
             all_top_level_constants.extend(mod_constants);
 
             // Add original-named functions (for internal module calls)
@@ -182,7 +185,7 @@ fn parse_all_modules(
             all_trait_impls.extend(mod_trait_impls);
         } else {
             // Unaliased import: dump everything into global namespace (backward compatible)
-            parse_all_modules(&resolved_path, parsed_files, all_functions, all_externals, all_struct_defs, all_enum_defs, all_method_defs, all_trait_defs, all_trait_impls, all_top_level_constants)?;
+            parse_all_modules(&resolved_path, None, parsed_files, all_functions, all_externals, all_struct_defs, all_enum_defs, all_method_defs, all_trait_defs, all_trait_impls, all_top_level_constants)?;
         }
     }
 
@@ -806,14 +809,31 @@ fn main() {
             }
         };
 
+        let emit_lang_code: String = if let Some(idx) = args.iter().position(|a| a == "--lang") {
+            let raw = args.get(idx + 1).cloned().unwrap_or_else(|| "en".to_string());
+            match i18n::find_language(&raw) {
+                Some(spec) => spec.code.to_string(),
+                None => {
+                    eprintln!("Unknown language '{}'. Run `ernos --list-languages` to see supported languages.", raw);
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            "en".to_string()
+        };
+
         let (output, ext_out, lang) = match target.as_str() {
             "--python" | "--py" => (emit_python::emit_python_from_ep(&program), "py", "Python"),
             "--js" | "--javascript" => (emit_js::emit_js_from_ep(&program), "js", "JavaScript"),
             "--c" => (emit_c::emit_c_from_ep(&program), "c", "C"),
-            "--prose" => (emit_prose::emit_prose_from_ep(&program, Some(&source)), "prose.ep", "Fluid Prose"),
+            "--prose" => (
+                emit_prose::emit_prose_from_ep_lang(&program, Some(&source), &emit_lang_code),
+                "prose.ep",
+                "Fluid Prose",
+            ),
             _ => {
                 eprintln!("Unsupported emit target: {}", target);
-                eprintln!("Supported: --python, --js, --c, --prose");
+                eprintln!("Supported: --python, --js, --c, --prose [--lang <code>]");
                 std::process::exit(1);
             }
         };
@@ -858,6 +878,23 @@ fn main() {
 
     if args[1] == "--help" || args[1] == "-h" {
         print_usage();
+        return;
+    }
+
+    if args[1] == "--list-languages" {
+        println!("Supported ErnosPlain Languages ({}):", i18n::all_languages().len());
+        println!();
+        for l in i18n::all_languages() {
+            let hdr = if l.default_header.is_empty() {
+                "(default — no header needed)"
+            } else {
+                l.default_header
+            };
+            println!("  {:<4} {:<20} {:<12} {}", l.code, l.name, l.native_name, hdr);
+        }
+        println!();
+        println!("Tip: Non-Latin scripts (zh, hi, ar, ja, ru) auto-detect with zero header.");
+        println!("     Translate any file with: ernos to-prose <file.ep> --lang <code> --verify");
         return;
     }
 
@@ -974,7 +1011,11 @@ fn main() {
         let mut all_trait_impls = Vec::new();
         let mut all_constants = Vec::new();
         let mut parsed_files = HashSet::new();
-        match parse_all_modules(input_path, &mut parsed_files, &mut all_functions, &mut all_externals, &mut all_struct_defs, &mut all_enum_defs, &mut all_method_defs, &mut all_trait_defs, &mut all_trait_impls, &mut all_constants) {
+        let check_lang: Option<&str> = args
+            .iter()
+            .position(|a| a == "--lang")
+            .and_then(|idx| args.get(idx + 1).map(|s| s.as_str()));
+        match parse_all_modules(input_path, check_lang, &mut parsed_files, &mut all_functions, &mut all_externals, &mut all_struct_defs, &mut all_enum_defs, &mut all_method_defs, &mut all_trait_defs, &mut all_trait_impls, &mut all_constants) {
             Ok(()) => {
                 // Build program AST and run the type checker — not just syntax checking
                 let program = ast::Program {
@@ -1076,7 +1117,11 @@ fn main() {
     let mut all_trait_impls = Vec::new();
     let mut all_top_level_constants = Vec::new();
     let mut parsed_files = HashSet::new();
-    if let Err(err_msg) = parse_all_modules(input_path, &mut parsed_files, &mut all_functions, &mut all_externals, &mut all_struct_defs, &mut all_enum_defs, &mut all_method_defs, &mut all_trait_defs, &mut all_trait_impls, &mut all_top_level_constants) {
+    let cli_lang: Option<&str> = args
+        .iter()
+        .position(|a| a == "--lang")
+        .and_then(|idx| args.get(idx + 1).map(|s| s.as_str()));
+    if let Err(err_msg) = parse_all_modules(input_path, cli_lang, &mut parsed_files, &mut all_functions, &mut all_externals, &mut all_struct_defs, &mut all_enum_defs, &mut all_method_defs, &mut all_trait_defs, &mut all_trait_impls, &mut all_top_level_constants) {
         eprintln!("Compiler Error: {}", err_msg);
         std::process::exit(1);
     }
@@ -1114,10 +1159,10 @@ fn main() {
     }
 
     // Validate compile flags — reject unknown --flags instead of silently ignoring them
-    let known_flags = ["--native", "--llvm", "--release", "--debug", "--asan", "--sanitize", "--wasm"];
+    let known_flags = ["--native", "--llvm", "--release", "--debug", "--asan", "--sanitize", "--wasm", "--lang"];
     let start_idx = if is_test_mode { 3 } else { 2 }; // skip binary name + source/test arg
     for arg in args.iter().skip(start_idx) {
-        if arg.starts_with("--") && !known_flags.contains(&arg.as_str()) {
+        if arg.starts_with("--") && !known_flags.contains(&arg.as_str()) && !arg.starts_with("--lang=") {
             eprintln!("Error: Unknown flag '{}'", arg);
             eprintln!("Valid flags: {}", known_flags.join(", "));
             std::process::exit(1);
@@ -1806,9 +1851,10 @@ fn print_usage() {
     eprintln!("  epc test <filename.ep>          Run as test");
     eprintln!();
     eprintln!("\x1b[1mDEV TOOLS:\x1b[0m");
-    eprintln!("  epc to-prose <file|dir> [opts]  Convert classic .ep files to Fluid Prose English");
-    eprintln!("                                  Options: -o <out>, --in-place, --dry-run, --verify");
-    eprintln!("  epc emit <file.ep> --prose      Emit Fluid Prose (also --python, --js, --c)");
+    eprintln!("  epc to-prose <file|dir> [opts]  Convert/translate .ep files to Fluid Prose (10 languages)");
+    eprintln!("                                  Options: --lang <code>, -o <out>, --in-place, --dry-run, --verify");
+    eprintln!("  epc emit <file.ep> --prose      Emit Fluid Prose (supports --lang <code>; also --python, --js, --c)");
+    eprintln!("  epc --list-languages            List all 10 supported human languages");
     eprintln!("  epc doc <filename.ep> [-o dir]  Generate markdown documentation");
     eprintln!("  epc --check <filename.ep>       Full static validation (no code generation)");
     eprintln!("  epc --format <filename.ep>      Auto-format source file");
@@ -2140,19 +2186,21 @@ fn run_repl() {
 fn print_to_prose_usage() {
     eprintln!("Usage: ernos to-prose <file.ep | directory> [options]");
     eprintln!();
-    eprintln!("Convert classic Ernos (.ep) source files into Fluid Prose English v1.1.");
+    eprintln!("Convert or translate Ernos (.ep) source files into Fluid Prose in any of 10 major languages.");
     eprintln!();
     eprintln!("Options:");
+    eprintln!("  --lang <code> Target language: en (default), es, zh, hi, pt, fr, ar, de, ja, ru");
     eprintln!("  -o <path>     Write converted output to file (single-file) or output directory (dir mode)");
     eprintln!("  --in-place    Overwrite input file(s) in place (atomic: aborts if any file fails --verify)");
     eprintln!("  --dry-run     Convert and report status without writing any files");
-    eprintln!("  --verify      Re-parse, check AST parity, and check for zero type/borrow/safety regressions");
+    eprintln!("  --verify      Re-parse, prove deep AST parity, and check for zero type/borrow/safety regressions");
     eprintln!("  -h, --help    Show this help message");
     eprintln!();
     eprintln!("Examples:");
-    eprintln!("  ernos to-prose examples/bakery.ep                      # Preview prose on stdout");
-    eprintln!("  ernos to-prose examples/bakery.ep -o bakery_prose.ep --verify");
-    eprintln!("  ernos to-prose ./my_project --dry-run --verify         # Safe repo-wide check");
+    eprintln!("  ernos to-prose examples/bakery.ep                      # Preview English prose on stdout");
+    eprintln!("  ernos to-prose examples/bakery.ep --lang es --verify   # Translate to Spanish & verify AST");
+    eprintln!("  ernos to-prose examples/bakery.ep --lang zh --verify   # Translate to Mandarin Chinese");
+    eprintln!("  ernos to-prose examples/bakery.ep --lang hi --verify   # Translate to Hindi");
     eprintln!("  ernos to-prose ./my_project --in-place --verify        # Convert entire repo safely");
 }
 
@@ -2820,6 +2868,7 @@ fn assemble_with_imports(
 
 fn convert_one_ep_file(
     path: &Path,
+    target_lang: &str,
     verify: bool,
     cache: &mut std::collections::HashMap<PathBuf, ast::Program>,
 ) -> Result<String, String> {
@@ -2843,7 +2892,7 @@ fn convert_one_ep_file(
         cache.entry(canon).or_insert_with(|| orig_prog.clone());
     }
 
-    let prose = emit_prose::emit_prose_from_ep(&orig_prog, Some(&source));
+    let prose = emit_prose::emit_prose_from_ep_lang(&orig_prog, Some(&source), target_lang);
 
     if verify {
         let mut lex2 = lexer::Lexer::new(&prose);
@@ -2932,6 +2981,7 @@ fn run_to_prose_command(sub_args: &[String]) {
 
     let mut target: Option<String> = None;
     let mut output_opt: Option<String> = None;
+    let mut target_lang: String = "en".to_string();
     let mut in_place = false;
     let mut dry_run = false;
     let mut verify = false;
@@ -2942,6 +2992,20 @@ fn run_to_prose_command(sub_args: &[String]) {
             "--in-place" | "-i" => in_place = true,
             "--dry-run" => dry_run = true,
             "--verify" => verify = true,
+            "--lang" | "-l" => {
+                i += 1;
+                if i >= sub_args.len() {
+                    eprintln!("Error: --lang requires a language code (en, es, zh, hi, pt, fr, ar, de, ja, ru).");
+                    std::process::exit(1);
+                }
+                match i18n::find_language(&sub_args[i]) {
+                    Some(spec) => target_lang = spec.code.to_string(),
+                    None => {
+                        eprintln!("Error: unknown language '{}'. Run `ernos --list-languages` for supported languages.", sub_args[i]);
+                        std::process::exit(1);
+                    }
+                }
+            }
             "-o" | "--output" => {
                 i += 1;
                 if i >= sub_args.len() {
@@ -2989,7 +3053,7 @@ fn run_to_prose_command(sub_args: &[String]) {
 
     // Single-file mode
     if target_path.is_file() {
-        let prose = match convert_one_ep_file(target_path, verify, &mut parse_cache) {
+        let prose = match convert_one_ep_file(target_path, &target_lang, verify, &mut parse_cache) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("\x1b[1;31m✗\x1b[0m {}", e);
@@ -3070,7 +3134,7 @@ fn run_to_prose_command(sub_args: &[String]) {
     let mut failures: Vec<(PathBuf, String)> = Vec::new();
 
     for file in &files {
-        match convert_one_ep_file(file, verify, &mut parse_cache) {
+        match convert_one_ep_file(file, &target_lang, verify, &mut parse_cache) {
             Ok(prose) => {
                 if dry_run {
                     let vtag = if verify { " (verified)" } else { "" };

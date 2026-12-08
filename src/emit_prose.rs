@@ -3,11 +3,23 @@ use crate::ast::{
     CompOp, EnumDef, Expr, ExprNode, ExternalFunction, Function, LogicalOp, MethodDef, Op,
     Program, Stmt, StmtNode, StructDef, TraitDef, TraitImpl, TypeAnnotation,
 };
+use crate::i18n_tables::{EmitProfile, LangSpec};
 
 /// Convert an Ernos AST (and optional original source text for `#` comment preservation)
 /// into clean, idiomatic Fluid Prose English v1.1 source code.
 pub fn emit_prose_from_ep(program: &Program, original_source: Option<&str>) -> String {
-    let mut emitter = ProseEmitter::new(program, original_source);
+    emit_prose_from_ep_lang(program, original_source, "en")
+}
+
+/// Convert an Ernos AST into clean, idiomatic Fluid Prose in any supported language
+/// (`en`, `es`, `zh`, `hi`, `pt`, `fr`, `ar`, `de`, `ja`, `ru`).
+pub fn emit_prose_from_ep_lang(
+    program: &Program,
+    original_source: Option<&str>,
+    lang_code: &str,
+) -> String {
+    let lang = crate::i18n::lang_spec(lang_code);
+    let mut emitter = ProseEmitter::new(program, original_source, lang);
     emitter.emit_program(program);
     emitter.finish()
 }
@@ -337,6 +349,7 @@ struct ProseEmitter<'a> {
     out: String,
     comments: CommentIndex,
     original_source: Option<&'a str>,
+    lang: &'static LangSpec,
     enum_variants: HashSet<String>,
     in_method: bool,
     inside_call_closure: bool,
@@ -348,7 +361,7 @@ struct ProseEmitter<'a> {
 }
 
 impl<'a> ProseEmitter<'a> {
-    fn new(program: &Program, original_source: Option<&'a str>) -> Self {
+    fn new(program: &Program, original_source: Option<&'a str>, lang: &'static LangSpec) -> Self {
         let mut enum_variants = HashSet::new();
         for ed in &program.enum_defs {
             for (vname, _) in &ed.variants {
@@ -359,11 +372,36 @@ impl<'a> ProseEmitter<'a> {
             out: String::new(),
             comments: CommentIndex::extract(original_source),
             original_source,
+            lang,
             enum_variants,
             in_method: false,
             inside_call_closure: false,
             untyped_params: HashSet::new(),
         }
+    }
+
+    fn e(&self) -> &'static EmitProfile {
+        &self.lang.emit
+    }
+
+    fn period(&self) -> &'static str {
+        self.lang.period
+    }
+
+    fn comma(&self) -> &'static str {
+        self.lang.comma
+    }
+
+    fn fmt_type(&self, ty: &TypeAnnotation) -> String {
+        fmt_prose_type_lang(ty, self.e())
+    }
+
+    fn join_and(&self, items: &[String]) -> String {
+        join_lang_conj(items, self.comma(), self.e().and)
+    }
+
+    fn join_or(&self, items: &[String]) -> String {
+        join_lang_conj(items, self.comma(), self.e().or)
     }
 
     fn finish(mut self) -> String {
@@ -416,6 +454,13 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn emit_program(&mut self, program: &Program) {
+        // 0. Language header for non-English targets (e.g. `Idioma: español.`, `语言: 中文。`)
+        if !self.lang.default_header.is_empty() {
+            self.out.push_str(self.lang.default_header);
+            self.out.push('\n');
+            self.push_blank_line();
+        }
+
         // 1. File header comments
         let header = std::mem::take(&mut self.comments.file_header);
         if !header.is_empty() {
@@ -428,16 +473,22 @@ impl<'a> ProseEmitter<'a> {
 
         // 2. Imports
         if !program.imports.is_empty() {
+            let e = self.e();
+            let per = self.period();
             for (path, alias) in &program.imports {
                 self.emit_attached_comments(&format!("import:{}", path), 0);
-                self.out.push_str("Use \"");
+                self.out.push_str(e.r#use);
+                self.out.push_str(" \"");
                 self.out.push_str(&escape_string(path));
                 self.out.push('"');
                 if let Some(a) = alias {
-                    self.out.push_str(" as ");
+                    self.out.push(' ');
+                    self.out.push_str(e.r#as);
+                    self.out.push(' ');
                     self.out.push_str(a);
                 }
-                self.out.push_str(".\n");
+                self.out.push_str(per);
+                self.out.push('\n');
             }
             self.push_blank_line();
         }
@@ -525,36 +576,55 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn emit_external(&mut self, ext: &ExternalFunction) {
-        self.out.push_str("external define ");
+        let e = self.e();
+        self.out.push_str(e.external_define);
+        self.out.push(' ');
         self.out.push_str(&ext.name);
         if !ext.params.is_empty() {
-            self.out.push_str(" with ");
+            self.out.push(' ');
+            self.out.push_str(e.with);
+            self.out.push(' ');
             let parts: Vec<String> = ext
                 .params
                 .iter()
                 .map(|(pname, is_borrow, ptype)| {
                     let mut s = String::new();
                     if *is_borrow {
-                        s.push_str("borrow ");
+                        s.push_str(e.borrow);
+                        s.push(' ');
                     }
                     s.push_str(pname);
                     if let Some(ty) = ptype {
-                        s.push_str(" as ");
-                        s.push_str(&fmt_classic_type(ty));
+                        s.push(' ');
+                        s.push_str(e.r#as);
+                        s.push(' ');
+                        if self.lang.code == "en" {
+                            s.push_str(&fmt_classic_type(ty));
+                        } else {
+                            s.push_str(&self.fmt_type(ty));
+                        }
                     }
                     s
                 })
                 .collect();
-            self.out.push_str(&parts.join(" and "));
+            self.out.push_str(&parts.join(&format!(" {} ", e.and)));
         }
         if let Some(rt) = &ext.return_type {
-            self.out.push_str(" returning ");
-            self.out.push_str(&fmt_classic_type(rt));
+            self.out.push(' ');
+            self.out.push_str(e.returning);
+            self.out.push(' ');
+            if self.lang.code == "en" {
+                self.out.push_str(&fmt_classic_type(rt));
+            } else {
+                self.out.push_str(&self.fmt_type(rt));
+            }
         }
         self.out.push('\n');
     }
 
     fn emit_struct_def(&mut self, sd: &StructDef) {
+        let e = self.e();
+        let per = self.period();
         // Generic structs or empty structs use classic `define structure` for lossless round-trip.
         if !sd.type_params.is_empty() || sd.fields.is_empty() {
             self.out.push_str("define structure ");
@@ -583,25 +653,37 @@ impl<'a> ProseEmitter<'a> {
         }
 
         // Prose form: `A Pastry has a name (Text), a price (Number), and a stock (Number).`
-        self.out.push_str(cap_article(&sd.name));
+        if e.use_english_articles {
+            self.out.push_str(cap_article(&sd.name));
+        } else {
+            self.out.push_str(e.struct_a);
+        }
         self.out.push(' ');
         self.out.push_str(&sd.name);
-        self.out.push_str(" has ");
+        self.out.push(' ');
+        self.out.push_str(e.struct_has);
+        self.out.push(' ');
         let rendered: Vec<String> = sd
             .fields
             .iter()
             .map(|(fname, ftype, default_val)| {
                 let mut s = String::new();
-                if !is_article_word(fname) {
+                if e.use_english_articles && !is_article_word(fname) {
                     s.push_str(low_article(fname));
                     s.push(' ');
                 }
                 s.push_str(fname);
                 s.push_str(" (");
-                s.push_str(&fmt_prose_type(ftype));
+                s.push_str(&self.fmt_type(ftype));
                 s.push(')');
                 if let Some(def) = default_val {
-                    s.push_str(" default ");
+                    if self.lang.code == "en" {
+                        s.push_str(" default ");
+                    } else {
+                        s.push(' ');
+                        s.push_str(e.is);
+                        s.push(' ');
+                    }
                     let def_str = self.fmt_expr(def, Prec::Lowest, ExprCtx::normal());
                     if expr_contains_and_or_comma(def) {
                         s.push('(');
@@ -614,11 +696,14 @@ impl<'a> ProseEmitter<'a> {
                 s
             })
             .collect();
-        self.out.push_str(&join_english_and(&rendered));
-        self.out.push_str(".\n");
+        self.out.push_str(&self.join_and(&rendered));
+        self.out.push_str(per);
+        self.out.push('\n');
     }
 
     fn emit_enum_def(&mut self, ed: &EnumDef) {
+        let e = self.e();
+        let per = self.period();
         if !ed.type_params.is_empty() || ed.variants.is_empty() {
             self.out.push_str("define choice ");
             self.out.push_str(&ed.name);
@@ -644,90 +729,120 @@ impl<'a> ProseEmitter<'a> {
         }
 
         // Prose form: `A Payment can be Cash, or Card with digits (Number).`
-        self.out.push_str(cap_article(&ed.name));
+        if e.use_english_articles {
+            self.out.push_str(cap_article(&ed.name));
+        } else {
+            self.out.push_str(e.enum_a);
+        }
         self.out.push(' ');
         self.out.push_str(&ed.name);
-        self.out.push_str(" can be ");
+        self.out.push(' ');
+        self.out.push_str(e.enum_can_be);
+        self.out.push(' ');
         let rendered: Vec<String> = ed
             .variants
             .iter()
             .map(|(vname, fields)| {
                 let mut s = vname.clone();
                 if !fields.is_empty() {
-                    s.push_str(" with ");
+                    s.push(' ');
+                    s.push_str(e.with);
+                    s.push(' ');
                     let fparts: Vec<String> = fields
                         .iter()
-                        .map(|(fnm, fty)| format!("{} ({})", fnm, fmt_prose_type(fty)))
+                        .map(|(fnm, fty)| format!("{} ({})", fnm, self.fmt_type(fty)))
                         .collect();
-                    s.push_str(&fparts.join(" and "));
+                    s.push_str(&fparts.join(&format!(" {} ", e.and)));
                 }
                 s
             })
             .collect();
-        self.out.push_str(&join_english_or(&rendered));
-        self.out.push_str(".\n");
+        self.out.push_str(&self.join_or(&rendered));
+        self.out.push_str(per);
+        self.out.push('\n');
     }
 
     fn emit_trait_def(&mut self, td: &TraitDef) {
-        self.out.push_str("define trait ");
+        let e = self.e();
+        self.out.push_str(e.define_trait);
+        self.out.push(' ');
         self.out.push_str(&td.name);
         self.out.push_str(":\n");
         for (mname, params, ret_type) in &td.method_signatures {
-            self.out.push_str("    define ");
+            self.out.push_str("    ");
+            self.out.push_str(e.define);
+            self.out.push(' ');
             self.out.push_str(mname);
             if !params.is_empty() {
-                self.out.push_str(" with ");
+                self.out.push(' ');
+                self.out.push_str(e.with);
+                self.out.push(' ');
                 let pparts: Vec<String> = params
                     .iter()
                     .map(|(pname, _, pty)| match pty {
-                        Some(ty) => format!("{} as {}", pname, fmt_prose_type(ty)),
+                        Some(ty) => format!("{} {} {}", pname, e.r#as, self.fmt_type(ty)),
                         None => pname.clone(),
                     })
                     .collect();
-                self.out.push_str(&pparts.join(" and "));
+                self.out.push_str(&pparts.join(&format!(" {} ", e.and)));
             }
             if let Some(rt) = ret_type {
-                self.out.push_str(" returning ");
-                self.out.push_str(&fmt_prose_type(rt));
+                self.out.push(' ');
+                self.out.push_str(e.returning);
+                self.out.push(' ');
+                self.out.push_str(&self.fmt_type(rt));
             }
             self.out.push('\n');
         }
     }
 
     fn emit_trait_impl(&mut self, ti: &TraitImpl) {
-        self.out.push_str("implement ");
+        let e = self.e();
+        self.out.push_str(e.implement);
+        self.out.push(' ');
         self.out.push_str(&ti.trait_name);
-        self.out.push_str(" for ");
+        self.out.push(' ');
+        self.out.push_str(e.for_trait);
+        self.out.push(' ');
         self.out.push_str(&ti.for_type);
         self.out.push_str(":\n");
         let prev_in_method = self.in_method;
         self.in_method = true;
         for m in &ti.methods {
-            self.out.push_str("    define ");
+            self.out.push_str("    ");
+            self.out.push_str(e.define);
+            self.out.push(' ');
             self.out.push_str(&m.name);
             if !m.params.is_empty() {
-                self.out.push_str(" with ");
+                self.out.push(' ');
+                self.out.push_str(e.with);
+                self.out.push(' ');
                 let pparts: Vec<String> = m
                     .params
                     .iter()
                     .map(|(pname, is_borrow, pty)| {
                         let mut s = String::new();
                         if *is_borrow {
-                            s.push_str("borrow ");
+                            s.push_str(e.borrow);
+                            s.push(' ');
                         }
                         s.push_str(pname);
                         if let Some(ty) = pty {
-                            s.push_str(" as ");
-                            s.push_str(&fmt_prose_type(ty));
+                            s.push(' ');
+                            s.push_str(e.r#as);
+                            s.push(' ');
+                            s.push_str(&self.fmt_type(ty));
                         }
                         s
                     })
                     .collect();
-                self.out.push_str(&pparts.join(" and "));
+                self.out.push_str(&pparts.join(&format!(" {} ", e.and)));
             }
             if let Some(rt) = &m.return_type {
-                self.out.push_str(" returning ");
-                self.out.push_str(&fmt_prose_type(rt));
+                self.out.push(' ');
+                self.out.push_str(e.returning);
+                self.out.push(' ');
+                self.out.push_str(&self.fmt_type(rt));
             }
             self.out.push_str(":\n");
             let prev_untyped = std::mem::take(&mut self.untyped_params);
@@ -745,20 +860,28 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn emit_method_def(&mut self, md: &MethodDef) {
+        let e = self.e();
         let prev_in_method = self.in_method;
         let prev_untyped = std::mem::take(&mut self.untyped_params);
         self.in_method = true;
 
-        self.out.push_str("To ");
-        self.out.push_str(&md.name);
-        self.out.push_str(" on ");
-        self.out.push_str(low_article(&md.struct_name));
+        self.out.push_str(e.to_fn);
         self.out.push(' ');
+        self.out.push_str(&md.name);
+        self.out.push(' ');
+        self.out.push_str(e.on);
+        self.out.push(' ');
+        if e.use_english_articles {
+            self.out.push_str(low_article(&md.struct_name));
+            self.out.push(' ');
+        }
         self.out.push_str(&md.struct_name);
         self.emit_prose_params(&md.params);
         if let Some(rt) = &md.return_type {
-            self.out.push_str(" returning ");
-            self.out.push_str(&fmt_prose_type(rt));
+            self.out.push(' ');
+            self.out.push_str(e.returning);
+            self.out.push(' ');
+            self.out.push_str(&self.fmt_type(rt));
         }
 
         let mut known = HashSet::new();
@@ -776,6 +899,7 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn emit_function(&mut self, f: &Function) {
+        let e = self.e();
         let prev_in_method = self.in_method;
         let prev_untyped = std::mem::take(&mut self.untyped_params);
         self.in_method = false;
@@ -792,33 +916,42 @@ impl<'a> ProseEmitter<'a> {
         // because `To start.` maps to `main`. Emit classic `define start ...:` instead.
         if f.name.eq_ignore_ascii_case("start") {
             if f.is_async {
-                self.out.push_str("async ");
+                self.out.push_str(e.async_low);
+                self.out.push(' ');
             }
-            self.out.push_str("define ");
+            self.out.push_str(e.define);
+            self.out.push(' ');
             self.out.push_str(&f.name);
             if !f.params.is_empty() {
-                self.out.push_str(" with ");
+                self.out.push(' ');
+                self.out.push_str(e.with);
+                self.out.push(' ');
                 let pparts: Vec<String> = f
                     .params
                     .iter()
                     .map(|(pname, is_borrow, pty)| {
                         let mut s = String::new();
                         if *is_borrow {
-                            s.push_str("borrow ");
+                            s.push_str(e.borrow);
+                            s.push(' ');
                         }
                         s.push_str(pname);
                         if let Some(ty) = pty {
-                            s.push_str(" as ");
-                            s.push_str(&fmt_prose_type(ty));
+                            s.push(' ');
+                            s.push_str(e.r#as);
+                            s.push(' ');
+                            s.push_str(&self.fmt_type(ty));
                         }
                         s
                     })
                     .collect();
-                self.out.push_str(&pparts.join(" and "));
+                self.out.push_str(&pparts.join(&format!(" {} ", e.and)));
             }
             if let Some(rt) = &f.return_type {
-                self.out.push_str(" returning ");
-                self.out.push_str(&fmt_prose_type(rt));
+                self.out.push(' ');
+                self.out.push_str(e.returning);
+                self.out.push(' ');
+                self.out.push_str(&self.fmt_type(rt));
             }
             self.out.push_str(":\n");
             self.emit_stmts(&f.body, 1, &mut known);
@@ -827,20 +960,40 @@ impl<'a> ProseEmitter<'a> {
             return;
         }
 
-        if f.is_async {
-            self.out.push_str("Async to ");
-        } else {
-            self.out.push_str("To ");
-        }
         if f.name == "main" {
-            self.out.push_str("start");
+            if f.is_async {
+                self.out.push_str(e.r#async);
+                self.out.push(' ');
+                if self.lang.code == "en" {
+                    self.out.push_str("to start");
+                } else {
+                    self.out.push_str(e.to_start);
+                }
+            } else {
+                self.out.push_str(e.to_start);
+            }
         } else {
+            if f.is_async {
+                self.out.push_str(e.r#async);
+                self.out.push(' ');
+                if self.lang.code == "en" {
+                    self.out.push_str("to ");
+                } else {
+                    self.out.push_str(e.to_fn);
+                    self.out.push(' ');
+                }
+            } else {
+                self.out.push_str(e.to_fn);
+                self.out.push(' ');
+            }
             self.out.push_str(&f.name);
         }
         self.emit_prose_params(&f.params);
         if let Some(rt) = &f.return_type {
-            self.out.push_str(" returning ");
-            self.out.push_str(&fmt_prose_type(rt));
+            self.out.push(' ');
+            self.out.push_str(e.returning);
+            self.out.push(' ');
+            self.out.push_str(&self.fmt_type(rt));
         }
 
         self.emit_top_level_body(&f.body, &mut known);
@@ -853,18 +1006,22 @@ impl<'a> ProseEmitter<'a> {
         if params.is_empty() {
             return;
         }
-        self.out.push_str(" with ");
+        let e = self.e();
+        self.out.push(' ');
+        self.out.push_str(e.with);
+        self.out.push(' ');
         let rendered: Vec<String> = params
             .iter()
             .map(|(pname, is_borrow, ptype)| {
                 let mut s = String::new();
                 if *is_borrow {
-                    s.push_str("borrow ");
+                    s.push_str(e.borrow);
+                    s.push(' ');
                 }
                 s.push_str(pname);
                 if let Some(ty) = ptype {
                     s.push_str(" (");
-                    s.push_str(&fmt_prose_type(ty));
+                    s.push_str(&self.fmt_type(ty));
                     s.push(')');
                 }
                 s
@@ -875,44 +1032,48 @@ impl<'a> ProseEmitter<'a> {
             self.out.push_str(&rendered[0]);
         } else if rendered.len() == 2 {
             self.out.push_str(&rendered[0]);
-            self.out.push_str(" and ");
+            self.out.push(' ');
+            self.out.push_str(e.and);
+            self.out.push(' ');
             self.out.push_str(&rendered[1]);
         } else {
-            // In `parse_prose_to_def`, comma-separated params after the first require
-            // either a type annotation `(Type)` or leading article/borrow. When all
-            // trailing params are typed and non-borrowed, use clean Oxford commas;
-            // otherwise join with `and` (which is always unambiguous in both parsers).
             let all_tail_typed = params[1..]
                 .iter()
                 .all(|(_, is_borrow, pty)| !*is_borrow && pty.is_some());
             if all_tail_typed {
                 let last = rendered.len() - 1;
-                self.out.push_str(&rendered[..last].join(", "));
-                self.out.push_str(", and ");
+                self.out.push_str(&rendered[..last].join(self.comma()));
+                self.out.push_str(self.comma());
+                self.out.push_str(e.and);
+                self.out.push(' ');
                 self.out.push_str(&rendered[last]);
             } else {
-                self.out.push_str(&rendered.join(" and "));
+                self.out.push_str(&rendered.join(&format!(" {} ", e.and)));
             }
         }
     }
 
     fn emit_top_level_body(&mut self, body: &[Stmt], known: &mut HashSet<String>) {
-        // Single simple one-liner function/method (e.g. `To double with n (Number) returning Number, give back n * 2.`)
-        // Keep `To start.` multi-line (`To start.\n...\nDone.`) for clarity.
+        let e = self.e();
+        let per = self.period();
         if body.len() == 1 && is_simple_inline_stmt(&body[0]) {
             if let Some(inline) = self.try_format_inline_stmt(&body[0], known) {
                 if inline.len() <= 72 && !inline.contains('\n') {
-                    self.out.push_str(", ");
+                    self.out.push_str(self.comma());
                     self.out.push_str(&inline);
-                    self.out.push_str(".\n");
+                    self.out.push_str(per);
+                    self.out.push('\n');
                     return;
                 }
             }
         }
 
-        self.out.push_str(".\n");
+        self.out.push_str(per);
+        self.out.push('\n');
         self.emit_stmts(body, 0, known);
-        self.out.push_str("Done.\n");
+        self.out.push_str(e.done);
+        self.out.push_str(per);
+        self.out.push('\n');
     }
 
     fn emit_stmts(&mut self, stmts: &[Stmt], indent: usize, known: &mut HashSet<String>) {
@@ -922,6 +1083,8 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn emit_stmt(&mut self, stmt: &Stmt, indent: usize, known: &mut HashSet<String>) {
+        let e = self.e();
+        let per = self.period();
         match &stmt.node {
             StmtNode::Set(name, expr, type_ann) => {
                 // Compound update detection (`x = x + val` / `x = x - val`) when untyped
@@ -932,20 +1095,28 @@ impl<'a> ProseEmitter<'a> {
                             match op {
                                 Op::Add if !matches!(rhs.node, ExprNode::Integer(0)) => {
                                     self.emit_indent(indent);
-                                    self.out.push_str("Increase ");
+                                    self.out.push_str(e.increase);
+                                    self.out.push(' ');
                                     self.out.push_str(name);
-                                    self.out.push_str(" by ");
+                                    self.out.push(' ');
+                                    self.out.push_str(e.by);
+                                    self.out.push(' ');
                                     self.out.push_str(&self.fmt_expr(rhs, Prec::Lowest, ExprCtx::normal()));
-                                    self.out.push_str(".\n");
+                                    self.out.push_str(per);
+                                    self.out.push('\n');
                                     return;
                                 }
                                 Op::Sub => {
                                     self.emit_indent(indent);
-                                    self.out.push_str("Decrease ");
+                                    self.out.push_str(e.decrease);
+                                    self.out.push(' ');
                                     self.out.push_str(name);
-                                    self.out.push_str(" by ");
+                                    self.out.push(' ');
+                                    self.out.push_str(e.by);
+                                    self.out.push(' ');
                                     self.out.push_str(&self.fmt_expr(rhs, Prec::Lowest, ExprCtx::normal()));
-                                    self.out.push_str(".\n");
+                                    self.out.push_str(per);
+                                    self.out.push('\n');
                                     return;
                                 }
                                 _ => {}
@@ -958,25 +1129,36 @@ impl<'a> ProseEmitter<'a> {
                 let is_multiline = expr_str.contains('\n');
                 self.emit_indent(indent);
                 if let Some(ty) = type_ann {
-                    self.out.push_str("Let ");
+                    self.out.push_str(e.r#let);
+                    self.out.push(' ');
                     self.out.push_str(name);
-                    self.out.push_str(" as ");
-                    self.out.push_str(&fmt_prose_type(ty));
-                    self.out.push_str(" be ");
+                    self.out.push(' ');
+                    self.out.push_str(e.r#as);
+                    self.out.push(' ');
+                    self.out.push_str(&self.fmt_type(ty));
+                    self.out.push(' ');
+                    self.out.push_str(e.be);
+                    self.out.push(' ');
                     self.out.push_str(&expr_str);
                 } else if known.contains(name) {
-                    self.out.push_str("Change ");
+                    self.out.push_str(e.change);
+                    self.out.push(' ');
                     self.out.push_str(name);
-                    self.out.push_str(" to ");
+                    self.out.push(' ');
+                    self.out.push_str(e.to_assign);
+                    self.out.push(' ');
                     self.out.push_str(&expr_str);
                 } else {
-                    self.out.push_str("Let ");
+                    self.out.push_str(e.r#let);
+                    self.out.push(' ');
                     self.out.push_str(name);
-                    self.out.push_str(" be ");
+                    self.out.push(' ');
+                    self.out.push_str(e.be);
+                    self.out.push(' ');
                     self.out.push_str(&expr_str);
                 }
                 if !is_multiline {
-                    self.out.push('.');
+                    self.out.push_str(per);
                 }
                 self.out.push('\n');
                 known.insert(name.clone());
@@ -984,27 +1166,34 @@ impl<'a> ProseEmitter<'a> {
 
             StmtNode::FieldSet(obj, field, val) => {
                 let lval = self.fmt_field_lvalue(obj, field);
-                // Detect `Increase my hp by 5.` / `Decrease p's stock by 1.`
                 if let ExprNode::Binary(lhs, op, rhs) = &val.node {
                     if let ExprNode::FieldAccess(lobj, lfield) = &lhs.node {
                         if lfield == field && expr_structurally_equal(lobj, obj) {
                             match op {
                                 Op::Add if !matches!(rhs.node, ExprNode::Integer(0)) => {
                                     self.emit_indent(indent);
-                                    self.out.push_str("Increase ");
+                                    self.out.push_str(e.increase);
+                                    self.out.push(' ');
                                     self.out.push_str(&lval);
-                                    self.out.push_str(" by ");
+                                    self.out.push(' ');
+                                    self.out.push_str(e.by);
+                                    self.out.push(' ');
                                     self.out.push_str(&self.fmt_expr(rhs, Prec::Lowest, ExprCtx::normal()));
-                                    self.out.push_str(".\n");
+                                    self.out.push_str(per);
+                                    self.out.push('\n');
                                     return;
                                 }
                                 Op::Sub => {
                                     self.emit_indent(indent);
-                                    self.out.push_str("Decrease ");
+                                    self.out.push_str(e.decrease);
+                                    self.out.push(' ');
                                     self.out.push_str(&lval);
-                                    self.out.push_str(" by ");
+                                    self.out.push(' ');
+                                    self.out.push_str(e.by);
+                                    self.out.push(' ');
                                     self.out.push_str(&self.fmt_expr(rhs, Prec::Lowest, ExprCtx::normal()));
-                                    self.out.push_str(".\n");
+                                    self.out.push_str(per);
+                                    self.out.push('\n');
                                     return;
                                 }
                                 _ => {}
@@ -1015,12 +1204,15 @@ impl<'a> ProseEmitter<'a> {
                 let val_str = self.fmt_expr_in_stmt(val, indent);
                 let is_multiline = val_str.contains('\n');
                 self.emit_indent(indent);
-                self.out.push_str("Change ");
+                self.out.push_str(e.change);
+                self.out.push(' ');
                 self.out.push_str(&lval);
-                self.out.push_str(" to ");
+                self.out.push(' ');
+                self.out.push_str(e.to_assign);
+                self.out.push(' ');
                 self.out.push_str(&val_str);
                 if !is_multiline {
-                    self.out.push('.');
+                    self.out.push_str(per);
                 }
                 self.out.push('\n');
             }
@@ -1029,10 +1221,11 @@ impl<'a> ProseEmitter<'a> {
                 let expr_str = self.fmt_expr_in_stmt(expr, indent);
                 let is_multiline = expr_str.contains('\n');
                 self.emit_indent(indent);
-                self.out.push_str("Say ");
+                self.out.push_str(e.say);
+                self.out.push(' ');
                 self.out.push_str(&expr_str);
                 if !is_multiline {
-                    self.out.push('.');
+                    self.out.push_str(per);
                 }
                 self.out.push('\n');
             }
@@ -1041,27 +1234,33 @@ impl<'a> ProseEmitter<'a> {
                 let expr_str = self.fmt_expr_in_stmt(expr, indent);
                 let is_multiline = expr_str.contains('\n');
                 self.emit_indent(indent);
-                self.out.push_str("Give back ");
+                self.out.push_str(e.give_back);
+                self.out.push(' ');
                 self.out.push_str(&expr_str);
                 if !is_multiline {
-                    self.out.push('.');
+                    self.out.push_str(per);
                 }
                 self.out.push('\n');
             }
 
             StmtNode::Break => {
                 self.emit_indent(indent);
-                self.out.push_str("Stop.\n");
+                self.out.push_str(e.stop);
+                self.out.push_str(per);
+                self.out.push('\n');
             }
 
             StmtNode::Continue => {
                 self.emit_indent(indent);
-                self.out.push_str("Skip.\n");
+                self.out.push_str(e.skip);
+                self.out.push_str(per);
+                self.out.push('\n');
             }
 
             StmtNode::Spawn(func_name, args) => {
                 self.emit_indent(indent);
-                self.out.push_str("Spawn ");
+                self.out.push_str(e.spawn);
+                self.out.push(' ');
                 self.out.push_str(func_name);
                 self.out.push('(');
                 let arg_strs: Vec<String> = args
@@ -1069,17 +1268,22 @@ impl<'a> ProseEmitter<'a> {
                     .map(|a| self.fmt_expr(a, Prec::Lowest, ExprCtx::normal().call_arg()))
                     .collect();
                 self.out.push_str(&arg_strs.join(", "));
-                self.out.push_str(").\n");
+                self.out.push(')');
+                self.out.push_str(per);
+                self.out.push('\n');
             }
 
             StmtNode::Send(chan, val) => {
-                // Note: AST stores Send(chan, val), syntax is `Send <val> to <chan>.`
                 self.emit_indent(indent);
-                self.out.push_str("Send ");
+                self.out.push_str(e.send);
+                self.out.push(' ');
                 self.out.push_str(&self.fmt_expr(val, Prec::Lowest, ExprCtx::normal()));
-                self.out.push_str(" to ");
+                self.out.push(' ');
+                self.out.push_str(e.to_chan);
+                self.out.push(' ');
                 self.out.push_str(&self.fmt_expr(chan, Prec::Lowest, ExprCtx::normal()));
-                self.out.push_str(".\n");
+                self.out.push_str(per);
+                self.out.push('\n');
             }
 
             StmtNode::If(cond, then_branch, else_branch) => {
@@ -1093,23 +1297,29 @@ impl<'a> ProseEmitter<'a> {
                     if let Some(inline) = self.try_format_inline_stmt(&body[0], &mut inner_known) {
                         if cond_str.len() + inline.len() <= 76 && !inline.contains('\n') {
                             self.emit_indent(indent);
-                            self.out.push_str("Repeat while ");
+                            self.out.push_str(e.repeat_while);
+                            self.out.push(' ');
                             self.out.push_str(&cond_str);
-                            self.out.push_str(", ");
+                            self.out.push_str(self.comma());
                             self.out.push_str(&inline);
-                            self.out.push_str(".\n");
+                            self.out.push_str(per);
+                            self.out.push('\n');
                             return;
                         }
                     }
                 }
                 self.emit_indent(indent);
-                self.out.push_str("Repeat while ");
+                self.out.push_str(e.repeat_while);
+                self.out.push(' ');
                 self.out.push_str(&cond_str);
-                self.out.push_str(".\n");
+                self.out.push_str(per);
+                self.out.push('\n');
                 let mut inner_known = known.clone();
                 self.emit_stmts(body, indent, &mut inner_known);
                 self.emit_indent(indent);
-                self.out.push_str("Done.\n");
+                self.out.push_str(e.done);
+                self.out.push_str(per);
+                self.out.push('\n');
             }
 
             StmtNode::ForEach(var, iterable, body) => {
@@ -1120,26 +1330,36 @@ impl<'a> ProseEmitter<'a> {
                     if let Some(inline) = self.try_format_inline_stmt(&body[0], &mut inner_known) {
                         if iter_str.len() + inline.len() <= 76 && !inline.contains('\n') {
                             self.emit_indent(indent);
-                            self.out.push_str("For each ");
+                            self.out.push_str(e.for_each);
+                            self.out.push(' ');
                             self.out.push_str(var);
-                            self.out.push_str(" in ");
+                            self.out.push(' ');
+                            self.out.push_str(e.r#in);
+                            self.out.push(' ');
                             self.out.push_str(&iter_str);
-                            self.out.push_str(", ");
+                            self.out.push_str(self.comma());
                             self.out.push_str(&inline);
-                            self.out.push_str(".\n");
+                            self.out.push_str(per);
+                            self.out.push('\n');
                             return;
                         }
                     }
                 }
                 self.emit_indent(indent);
-                self.out.push_str("For each ");
+                self.out.push_str(e.for_each);
+                self.out.push(' ');
                 self.out.push_str(var);
-                self.out.push_str(" in ");
+                self.out.push(' ');
+                self.out.push_str(e.r#in);
+                self.out.push(' ');
                 self.out.push_str(&iter_str);
-                self.out.push_str(".\n");
+                self.out.push_str(per);
+                self.out.push('\n');
                 self.emit_stmts(body, indent, &mut inner_known);
                 self.emit_indent(indent);
-                self.out.push_str("Done.\n");
+                self.out.push_str(e.done);
+                self.out.push_str(per);
+                self.out.push('\n');
             }
 
             StmtNode::Match(match_expr, arms) => {
@@ -1161,15 +1381,15 @@ impl<'a> ProseEmitter<'a> {
         known: &mut HashSet<String>,
         is_else_if: bool,
     ) {
+        let e = self.e();
+        let per = self.period();
         let cond_str = self.fmt_expr(cond, Prec::Lowest, ExprCtx::condition());
-        let prefix = if is_else_if { "Otherwise if " } else { "If " };
+        let prefix = if is_else_if { e.otherwise_if } else { e.r#if };
 
-        // Prevent dangling-`Otherwise` when `then_branch` ends with an open `If` (an `If` with no `else`)
-        // AND this outer `If` has an `else_branch`: use indented `If cond:\n...\nOtherwise:\n...`
-        // for this `If` so `DEDENT` unambiguously closes `then_branch` before `Otherwise:`.
         if else_branch.is_some() && ends_with_open_if(then_branch) {
             self.emit_indent(indent);
             self.out.push_str(prefix);
+            self.out.push(' ');
             self.out.push_str(&cond_str);
             self.out.push_str(":\n");
             let mut then_known = known.clone();
@@ -1182,7 +1402,8 @@ impl<'a> ProseEmitter<'a> {
                     }
                 }
                 self.emit_indent(indent);
-                self.out.push_str("Otherwise:\n");
+                self.out.push_str(e.otherwise);
+                self.out.push_str(":\n");
                 let mut else_known = known.clone();
                 self.emit_stmts(eb, indent + 1, &mut else_known);
             }
@@ -1201,10 +1422,12 @@ impl<'a> ProseEmitter<'a> {
         if let Some(inline) = inline_then {
             self.emit_indent(indent);
             self.out.push_str(prefix);
+            self.out.push(' ');
             self.out.push_str(&cond_str);
-            self.out.push_str(", ");
+            self.out.push_str(self.comma());
             self.out.push_str(&inline);
-            self.out.push_str(".\n");
+            self.out.push_str(per);
+            self.out.push('\n');
 
             if let Some(eb) = else_branch {
                 self.emit_else_tail(eb, indent, known);
@@ -1215,8 +1438,10 @@ impl<'a> ProseEmitter<'a> {
         // Multi-statement `If`
         self.emit_indent(indent);
         self.out.push_str(prefix);
+        self.out.push(' ');
         self.out.push_str(&cond_str);
-        self.out.push_str(".\n");
+        self.out.push_str(per);
+        self.out.push('\n');
         let mut then_known2 = known.clone();
         self.emit_stmts(then_branch, indent, &mut then_known2);
 
@@ -1224,37 +1449,45 @@ impl<'a> ProseEmitter<'a> {
             self.emit_else_tail(eb, indent, known);
         } else {
             self.emit_indent(indent);
-            self.out.push_str("Done.\n");
+            self.out.push_str(e.done);
+            self.out.push_str(per);
+            self.out.push('\n');
         }
     }
 
     fn emit_else_tail(&mut self, eb: &[Stmt], indent: usize, known: &mut HashSet<String>) {
-        // `else if` chain
+        let e = self.e();
+        let per = self.period();
         if eb.len() == 1 {
             if let StmtNode::If(ec, et, ee) = &eb[0].node {
                 self.emit_if_stmt(ec, et, ee.as_deref(), indent, known, true);
                 return;
             }
         }
-        // Inline single-statement `Otherwise, <stmt>.`
         let mut else_known = known.clone();
         if eb.len() == 1 && is_simple_inline_stmt(&eb[0]) {
             if let Some(inline) = self.try_format_inline_stmt(&eb[0], &mut else_known) {
                 if inline.len() <= 76 && !inline.contains('\n') {
                     self.emit_indent(indent);
-                    self.out.push_str("Otherwise, ");
+                    self.out.push_str(e.otherwise);
+                    self.out.push_str(self.comma());
                     self.out.push_str(&inline);
-                    self.out.push_str(".\n");
+                    self.out.push_str(per);
+                    self.out.push('\n');
                     return;
                 }
             }
         }
         self.emit_indent(indent);
-        self.out.push_str("Otherwise.\n");
+        self.out.push_str(e.otherwise);
+        self.out.push_str(per);
+        self.out.push('\n');
         let mut else_known2 = known.clone();
         self.emit_stmts(eb, indent, &mut else_known2);
         self.emit_indent(indent);
-        self.out.push_str("Done.\n");
+        self.out.push_str(e.done);
+        self.out.push_str(per);
+        self.out.push('\n');
     }
 
     fn emit_match_stmt(
@@ -1264,14 +1497,18 @@ impl<'a> ProseEmitter<'a> {
         indent: usize,
         known: &mut HashSet<String>,
     ) {
+        let e = self.e();
+        let per = self.period();
         let is_enum_match = arms.iter().any(|(pat, bindings, _)| {
             !bindings.is_empty() || self.enum_variants.contains(pat)
         });
 
         self.emit_indent(indent);
-        self.out.push_str("Check ");
+        self.out.push_str(e.check);
+        self.out.push(' ');
         self.out.push_str(&self.fmt_expr(match_expr, Prec::Lowest, ExprCtx::normal()));
-        self.out.push_str(".\n");
+        self.out.push_str(per);
+        self.out.push('\n');
 
         for (pat, bindings, body) in arms {
             let mut arm_known = known.clone();
@@ -1281,13 +1518,15 @@ impl<'a> ProseEmitter<'a> {
 
             let is_wildcard = pat == "_" || pat == "default";
             let header = if is_wildcard {
-                "Otherwise".to_string()
+                e.otherwise.to_string()
             } else {
-                let mut h = String::from("When ");
+                let mut h = format!("{} ", e.when);
                 h.push_str(&self.fmt_match_pattern(pat, bindings, is_enum_match));
                 if !bindings.is_empty() {
-                    h.push_str(" with ");
-                    h.push_str(&bindings.join(" and "));
+                    h.push(' ');
+                    h.push_str(e.with);
+                    h.push(' ');
+                    h.push_str(&bindings.join(&format!(" {} ", e.and)));
                 }
                 h
             };
@@ -1297,9 +1536,10 @@ impl<'a> ProseEmitter<'a> {
                     if header.len() + inline.len() <= 76 && !inline.contains('\n') {
                         self.emit_indent(indent);
                         self.out.push_str(&header);
-                        self.out.push_str(", ");
+                        self.out.push_str(self.comma());
                         self.out.push_str(&inline);
-                        self.out.push_str(".\n");
+                        self.out.push_str(per);
+                        self.out.push('\n');
                         continue;
                     }
                 }
@@ -1307,14 +1547,19 @@ impl<'a> ProseEmitter<'a> {
 
             self.emit_indent(indent);
             self.out.push_str(&header);
-            self.out.push_str(".\n");
+            self.out.push_str(per);
+            self.out.push('\n');
             self.emit_stmts(body, indent, &mut arm_known);
             self.emit_indent(indent);
-            self.out.push_str("Done.\n");
+            self.out.push_str(e.done);
+            self.out.push_str(per);
+            self.out.push('\n');
         }
 
         self.emit_indent(indent);
-        self.out.push_str("Done.\n");
+        self.out.push_str(e.done);
+        self.out.push_str(per);
+        self.out.push('\n');
     }
 
     fn fmt_match_pattern(&self, pat: &str, bindings: &[String], is_enum_match: bool) -> String {
@@ -1345,10 +1590,12 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn emit_expr_stmt(&mut self, expr: &Expr, indent: usize) {
+        let per = self.period();
         if let Some(prose) = self.try_format_prose_expr_stmt(expr) {
             self.emit_indent(indent);
             self.out.push_str(&prose);
-            self.out.push_str(".\n");
+            self.out.push_str(per);
+            self.out.push('\n');
             return;
         }
         let s = self.fmt_expr_in_stmt(expr, indent);
@@ -1356,19 +1603,20 @@ impl<'a> ProseEmitter<'a> {
         self.emit_indent(indent);
         self.out.push_str(&s);
         if !is_multiline {
-            self.out.push('.');
+            self.out.push_str(per);
         }
         self.out.push('\n');
     }
 
     fn try_format_prose_expr_stmt(&self, expr: &Expr) -> Option<String> {
+        let e = self.e();
         match &expr.node {
             ExprNode::Call(name, args) => match (name.as_str(), args.as_slice()) {
                 ("append_list", [lst, val]) => {
                     let v = self.fmt_expr(val, Prec::Lowest, ExprCtx::normal());
                     let l = self.fmt_expr(lst, Prec::Lowest, ExprCtx::normal());
                     if !v.contains('\n') && !l.contains('\n') {
-                        return Some(format!("Append {} to {}", v, l));
+                        return Some(format!("{} {} {} {}", e.append, v, e.to_list, l));
                     }
                     None
                 }
@@ -1379,26 +1627,26 @@ impl<'a> ProseEmitter<'a> {
                         return None;
                     }
                     if matches!(idx.node, ExprNode::Integer(0)) {
-                        return Some(format!("Change the first item of {} to {}", l, v));
+                        return Some(format!("{} {} {} {}", e.change_first_item_of, l, e.to_assign, v));
                     }
                     let i = self.fmt_index_operand(idx);
                     if i.contains('\n') {
                         return None;
                     }
-                    Some(format!("Change item {} of {} to {}", i, l, v))
+                    Some(format!("{} {} {} {} {} {}", e.change_item, i, e.of, l, e.to_assign, v))
                 }
                 ("remove_list", [lst, idx]) => {
                     let i = self.fmt_expr(idx, Prec::Lowest, ExprCtx::normal());
                     let l = self.fmt_expr(lst, Prec::Lowest, ExprCtx::normal());
                     if !i.contains('\n') && !l.contains('\n') {
-                        return Some(format!("Remove the item {} from {}", i, l));
+                        return Some(format!("{} {} {} {}", e.remove_item, i, e.from, l));
                     }
                     None
                 }
                 ("pop_list", [lst]) => {
                     let l = self.fmt_expr(lst, Prec::Lowest, ExprCtx::normal());
                     if !l.contains('\n') {
-                        return Some(format!("Remove the last item from {}", l));
+                        return Some(format!("{} {}", e.remove_last_item_from, l));
                     }
                     None
                 }
@@ -1406,7 +1654,7 @@ impl<'a> ProseEmitter<'a> {
                     let c = self.fmt_expr(content, Prec::Lowest, ExprCtx::normal());
                     let p = self.fmt_expr(path, Prec::Lowest, ExprCtx::normal());
                     if !c.contains('\n') && !p.contains('\n') {
-                        return Some(format!("Write {} to the file {}", c, p));
+                        return Some(format!("{} {} {} {}", e.write, c, e.to_the_file, p));
                     }
                     None
                 }
@@ -1423,19 +1671,20 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn try_format_inline_stmt(&self, stmt: &Stmt, known: &mut HashSet<String>) -> Option<String> {
+        let e = self.e();
         match &stmt.node {
-            StmtNode::Return(e) => {
-                let s = self.fmt_expr(e, Prec::Lowest, ExprCtx::normal());
+            StmtNode::Return(e_expr) => {
+                let s = self.fmt_expr(e_expr, Prec::Lowest, ExprCtx::normal());
                 if s.contains('\n') { return None; }
-                Some(format!("give back {}", s))
+                Some(format!("{} {}", e.give_back_low, s))
             }
-            StmtNode::Display(e) => {
-                let s = self.fmt_expr(e, Prec::Lowest, ExprCtx::normal());
+            StmtNode::Display(e_expr) => {
+                let s = self.fmt_expr(e_expr, Prec::Lowest, ExprCtx::normal());
                 if s.contains('\n') { return None; }
-                Some(format!("say {}", s))
+                Some(format!("{} {}", e.say_low, s))
             }
-            StmtNode::Break => Some("stop".to_string()),
-            StmtNode::Continue => Some("skip".to_string()),
+            StmtNode::Break => Some(e.stop_low.to_string()),
+            StmtNode::Continue => Some(e.skip_low.to_string()),
             StmtNode::Set(name, expr, type_ann) => {
                 if type_ann.is_none() && known.contains(name) {
                     if let ExprNode::Binary(lhs, op, rhs) = &expr.node {
@@ -1444,12 +1693,12 @@ impl<'a> ProseEmitter<'a> {
                                 Op::Add if !matches!(rhs.node, ExprNode::Integer(0)) => {
                                     let r = self.fmt_expr(rhs, Prec::Lowest, ExprCtx::normal());
                                     if r.contains('\n') { return None; }
-                                    return Some(format!("increase {} by {}", name, r));
+                                    return Some(format!("{} {} {} {}", e.increase_low, name, e.by, r));
                                 }
                                 Op::Sub => {
                                     let r = self.fmt_expr(rhs, Prec::Lowest, ExprCtx::normal());
                                     if r.contains('\n') { return None; }
-                                    return Some(format!("decrease {} by {}", name, r));
+                                    return Some(format!("{} {} {} {}", e.decrease_low, name, e.by, r));
                                 }
                                 _ => {}
                             }
@@ -1459,11 +1708,11 @@ impl<'a> ProseEmitter<'a> {
                 let s = self.fmt_expr(expr, Prec::Lowest, ExprCtx::normal());
                 if s.contains('\n') { return None; }
                 let out = if let Some(ty) = type_ann {
-                    format!("let {} as {} be {}", name, fmt_prose_type(ty), s)
+                    format!("{} {} {} {} {} {}", e.let_low, name, e.r#as, self.fmt_type(ty), e.be, s)
                 } else if known.contains(name) {
-                    format!("change {} to {}", name, s)
+                    format!("{} {} {} {}", e.change_low, name, e.to_assign, s)
                 } else {
-                    format!("let {} be {}", name, s)
+                    format!("{} {} {} {}", e.let_low, name, e.be, s)
                 };
                 known.insert(name.clone());
                 Some(out)
@@ -1477,12 +1726,12 @@ impl<'a> ProseEmitter<'a> {
                                 Op::Add if !matches!(rhs.node, ExprNode::Integer(0)) => {
                                     let r = self.fmt_expr(rhs, Prec::Lowest, ExprCtx::normal());
                                     if r.contains('\n') { return None; }
-                                    return Some(format!("increase {} by {}", lval, r));
+                                    return Some(format!("{} {} {} {}", e.increase_low, lval, e.by, r));
                                 }
                                 Op::Sub => {
                                     let r = self.fmt_expr(rhs, Prec::Lowest, ExprCtx::normal());
                                     if r.contains('\n') { return None; }
-                                    return Some(format!("decrease {} by {}", lval, r));
+                                    return Some(format!("{} {} {} {}", e.decrease_low, lval, e.by, r));
                                 }
                                 _ => {}
                             }
@@ -1491,13 +1740,13 @@ impl<'a> ProseEmitter<'a> {
                 }
                 let s = self.fmt_expr(val, Prec::Lowest, ExprCtx::normal());
                 if s.contains('\n') { return None; }
-                Some(format!("change {} to {}", lval, s))
+                Some(format!("{} {} {} {}", e.change_low, lval, e.to_assign, s))
             }
             StmtNode::Send(chan, val) => {
                 let v = self.fmt_expr(val, Prec::Lowest, ExprCtx::normal());
                 let c = self.fmt_expr(chan, Prec::Lowest, ExprCtx::normal());
                 if v.contains('\n') || c.contains('\n') { return None; }
-                Some(format!("send {} to {}", v, c))
+                Some(format!("{} {} {} {}", e.send_low, v, e.to_chan, c))
             }
             StmtNode::ExprStmt(expr) => {
                 if let Some(prose) = self.try_format_prose_expr_stmt(expr) {
@@ -1512,30 +1761,44 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn fmt_field_lvalue(&self, obj: &Expr, field: &str) -> String {
+        let e = self.e();
         if let Some(chain) = self.try_fmt_lvalue_chain(obj) {
-            if chain == "my" {
-                return format!("my {}", field);
+            if chain == e.my {
+                return format!("{} {}", e.my, field);
             }
-            return format!("{}'s {}", chain, field);
+            return match e.possessive_mode {
+                "apostrophe_s" => format!("{}'s {}", chain, field),
+                "word" => format!("{} {} {}", chain, e.possessive_word, field),
+                _ => format!("{}.{}", chain, field),
+            };
         }
-        format!("the {} of {}", field, self.fmt_call_operand(obj))
+        if self.lang.code == "en" {
+            format!("the {} of {}", field, self.fmt_call_operand(obj))
+        } else {
+            format!("{}.{}", self.fmt_call_operand(obj), field)
+        }
     }
 
     fn try_fmt_lvalue_chain(&self, expr: &Expr) -> Option<String> {
+        let e = self.e();
         match &expr.node {
             ExprNode::Identifier(id) => {
                 if self.in_method && id == "self" {
-                    Some("my".to_string())
+                    Some(e.my.to_string())
                 } else {
                     Some(id.clone())
                 }
             }
             ExprNode::FieldAccess(inner, field) => {
                 let base = self.try_fmt_lvalue_chain(inner)?;
-                if base == "my" {
-                    Some(format!("my {}", field))
+                if base == e.my {
+                    Some(format!("{} {}", e.my, field))
                 } else {
-                    Some(format!("{}'s {}", base, field))
+                    match e.possessive_mode {
+                        "apostrophe_s" => Some(format!("{}'s {}", base, field)),
+                        "word" => Some(format!("{} {} {}", base, e.possessive_word, field)),
+                        _ => Some(format!("{}.{}", base, field)),
+                    }
                 }
             }
             _ => None,
@@ -1543,7 +1806,6 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn fmt_expr_in_stmt(&self, expr: &Expr, indent: usize) -> String {
-        // Multi-statement closure (direct or nested in call args) needs current indentation level.
         if let ExprNode::Closure(params, body) = &expr.node {
             return self.fmt_closure(params, body, indent, false);
         }
@@ -1551,16 +1813,16 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn fmt_closure(&self, params: &[String], body: &[Stmt], indent: usize, in_call_arg: bool) -> String {
-        let param_str = params.join(" and ");
+        let e = self.e();
+        let param_str = params.join(&format!(" {} ", e.and));
         if body.len() == 1 {
             if let StmtNode::Return(ret) = &body[0].node {
                 let ret_str = self.fmt_expr(ret, Prec::Lowest, ExprCtx::normal_at(indent));
                 if !ret_str.contains('\n') {
-                    return format!("given {}: give back {}", param_str, ret_str);
+                    return format!("{} {}: {} {}", e.given, param_str, e.give_back_low, ret_str);
                 }
             }
         }
-        // Multi-statement closure: classic indented block (works in both `ernos` and `epc`)
         let mut sub = ProseEmitter {
             out: String::new(),
             comments: CommentIndex {
@@ -1568,6 +1830,7 @@ impl<'a> ProseEmitter<'a> {
                 attached: HashMap::new(),
             },
             original_source: self.original_source,
+            lang: self.lang,
             enum_variants: self.enum_variants.clone(),
             in_method: self.in_method,
             inside_call_closure: self.inside_call_closure || in_call_arg,
@@ -1576,7 +1839,7 @@ impl<'a> ProseEmitter<'a> {
         let mut known: HashSet<String> = params.iter().cloned().collect();
         sub.emit_stmts(body, indent + 1, &mut known);
         let body_text = sub.out.trim_end_matches('\n');
-        format!("given {}:\n{}", param_str, body_text)
+        format!("{} {}:\n{}", e.given, param_str, body_text)
     }
 
     fn fmt_expr(&self, expr: &Expr, parent_prec: Prec, ctx: ExprCtx) -> String {
@@ -1601,6 +1864,7 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn fmt_expr_inner(&self, expr: &Expr, ctx: ExprCtx) -> (String, Prec) {
+        let e = self.e();
         match &expr.node {
             ExprNode::Integer(n) => {
                 if *n < 0 {
@@ -1615,39 +1879,38 @@ impl<'a> ProseEmitter<'a> {
                 (s, prec)
             }
             ExprNode::BoolLiteral(b) => {
-                (if *b { "yes" } else { "no" }.to_string(), Prec::Atom)
+                (if *b { e.yes } else { e.no }.to_string(), Prec::Atom)
             }
             ExprNode::StringLiteral(s) => {
                 (format!("\"{}\"", escape_string(s)), Prec::Atom)
             }
             ExprNode::Identifier(id) => {
                 if self.in_method && !ctx.in_fstring && id == "self" {
-                    ("me".to_string(), Prec::Atom)
+                    (e.me.to_string(), Prec::Atom)
                 } else {
                     (id.clone(), Prec::Atom)
                 }
             }
-            ExprNode::Channel => ("channel".to_string(), Prec::Atom),
+            ExprNode::Channel => (e.channel.to_string(), Prec::Atom),
             ExprNode::Receive(ch) => {
                 let c = self.fmt_expr(ch, Prec::Call, ExprCtx::normal());
-                (format!("receive from {}", c), Prec::Lowest)
+                (format!("{} {}", e.receive_from, c), Prec::Lowest)
             }
             ExprNode::Borrow(inner) => {
                 let i = self.fmt_expr(inner, Prec::Call, ExprCtx::normal());
-                (format!("borrow {}", i), Prec::Lowest)
+                (format!("{} {}", e.borrow, i), Prec::Lowest)
             }
             ExprNode::Await(inner) => {
                 let i = self.fmt_expr(inner, Prec::Call, ExprCtx::normal());
-                (format!("await {}", i), Prec::Lowest)
+                (format!("{} {}", e.r#await, i), Prec::Lowest)
             }
             ExprNode::TryExpr(inner) => {
                 let i = self.fmt_expr(inner, Prec::Call, ExprCtx::normal());
-                (format!("try {}", i), Prec::Lowest)
+                (format!("{} {}", e.r#try, i), Prec::Lowest)
             }
             ExprNode::UnaryNot(inner) => {
-                // `not` parses its operand at `Precedence::Product` in both parsers.
                 let i = self.fmt_expr(inner, Prec::Unary, ExprCtx::normal());
-                (format!("not {}", i), Prec::Unary)
+                (format!("{} {}", e.not, i), Prec::Unary)
             }
             ExprNode::UnaryNeg(inner) => {
                 let i = self.fmt_expr(inner, Prec::Call, ExprCtx::normal());
@@ -1670,9 +1933,6 @@ impl<'a> ProseEmitter<'a> {
                     ..ctx
                 };
                 let l = self.fmt_expr(lhs, prec, lhs_ctx);
-                // Strictly higher precedence on RHS preserves explicit right-association
-                // (e.g. `a + (b - c)` or `a + (b + c)` for IEEE-754 / AST parity) without
-                // adding parens to ordinary left-associated chains (`a + b + c`).
                 let right_min = Prec::from_u8(prec as u8 + 1);
                 let r = self.fmt_expr(rhs, right_min, rhs_ctx);
                 let op_str = match op {
@@ -1695,15 +1955,15 @@ impl<'a> ProseEmitter<'a> {
                 let rhs_ambig = rhs_starts_with_is_predicate_or_not(rhs);
                 let op_str = match op {
                     CompOp::Equals => {
-                        if rhs_ambig { "equals" } else { "is" }
+                        if rhs_ambig { e.equals } else { e.is }
                     }
                     CompOp::NotEquals => {
-                        if rhs_ambig { "!=" } else { "is not" }
+                        if rhs_ambig { "!=" } else { e.is_not }
                     }
-                    CompOp::LessThan => "is less than",
-                    CompOp::GreaterThan => "is greater than",
-                    CompOp::LessEqual => "is at most",
-                    CompOp::GreaterEqual => "is at least",
+                    CompOp::LessThan => e.is_less_than,
+                    CompOp::GreaterThan => e.is_greater_than,
+                    CompOp::LessEqual => e.is_at_most,
+                    CompOp::GreaterEqual => e.is_at_least,
                 };
                 (format!("{} {} {}", l, op_str, r), Prec::Comparison)
             }
@@ -1711,17 +1971,17 @@ impl<'a> ProseEmitter<'a> {
                 let (prec, op_str) = match op {
                     LogicalOp::And => {
                         let kw = if ctx.in_condition && !ctx.in_call_args && !self.inside_call_closure {
-                            "and"
+                            e.and
                         } else {
-                            "and also"
+                            e.and_also
                         };
                         (Prec::And, kw)
                     }
                     LogicalOp::Or => {
                         let kw = if ctx.in_condition && !ctx.in_call_args && !self.inside_call_closure {
-                            "or"
+                            e.or
                         } else {
-                            "or else"
+                            e.or_else
                         };
                         (Prec::Or, kw)
                     }
@@ -1734,21 +1994,29 @@ impl<'a> ProseEmitter<'a> {
             ExprNode::FieldAccess(obj, field) => {
                 if self.in_method && !ctx.in_fstring && matches!(&obj.node, ExprNode::Identifier(id) if id == "self") {
                     if is_my_reserved_word(field) {
-                        return (format!("me's {}", field), Prec::Call);
+                        return match e.possessive_mode {
+                            "apostrophe_s" => (format!("{}'s {}", e.me, field), Prec::Call),
+                            "word" => (format!("{} {} {}", e.me, e.possessive_word, field), Prec::Call),
+                            _ => (format!("{}.{}", e.me, field), Prec::Call),
+                        };
                     }
-                    return (format!("my {}", field), Prec::Call);
+                    return (format!("{} {}", e.my, field), Prec::Call);
                 }
                 let sub = ctx.method_recv();
                 if is_possessive_receiver(obj) {
                     let o = self.fmt_expr(obj, Prec::Call, sub);
-                    return (format!("{}'s {}", o, field), Prec::Call);
+                    return match e.possessive_mode {
+                        "apostrophe_s" => (format!("{}'s {}", o, field), Prec::Call),
+                        "word" => (format!("{} {} {}", o, e.possessive_word, field), Prec::Call),
+                        _ => (format!("{}.{}", o, field), Prec::Call),
+                    };
                 }
                 let o = self.fmt_expr(obj, Prec::Call, sub);
                 (format!("{}.{}", o, field), Prec::Call)
             }
             ExprNode::ListLiteral(items) => {
                 if items.is_empty() {
-                    return ("an empty list".to_string(), Prec::Atom);
+                    return (e.empty_list.to_string(), Prec::Atom);
                 }
                 let parts: Vec<String> = items
                     .iter()
@@ -1758,29 +2026,25 @@ impl<'a> ProseEmitter<'a> {
             }
             ExprNode::StructCreate(name, fields) => {
                 if fields.is_empty() {
-                    return (format!("a new {}", name), Prec::Atom);
+                    return (format!("{} {}", e.a_new, name), Prec::Atom);
                 }
                 let mut rendered = Vec::with_capacity(fields.len());
                 for (fname, fval) in fields {
                     let val_str = self.fmt_expr(fval, Prec::Lowest, ctx.struct_val());
-                    // Using `fname is fval` guarantees `looks_like_inline_field_at` always
-                    // succeeds in both `ernos` and `epc`, even when `fval` starts with prose!
-                    // Wrap `fval` in parens if it could contain an outer comma/and or nested struct.
                     let wrapped = if needs_struct_val_parens(fval) {
                         format!("({})", val_str)
                     } else {
                         val_str
                     };
-                    rendered.push(format!("{} is {}", fname, wrapped));
+                    rendered.push(format!("{} {} {}", fname, e.is, wrapped));
                 }
-                let joined = join_english_and(&rendered);
-                (format!("a new {} with {}", name, joined), Prec::Lowest)
+                let joined = self.join_and(&rendered);
+                (format!("{} {} {} {}", e.a_new, name, e.with, joined), Prec::Lowest)
             }
             ExprNode::EnumCreate(_enum_name, variant, args) => {
                 if args.is_empty() {
                     return (variant.clone(), Prec::Atom);
                 }
-                // `EnumCreate` uses `and` between multiple payload args (never `,`).
                 let arg_strs: Vec<String> = args
                     .iter()
                     .map(|a| {
@@ -1792,7 +2056,7 @@ impl<'a> ProseEmitter<'a> {
                         }
                     })
                     .collect();
-                (format!("{} with {}", variant, arg_strs.join(" and ")), Prec::Lowest)
+                (format!("{} {} {}", variant, e.with, arg_strs.join(&format!(" {} ", e.and))), Prec::Lowest)
             }
             ExprNode::MethodCall(obj, method, args) => {
                 if self.can_use_ask_method(obj, args, ctx) {
@@ -1814,63 +2078,61 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn fmt_call_expr(&self, name: &str, args: &[Expr], ctx: ExprCtx) -> (String, Prec) {
-        // 1. Reconstruct f-strings from `concat(..., ep_auto_to_string(...))` chains
-        //    so Float/Int/Str interpolation keeps exact `ep_auto_to_string` float dispatch!
+        let e = self.e();
         if name == "concat" || name == "ep_auto_to_string" {
             if let Some(fstr) = self.try_reconstruct_fstring(name, args) {
                 return (fstr, Prec::Atom);
             }
         }
 
-        // 2. Clean prose forms with identical AST / runtime semantics
         match (name, args) {
             ("create_list", []) if !ctx.inside_plus_zero => {
-                return ("an empty list".to_string(), Prec::Atom);
+                return (e.empty_list.to_string(), Prec::Atom);
             }
             ("create_map", []) if !ctx.inside_plus_zero => {
-                return ("an empty map".to_string(), Prec::Atom);
+                return (e.empty_map.to_string(), Prec::Atom);
             }
             ("get_list", [lst, idx]) if !ctx.inside_plus_zero && !ctx.in_method_recv => {
                 let l = self.fmt_call_operand(lst);
                 if matches!(idx.node, ExprNode::Integer(0)) {
-                    return (format!("the first item of {}", l), Prec::Unary);
+                    return (format!("{} {}", e.first_item_of, l), Prec::Unary);
                 }
                 let i = self.fmt_index_operand(idx);
-                return (format!("the item {} of {}", i, l), Prec::Unary);
+                return (format!("{} {} {} {}", e.item_prefix, i, e.of, l), Prec::Unary);
             }
             ("ep_list_last", [lst]) if !ctx.in_method_recv => {
-                return (format!("the last item of {}", self.fmt_call_operand(lst)), Prec::Unary);
+                return (format!("{} {}", e.last_item_of, self.fmt_call_operand(lst)), Prec::Unary);
             }
             ("ep_len", [x]) if !ctx.in_method_recv => {
-                return (format!("the length of {}", self.fmt_call_operand(x)), Prec::Unary);
+                return (format!("{} {}", e.length_of, self.fmt_call_operand(x)), Prec::Unary);
             }
             ("length_list", [x]) if !self.is_untyped_param_expr(x) && !ctx.inside_plus_zero && !ctx.in_method_recv => {
-                return (format!("the length of {}", self.fmt_call_operand(x)), Prec::Unary);
+                return (format!("{} {}", e.length_of, self.fmt_call_operand(x)), Prec::Unary);
             }
             ("string_length", [x]) if !self.is_untyped_param_expr(x) && !ctx.inside_plus_zero && !ctx.in_method_recv => {
-                return (format!("the length of {}", self.fmt_call_operand(x)), Prec::Unary);
+                return (format!("{} {}", e.length_of, self.fmt_call_operand(x)), Prec::Unary);
             }
             ("string_upper", [x]) if !ctx.in_method_recv => {
-                return (format!("the uppercase of {}", self.fmt_call_operand(x)), Prec::Unary);
+                return (format!("{} {}", e.uppercase_of, self.fmt_call_operand(x)), Prec::Unary);
             }
             ("string_lower", [x]) if !ctx.in_method_recv => {
-                return (format!("the lowercase of {}", self.fmt_call_operand(x)), Prec::Unary);
+                return (format!("{} {}", e.lowercase_of, self.fmt_call_operand(x)), Prec::Unary);
             }
             ("string_trim", [x]) if !ctx.in_method_recv => {
-                return (format!("the trimmed of {}", self.fmt_call_operand(x)), Prec::Unary);
+                return (format!("{} {}", e.trimmed_of, self.fmt_call_operand(x)), Prec::Unary);
             }
             ("read_file_content", [p]) if !ctx.in_method_recv => {
-                return (format!("read the file {}", self.fmt_call_operand(p)), Prec::Unary);
+                return (format!("{} {}", e.read_file, self.fmt_call_operand(p)), Prec::Unary);
             }
             ("string_contains", [haystack, needle]) => {
                 let h = self.fmt_expr(haystack, Prec::Sum, ExprCtx::normal());
                 let n = self.fmt_expr(needle, Prec::Sum, ExprCtx::normal());
-                return (format!("{} contains {}", h, n), Prec::Comparison);
+                return (format!("{} {} {}", h, e.contains, n), Prec::Comparison);
             }
             ("ep_join_text", [a, b]) => {
                 let l = self.fmt_expr(a, Prec::Sum, ExprCtx::normal());
                 let r = self.fmt_expr(b, Prec::Product, ExprCtx::normal());
-                return (format!("{} joined with {}", l, r), Prec::Sum);
+                return (format!("{} {} {}", l, e.joined_with, r), Prec::Sum);
             }
             ("concat", [a, b])
                 if !ctx.inside_plus_zero
@@ -1881,12 +2143,11 @@ impl<'a> ProseEmitter<'a> {
             {
                 let l = self.fmt_expr(a, Prec::Sum, ExprCtx::normal());
                 let r = self.fmt_expr(b, Prec::Product, ExprCtx::normal());
-                return (format!("{} joined with {}", l, r), Prec::Sum);
+                return (format!("{} {} {}", l, e.joined_with, r), Prec::Sum);
             }
             _ => {}
         }
 
-        // Default: standard function call `name(a1, a2)`
         let arg_strs: Vec<String> = args
             .iter()
             .map(|a| self.fmt_expr(a, Prec::Lowest, ctx.call_arg()))
@@ -1979,23 +2240,23 @@ impl<'a> ProseEmitter<'a> {
     }
 
     fn fmt_ask_method(&self, obj: &Expr, method: &str, args: &[Expr], capitalize: bool) -> String {
+        let e = self.e();
         let obj_str = if self.in_method && matches!(&obj.node, ExprNode::Identifier(id) if id == "self") {
-            "me".to_string()
+            e.me.to_string()
         } else {
             self.fmt_expr(obj, Prec::Call, ExprCtx::normal())
         };
-        let mut s = if capitalize {
-            format!("Ask {} to {}", obj_str, method)
-        } else {
-            format!("ask {} to {}", obj_str, method)
-        };
+        let ask_word = if capitalize { e.ask } else { e.ask_low };
+        let mut s = format!("{} {} {} {}", ask_word, obj_str, e.to_method, method);
         if !args.is_empty() {
-            s.push_str(" with ");
+            s.push(' ');
+            s.push_str(e.with);
+            s.push(' ');
             let arg_strs: Vec<String> = args
                 .iter()
                 .map(|a| self.fmt_expr(a, Prec::Comparison, ExprCtx::normal()))
                 .collect();
-            s.push_str(&arg_strs.join(" and "));
+            s.push_str(&arg_strs.join(&format!(" {} ", e.and)));
         }
         s
     }
@@ -2041,17 +2302,29 @@ impl Prec {
     }
 }
 
-fn fmt_prose_type(ty: &TypeAnnotation) -> String {
+fn fmt_prose_type_lang(ty: &TypeAnnotation, e: &EmitProfile) -> String {
     match ty {
-        TypeAnnotation::Int => "Number".to_string(),
-        TypeAnnotation::Float => "Decimal".to_string(),
-        TypeAnnotation::Bool => "Flag".to_string(),
-        TypeAnnotation::Str | TypeAnnotation::DynStr => "Text".to_string(),
-        TypeAnnotation::List => "List".to_string(),
+        TypeAnnotation::Int => e.type_int.to_string(),
+        TypeAnnotation::Float => e.type_float.to_string(),
+        TypeAnnotation::Bool => e.type_bool.to_string(),
+        TypeAnnotation::Str | TypeAnnotation::DynStr => e.type_str.to_string(),
+        TypeAnnotation::List => e.type_list.to_string(),
         TypeAnnotation::UserDefined(name) => name.clone(),
         TypeAnnotation::Generic(name, args) => {
-            let a: Vec<String> = args.iter().map(fmt_prose_type).collect();
-            format!("{} of {}", name, a.join(" and "))
+            let a: Vec<String> = args.iter().map(|t| fmt_prose_type_lang(t, e)).collect();
+            format!("{} {} {}", name, e.of, a.join(&format!(" {} ", e.and)))
+        }
+    }
+}
+
+fn join_lang_conj(items: &[String], comma: &str, conj: &str) -> String {
+    match items.len() {
+        0 => String::new(),
+        1 => items[0].clone(),
+        2 => format!("{} {} {}", items[0], conj, items[1]),
+        _ => {
+            let last = items.len() - 1;
+            format!("{}{}{} {}", items[..last].join(comma), comma, conj, items[last])
         }
     }
 }
@@ -2251,8 +2524,8 @@ fn is_valid_ident(s: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    crate::lexer::is_unicode_ident_start(first)
+        && chars.all(crate::lexer::is_unicode_ident_continue)
 }
 
 fn is_simple_inline_stmt(stmt: &Stmt) -> bool {
@@ -2341,24 +2614,6 @@ fn expr_structurally_equal(a: &Expr, b: &Expr) -> bool {
             f1 == f2 && expr_structurally_equal(o1, o2)
         }
         _ => false,
-    }
-}
-
-fn join_english_and(items: &[String]) -> String {
-    match items.len() {
-        0 => String::new(),
-        1 => items[0].clone(),
-        2 => format!("{} and {}", items[0], items[1]),
-        _ => format!("{}, and {}", items[..items.len() - 1].join(", "), items[items.len() - 1]),
-    }
-}
-
-fn join_english_or(items: &[String]) -> String {
-    match items.len() {
-        0 => String::new(),
-        1 => items[0].clone(),
-        2 => format!("{} or {}", items[0], items[1]),
-        _ => format!("{}, or {}", items[..items.len() - 1].join(", "), items[items.len() - 1]),
     }
 }
 

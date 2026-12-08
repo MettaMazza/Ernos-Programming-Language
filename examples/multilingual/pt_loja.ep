@@ -1,0 +1,41 @@
+Idioma: português.
+
+# Loja brasileira escrita em português com identificadores Unicode
+
+Estrutura Produto tem nome (Texto), preço (Número) e estoque (Número).
+
+Escolha ResultadoVenda pode ser Vendido com total (Número) ou Recusado com motivo (Texto).
+
+Para vender sobre Produto com quantidade (Número) retornando ResultadoVenda.
+Se quantidade é menor que 1, retornar Recusado com "quantidade deve ser pelo menos 1".
+Se quantidade é maior que meu estoque, retornar Recusado com "estoque insuficiente".
+Diminuir meu estoque por quantidade.
+Retornar Vendido com meu preço * quantidade.
+Fim.
+
+Para resumir com resultado (ResultadoVenda) retornando Texto.
+Verificar resultado.
+Quando Vendido com total, retornar f"Venda aprovada: {total} centavos".
+Quando Recusado com motivo, retornar f"Venda recusada: {motivo}".
+Fim.
+Retornar "desconhecido".
+Fim.
+
+Para começar.
+Dizer "=== Loja em Português ===".
+Seja pão_de_queijo igual a um novo Produto com nome é "Pão de Queijo", preço é 450 e estoque é 5.
+Seja pedidos igual a [2, 4, 0].
+Seja caixa igual a 0.
+
+Para cada quantidade em pedidos.
+Seja saída igual a pedir pão_de_queijo a vender com quantidade.
+Dizer resumir(saída).
+Verificar saída.
+Quando Vendido com total, aumentar caixa por total.
+Quando Recusado com motivo, dizer f"  (restam {pão_de_queijo.estoque} unidades)".
+Fim.
+Fim.
+
+Dizer f"Produto: {pão_de_queijo.nome}, restante: {pão_de_queijo.estoque}, caixa: {caixa} centavos".
+Retornar 0.
+Fim.

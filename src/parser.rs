@@ -962,7 +962,7 @@ impl Parser {
             None
         };
 
-        let name = if method_struct.is_none() && raw_name.eq_ignore_ascii_case("start") {
+        let name = if !self.in_method && method_struct.is_none() && raw_name.eq_ignore_ascii_case("start") {
             "main".to_string()
         } else {
             raw_name
@@ -1036,7 +1036,7 @@ impl Parser {
         }
 
         let prev_in_method = self.in_method;
-        self.in_method = method_struct.is_some();
+        self.in_method = prev_in_method || method_struct.is_some();
         let body_res = self.parse_clause_body(true, false);
         self.in_method = prev_in_method;
         let body = body_res?;
@@ -1340,7 +1340,11 @@ impl Parser {
                 continue;
             }
 
-            self.expect(Token::Define)?;
+            if self.peek() == &Token::Define || self.is_word("to") {
+                self.advance();
+            } else {
+                self.expect(Token::Define)?;
+            }
             let (method_name, _) = self.expect_identifier()?;
 
             let mut params = Vec::new();
@@ -1374,6 +1378,9 @@ impl Parser {
                 return_type = Some(self.parse_type_annotation()?);
             }
 
+            if matches!(self.peek(), Token::Period | Token::Colon) {
+                self.advance();
+            }
             method_signatures.push((method_name, params, return_type));
             self.skip_newlines();
         }
@@ -1404,11 +1411,29 @@ impl Parser {
                 continue;
             }
 
-            let func = match self.parse_function(false, None) {
-                Ok(f) => f,
-                Err(e) => {
-                    self.in_method = prev_in_method;
-                    return Err(e);
+            let func = if self.is_word("to") {
+                match self.parse_prose_to_def(false, None) {
+                    Ok(ProseTopDef::Func(f)) => f,
+                    Ok(ProseTopDef::Method(m)) => Function {
+                        name: m.name,
+                        params: m.params,
+                        return_type: m.return_type,
+                        body: m.body,
+                        is_async: false,
+                        doc_comment: m.doc_comment,
+                    },
+                    Err(e) => {
+                        self.in_method = prev_in_method;
+                        return Err(e);
+                    }
+                }
+            } else {
+                match self.parse_function(false, None) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        self.in_method = prev_in_method;
+                        return Err(e);
+                    }
                 }
             };
             methods.push(func);
@@ -2925,7 +2950,7 @@ impl Parser {
                                 self.in_condition = prev_in_cond;
                                 return Ok(Expr::with_span(ExprNode::ListLiteral(elems), span));
                             } else if let Token::Identifier(v) = self.peek().clone() {
-                                if v.chars().next().is_some_and(|c| c.is_uppercase())
+                                if v.chars().next().is_some_and(|c| c.is_uppercase() || (!c.is_ascii() && !c.is_lowercase()))
                                     && self.peek_at(1) != &Token::LeftParen
                                 {
                                     self.advance(); // consume variant name
@@ -3192,7 +3217,7 @@ impl Parser {
 
                 // Check if this is an enum variant creation: Name with args
                 if self.peek() == &Token::With {
-                    if name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
+                    if name.chars().next().map(|c| c.is_uppercase() || (!c.is_ascii() && !c.is_lowercase())).unwrap_or(false) {
                         self.advance(); // consume "with"
                         let mut args = Vec::new();
                         args.push(self.parse_expr(Precedence::Lowest)?);

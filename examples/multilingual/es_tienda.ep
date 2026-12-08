@@ -1,0 +1,41 @@
+Idioma: español.
+
+# Tienda de barrio escrita íntegramente en español (con identificadores Unicode)
+
+Estructura Artículo tiene nombre (Texto), precio (Número) y existencias (Número).
+
+Opción ResultadoVenta puede ser Vendida con total (Número) o Rechazada con motivo (Texto).
+
+Para vender sobre Artículo con cantidad (Número) devolviendo ResultadoVenta.
+Si cantidad es menor que 1, devolver Rechazada con "la cantidad debe ser al menos 1".
+Si cantidad es mayor que mi existencias, devolver Rechazada con "no hay suficientes existencias".
+Disminuir mi existencias por cantidad.
+Devolver Vendida con mi precio * cantidad.
+Fin.
+
+Para resumir con pedido (ResultadoVenta) devolviendo Texto.
+Verificar pedido.
+Cuando Vendida con total, devolver f"Venta completada: {total} céntimos".
+Cuando Rechazada con motivo, devolver f"Rechazada: {motivo}".
+Fin.
+Devolver "desconocido".
+Fin.
+
+Para empezar.
+Decir "=== Tienda en Español ===".
+Sea café igual a un nuevo Artículo con nombre es "Café de olla", precio es 320 y existencias es 5.
+Sea pedidos igual a [2, 4, 0].
+Sea recaudación igual a 0.
+
+Para cada cantidad en pedidos.
+Sea resultado igual a pedir café a vender con cantidad.
+Decir resumir(resultado).
+Verificar resultado.
+Cuando Vendida con total, aumentar recaudación por total.
+Cuando Rechazada con motivo, decir f"  (quedan {café.existencias} unidades)".
+Fin.
+Fin.
+
+Decir f"Producto: {café.nombre}, restantes: {café.existencias}, caja: {recaudación} céntimos".
+Devolver 0.
+Fin.

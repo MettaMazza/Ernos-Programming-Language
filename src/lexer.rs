@@ -21,6 +21,35 @@ enum RawToken {
     DocComment(String),
 }
 
+pub fn is_unicode_combining_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{0610}'..='\u{061A}'
+            | '\u{0640}'
+            | '\u{064B}'..='\u{065F}'
+            | '\u{0670}'
+            | '\u{06D6}'..='\u{06ED}'
+            | '\u{0900}'..='\u{0903}'
+            | '\u{093A}'..='\u{094F}'
+            | '\u{0951}'..='\u{0957}'
+            | '\u{0962}'..='\u{0963}'
+            | '\u{0981}'..='\u{0983}'
+            | '\u{09BC}'..='\u{09CD}'
+            | '\u{3099}'..='\u{309A}'
+            | '\u{30FC}'
+            | '\u{200C}'..='\u{200D}'
+    )
+}
+
+pub fn is_unicode_ident_start(c: char) -> bool {
+    c == '_' || c.is_alphabetic()
+}
+
+pub fn is_unicode_ident_continue(c: char) -> bool {
+    c == '_' || c.is_alphanumeric() || is_unicode_combining_mark(c)
+}
+
 pub struct Lexer<'a> {
     _input: &'a str,
     chars: Vec<char>,
@@ -31,9 +60,14 @@ pub struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     pub fn new(input: &'a str) -> Self {
+        Self::new_with_lang(input, None)
+    }
+
+    pub fn new_with_lang(input: &'a str, lang_override: Option<&str>) -> Self {
+        let (normalized, _lang) = crate::i18n::normalize_source(input, lang_override);
         Self {
             _input: input,
-            chars: input.chars().collect(),
+            chars: normalized.chars().collect(),
             pos: 0,
             line: 1,
             col: 1,
@@ -179,10 +213,10 @@ impl<'a> Lexer<'a> {
                     })?;
                     raw_tokens.push((RawToken::Number(val), span));
                 }
-            } else if c.is_alphabetic() || c == '_' {
+            } else if is_unicode_ident_start(c) {
                 let mut s = String::new();
                 while let Some(ch) = self.peek() {
-                    if ch.is_alphanumeric() || ch == '_' {
+                    if is_unicode_ident_continue(ch) {
                         s.push(ch);
                         self.advance();
                     } else {

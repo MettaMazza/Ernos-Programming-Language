@@ -189,11 +189,42 @@ define string_concat with s1 and s2:
     set res to string_from_list(lst)
     return res
 
+# Deterministically encode any non-ASCII UTF-8 identifier as a valid C identifier
+# (`ep_u_<utf8_hex>`), leaving pure-ASCII names completely unchanged.
+define cg_mangle_unicode with name:
+    set n to string_concat(name and "")
+    set nlen to string_length(n)
+    set has_non_ascii to 0
+    set mi to 0
+    repeat while mi < nlen:
+        if get_character(n and mi) >= 128:
+            set has_non_ascii to 1
+            break
+        set mi to mi + 1
+    if has_non_ascii == 0:
+        return n
+    set hex_digits to "0123456789abcdef"
+    set bytes to create_list()
+    set ok0 to append_list(bytes and 101) # 'e'
+    set ok1 to append_list(bytes and 112) # 'p'
+    set ok2 to append_list(bytes and 95)  # '_'
+    set ok3 to append_list(bytes and 117) # 'u'
+    set ok4 to append_list(bytes and 95)  # '_'
+    set mi to 0
+    repeat while mi < nlen:
+        set bv to get_character(n and mi)
+        set hi to bv / 16
+        set lo to bv modulo 16
+        set okh to append_list(bytes and get_character(hex_digits and hi))
+        set okl to append_list(bytes and get_character(hex_digits and lo))
+        set mi to mi + 1
+    return string_from_list(bytes)
+
 # Map an ErnosPlain name to a legal, non-colliding C identifier. C keywords and
 # common libc clashes are prefixed with ep_ (mirrors the Rust sanitize_c_name);
 # `main` maps to `_main`. Must be applied consistently at definitions AND calls.
 define cg_sanitize_name with name:
-    set n to string_concat(name and "")
+    set n to cg_mangle_unicode(name)
     if "main" equals n:
         return "_main"
     set kws to create_list()
@@ -2098,7 +2129,7 @@ define gen_statement with state and stmt and var_keys and var_values:
                         set line to string_concat(line and "LL) {\n")
                     else: # enum variant pattern -> tag comparison
                         set line to string_concat(line and " (((long long*)_match_val)[0] == EP_TAG_")
-                        set line to string_concat(line and vname)
+                        set line to string_concat(line and cg_mangle_unicode(vname))
                         set line to string_concat(line and ") {\n")
             set ok to emit(state and line)
             # Extract bindings
@@ -2264,7 +2295,7 @@ define gen_expr with state and expr and var_keys and var_values:
         if map_contains_key(var_keys and name) == 0:
             if map_contains_key(get_list(state and 12) and name) == 1:
                 set eres to "({ long long* _v = (long long*)calloc(1, sizeof(long long)); _v[0] = EP_TAG_"
-                set eres to string_concat(eres and name)
+                set eres to string_concat(eres and cg_mangle_unicode(name))
                 set eres to string_concat(eres and "; ep_gc_register_fields(_v, EP_OBJ_ENUM, 0); (long long)_v; })")
                 return eres
         # A bare function name used as a value (HOF argument, `set f to double`)
@@ -2897,7 +2928,7 @@ define gen_expr with state and expr and var_keys and var_values:
         set res to string_concat(res and ", sizeof(long long)); _v_")
         set res to string_concat(res and eids)
         set res to string_concat(res and "[0] = EP_TAG_")
-        set res to string_concat(res and variant_name)
+        set res to string_concat(res and cg_mangle_unicode(variant_name))
         set res to string_concat(res and "; ep_gc_register_fields(_v_")
         set res to string_concat(res and eids)
         set res to string_concat(res and ", EP_OBJ_ENUM, ")
@@ -2978,7 +3009,7 @@ define gen_expr with state and expr and var_keys and var_values:
         set r to string_concat(r and "; if (((long long*)")
         set r to string_concat(r and tv)
         set r to string_concat(r and ")[0] != EP_TAG_")
-        set r to string_concat(r and ok_variant)
+        set r to string_concat(r and cg_mangle_unicode(ok_variant))
         set r to string_concat(r and ") { ret_val = ")
         set r to string_concat(r and tv)
         set r to string_concat(r and "; goto L_cleanup; } ((long long*)")
@@ -4043,7 +4074,7 @@ define generate_c with program and is_test_mode:
             repeat while ts_idx < ts_len:
                 set tname to get_list(tag_slots and ts_idx)
                 set line to "#define EP_TAG_"
-                set line to string_concat(line and tname)
+                set line to string_concat(line and cg_mangle_unicode(tname))
                 set line to string_concat(line and " ")
                 set line to string_concat(line and cg_int_to_str(ts_idx))
                 set line to string_concat(line and "\n")

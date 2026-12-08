@@ -1,0 +1,1116 @@
+# ErnosPlain Self-Hosted Multilingual Normalizer
+# Mirrors src/i18n.rs using the shared generated rule tables in ep_i18n_tables.ep.
+# Supports all 10 major world languages: en, es, zh, hi, pt, fr, ar, de, ja, ru.
+# All lists are strictly homogeneous to satisfy ep_check's list-homogeneity pass.
+
+import "ep_i18n_tables"
+
+# Safe byte-exact string equality for dynamic list-extracted strings.
+define i18n_str_eq with a and b:
+    set la to string_length(a)
+    set lb to string_length(b)
+    if la != lb:
+        return 0
+    set i to 0
+    repeat while i < la:
+        if get_character(a and i) != get_character(b and i):
+            return 0
+        set i to i + 1
+    return 1
+
+# UTF-8 lowercase covering ASCII, Latin-1 Supplement (es/pt/fr/de), and Cyrillic (ru).
+define i18n_utf8_lower with s:
+    set slen to string_length(s)
+    set out to create_list()
+    set i to 0
+    repeat while i < slen:
+        set b1 to get_character(s and i)
+        if b1 >= 65 && b1 <= 90:
+            set ok to append_list(out and b1 + 32)
+            set i to i + 1
+        else:
+            if b1 == 195 && i + 1 < slen: # 0xC3 Latin-1 Supplement
+                set b2 to get_character(s and i + 1)
+                if (b2 >= 128 && b2 <= 150) || (b2 >= 152 && b2 <= 158):
+                    set ok1 to append_list(out and 195)
+                    set ok2 to append_list(out and b2 + 32)
+                else:
+                    set ok1 to append_list(out and b1)
+                    set ok2 to append_list(out and b2)
+                set i to i + 2
+            else:
+                if b1 == 208 && i + 1 < slen: # 0xD0 Cyrillic uppercase
+                    set b2 to get_character(s and i + 1)
+                    if b2 == 129: # Ё -> ё (0xD1 0x91)
+                        set ok1 to append_list(out and 209)
+                        set ok2 to append_list(out and 145)
+                    else:
+                        if b2 >= 144 && b2 <= 159: # А..П -> а..п (0xD0 0xB0..0xBF)
+                            set ok1 to append_list(out and 208)
+                            set ok2 to append_list(out and b2 + 32)
+                        else:
+                            if b2 >= 160 && b2 <= 175: # Р..Я -> р..я (0xD1 0x80..0x8F)
+                                set ok1 to append_list(out and 209)
+                                set ok2 to append_list(out and b2 - 32)
+                            else:
+                                set ok1 to append_list(out and b1)
+                                set ok2 to append_list(out and b2)
+                    set i to i + 2
+                else:
+                    set ok to append_list(out and b1)
+                    set i to i + 1
+    return string_from_list(out)
+
+define i18n_lowercase_ascii_first with s:
+    set slen to string_length(s)
+    if slen == 0:
+        return s
+    set b0 to get_character(s and 0)
+    if b0 >= 65 && b0 <= 90:
+        set first_l to create_list()
+        set ok to append_list(first_l and b0 + 32)
+        return string_concat(string_from_list(first_l) and substring(s and 1 and slen - 1))
+    return s
+
+define i18n_strip_trailing_punct with raw:
+    set s to string_trim(raw)
+    set looping to 1
+    repeat while looping == 1:
+        set n to string_length(s)
+        if n == 0:
+            set looping to 0
+        else:
+            set last to get_character(s and n - 1)
+            if last == 46 || last == 59: # '.' or ';'
+                set s to string_trim(substring(s and 0 and n - 1))
+            else:
+                if n >= 3 && get_character(s and n - 3) == 227 && get_character(s and n - 2) == 128 && get_character(s and n - 1) == 130: # '。'
+                    set s to string_trim(substring(s and 0 and n - 3))
+                else:
+                    if n >= 3 && get_character(s and n - 3) == 224 && get_character(s and n - 2) == 165 && get_character(s and n - 1) == 164: # '।'
+                        set s to string_trim(substring(s and 0 and n - 3))
+                    else:
+                        if n >= 3 && get_character(s and n - 3) == 239 && get_character(s and n - 2) == 188 && get_character(s and n - 1) == 155: # '；'
+                            set s to string_trim(substring(s and 0 and n - 3))
+                        else:
+                            set looping to 0
+    return s
+
+# Find ':' (58) or fullwidth '：' (0xEF 0xBC 0x9A); returns homogeneous Int list [pos, delim_len]
+define i18n_find_colon with s:
+    set n to string_length(s)
+    set i to 0
+    set res to create_list()
+    repeat while i < n:
+        set b to get_character(s and i)
+        if b == 58:
+            set ok1 to append_list(res and i)
+            set ok2 to append_list(res and 1)
+            return res
+        if b == 239 && i + 2 < n && get_character(s and i + 1) == 188 && get_character(s and i + 2) == 154:
+            set ok1 to append_list(res and i)
+            set ok2 to append_list(res and 3)
+            return res
+        set i to i + 1
+    set ok1 to append_list(res and 0 - 1)
+    set ok2 to append_list(res and 0)
+    return res
+
+# Split source into lines (List of Str)
+define i18n_split_lines with source:
+    set lines to create_list()
+    set n to string_length(source)
+    set start to 0
+    set i to 0
+    repeat while i < n:
+        if get_character(source and i) == 10:
+            set ln to substring(source and start and i - start)
+            set ok to append_list(lines and ln)
+            set start to i + 1
+        set i to i + 1
+    set last_ln to substring(source and start and n - start)
+    set ok to append_list(lines and last_ln)
+    return lines
+
+# Returns detected header lang code (Str, "" if none).
+define i18n_detect_header_lang with lines:
+    set nlines to length_list(lines)
+    set idx to 0
+    repeat while idx < nlines:
+        set trimmed to string_trim(get_list(lines and idx))
+        if string_length(trimmed) == 0:
+            set idx to idx + 1
+        else:
+            if get_character(trimmed and 0) == 35: # '#'
+                set rest to string_trim(substring(trimmed and 1 and string_length(trimmed) - 1))
+                set cp to i18n_find_colon(rest)
+                set cpos to get_list(cp and 0)
+                set clen to get_list(cp and 1)
+                if cpos > 0:
+                    set lhs to i18n_utf8_lower(string_trim(substring(rest and 0 and cpos)))
+                    if lhs equals "lang" || lhs equals "language" || i18n_is_header_prefix(lhs) == 1:
+                        set rhs to i18n_strip_trailing_punct(substring(rest and cpos + clen and string_length(rest) - (cpos + clen)))
+                        set code to i18n_resolve_lang_code(i18n_utf8_lower(rhs))
+                        if string_length(code) > 0:
+                            return code
+                if idx >= 4:
+                    return ""
+                set idx to idx + 1
+            else:
+                set cp to i18n_find_colon(trimmed)
+                set cpos to get_list(cp and 0)
+                set clen to get_list(cp and 1)
+                if cpos > 0:
+                    set lhs to i18n_utf8_lower(string_trim(substring(trimmed and 0 and cpos)))
+                    if i18n_is_header_prefix(lhs) == 1:
+                        set rhs to i18n_strip_trailing_punct(substring(trimmed and cpos + clen and string_length(trimmed) - (cpos + clen)))
+                        set code to i18n_resolve_lang_code(i18n_utf8_lower(rhs))
+                        if string_length(code) > 0:
+                            return code
+                return ""
+    return ""
+
+# Returns 0-based line index of natural header to comment out, or -1 if none.
+define i18n_detect_header_strip_idx with lines:
+    set nlines to length_list(lines)
+    set idx to 0
+    repeat while idx < nlines:
+        set trimmed to string_trim(get_list(lines and idx))
+        if string_length(trimmed) == 0:
+            set idx to idx + 1
+        else:
+            if get_character(trimmed and 0) == 35:
+                if idx >= 4:
+                    return 0 - 1
+                set idx to idx + 1
+            else:
+                set cp to i18n_find_colon(trimmed)
+                set cpos to get_list(cp and 0)
+                set clen to get_list(cp and 1)
+                if cpos > 0:
+                    set lhs to i18n_utf8_lower(string_trim(substring(trimmed and 0 and cpos)))
+                    if i18n_is_header_prefix(lhs) == 1:
+                        set rhs to i18n_strip_trailing_punct(substring(trimmed and cpos + clen and string_length(trimmed) - (cpos + clen)))
+                        set code to i18n_resolve_lang_code(i18n_utf8_lower(rhs))
+                        if string_length(code) > 0:
+                            return idx
+                return 0 - 1
+    return 0 - 1
+
+# Zero-header non-Latin script auto-detection outside comments and strings.
+define i18n_detect_script with source:
+    set n to string_length(source)
+    set i to 0
+    set has_han to 0
+    set has_deva to 0
+    set has_arabic to 0
+    set has_cyrillic to 0
+    repeat while i < n:
+        set b to get_character(source and i)
+        if b == 35: # '#' comment
+            repeat while i < n && get_character(source and i) != 10:
+                set i to i + 1
+        else:
+            if b == 34: # '"' string literal
+                if i + 2 < n && get_character(source and i + 1) == 34 && get_character(source and i + 2) == 34:
+                    set i to i + 3
+                    set sloop to 1
+                    repeat while i + 2 < n && sloop == 1:
+                        if get_character(source and i) == 34 && get_character(source and i + 1) == 34 && get_character(source and i + 2) == 34:
+                            set i to i + 3
+                            set sloop to 0
+                        else:
+                            set i to i + 1
+                else:
+                    set i to i + 1
+                    set sloop to 1
+                    repeat while i < n && sloop == 1:
+                        set sb to get_character(source and i)
+                        if sb == 92:
+                            set i to i + 2
+                        else:
+                            if sb == 34:
+                                set i to i + 1
+                                set sloop to 0
+                            else:
+                                set i to i + 1
+            else:
+                if b >= 128:
+                    # Japanese Hiragana/Katakana: 0xE3 (0x81|0x82|0x83)
+                    if b == 227 && i + 2 < n:
+                        set b2 to get_character(source and i + 1)
+                        if b2 == 129 || b2 == 130 || b2 == 131:
+                            return "ja"
+                    # Devanagari (Hindi): 0xE0 (0xA4|0xA5)
+                    if b == 224 && i + 2 < n:
+                        set b2 to get_character(source and i + 1)
+                        if b2 == 164 || b2 == 165:
+                            set has_deva to 1
+                    # Arabic: 0xD8..0xDB
+                    if b >= 216 && b <= 219 && i + 1 < n:
+                        set has_arabic to 1
+                    # Cyrillic (Russian): 0xD0..0xD3
+                    if b >= 208 && b <= 211 && i + 1 < n:
+                        set has_cyrillic to 1
+                    # CJK Han (Chinese): 0xE4..0xE9
+                    if b >= 228 && b <= 233 && i + 2 < n:
+                        set has_han to 1
+                set i to i + 1
+    if has_deva == 1:
+        return "hi"
+    if has_arabic == 1:
+        return "ar"
+    if has_cyrillic == 1:
+        return "ru"
+    if has_han == 1:
+        return "zh"
+    return "en"
+
+# Check localized punctuation/space/digit at byte position i in line.
+# Returns homogeneous Int list [kind, ascii_byte_or_0, byte_len]
+# kind: 0=none, 1=space, 2=punct, 3=digit, 4=period_punct
+define i18n_match_utf8_special with line and i and n:
+    set res to create_list()
+    set b1 to get_character(line and i)
+    if b1 < 128:
+        set ok1 to append_list(res and 0)
+        set ok2 to append_list(res and 0)
+        set ok3 to append_list(res and 0)
+        return res
+    if i + 1 < n:
+        set b2 to get_character(line and i + 1)
+        if b1 == 194 && b2 == 160: # NBSP
+            set ok1 to append_list(res and 1)
+            set ok2 to append_list(res and 32)
+            set ok3 to append_list(res and 2)
+            return res
+        if b1 == 216 && b2 == 140: # Arabic comma '،'
+            set ok1 to append_list(res and 2)
+            set ok2 to append_list(res and 44)
+            set ok3 to append_list(res and 2)
+            return res
+        if b1 == 216 && b2 == 155: # Arabic semicolon '؛'
+            set ok1 to append_list(res and 2)
+            set ok2 to append_list(res and 59)
+            set ok3 to append_list(res and 2)
+            return res
+        if b1 == 217 && b2 >= 160 && b2 <= 169: # Arabic-Indic digits ٠..٩
+            set ok1 to append_list(res and 3)
+            set ok2 to append_list(res and 48 + (b2 - 160))
+            set ok3 to append_list(res and 2)
+            return res
+    if i + 2 < n:
+        set b2 to get_character(line and i + 1)
+        set b3 to get_character(line and i + 2)
+        if b1 == 227 && b2 == 128:
+            if b3 == 128: # '　'
+                set ok1 to append_list(res and 1)
+                set ok2 to append_list(res and 32)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 == 129: # '、'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 44)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 == 130: # '。'
+                set ok1 to append_list(res and 4)
+                set ok2 to append_list(res and 46)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 == 144: # '【'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 91)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 == 145: # '】'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 93)
+                set ok3 to append_list(res and 3)
+                return res
+        if b1 == 224 && b2 == 165:
+            if b3 == 164: # '।'
+                set ok1 to append_list(res and 4)
+                set ok2 to append_list(res and 46)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 >= 166 && b3 <= 175: # Devanagari digits ०..९
+                set ok1 to append_list(res and 3)
+                set ok2 to append_list(res and 48 + (b3 - 166))
+                set ok3 to append_list(res and 3)
+                return res
+        if b1 == 239 && b2 == 188:
+            if b3 == 136: # '（'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 40)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 == 137: # '）'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 41)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 == 140: # '，'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 44)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 == 154: # '：'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 58)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 == 155: # '；'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 59)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 == 187: # '［'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 91)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 == 189: # '］'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 93)
+                set ok3 to append_list(res and 3)
+                return res
+            if b3 >= 144 && b3 <= 153: # Fullwidth digits ０..９
+                set ok1 to append_list(res and 3)
+                set ok2 to append_list(res and 48 + (b3 - 144))
+                set ok3 to append_list(res and 3)
+                return res
+    set ok1 to append_list(res and 0)
+    set ok2 to append_list(res and 0)
+    set ok3 to append_list(res and 0)
+    return res
+
+define i18n_is_ascii_ident_start with b:
+    if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95:
+        return 1
+    return 0
+
+define i18n_is_ascii_ident_cont with b:
+    if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95:
+        return 1
+    return 0
+
+define i18n_byte_to_str with b:
+    set l to create_list()
+    set ok to append_list(l and b)
+    return string_from_list(l)
+
+define i18n_join with parts:
+    set bytes to create_list()
+    set pn to length_list(parts)
+    set pi to 0
+    repeat while pi < pn:
+        set s to get_list(parts and pi)
+        set slen to string_length(s)
+        set si to 0
+        repeat while si < slen:
+            set ok to append_list(bytes and get_character(s and si))
+            set si to si + 1
+        set pi to pi + 1
+    return string_from_list(bytes)
+
+define i18n_count_triple_quotes with line:
+    set n to string_length(line)
+    set i to 0
+    set cnt to 0
+    repeat while i + 2 < n:
+        if get_character(line and i) == 92:
+            set i to i + 2
+        else:
+            if get_character(line and i) == 34 && get_character(line and i + 1) == 34 && get_character(line and i + 2) == 34:
+                set cnt to cnt + 1
+                set i to i + 3
+            else:
+                set i to i + 1
+    return cnt
+
+# Populate parallel homogeneous lists chunk_kinds (Int) and chunk_texts (Str).
+# Kind codes: 1=Space, 2=Word, 3=Number, 4=StringLit, 5=Punct, 6=Comment, 7=PossessiveApos
+# Returns ended_triple (0 or 1).
+define i18n_chunk_line with line and chunk_kinds and chunk_texts and bucket_map and bucket_lists and is_cased and expr_only:
+    set n to string_length(line)
+    set i to 0
+    set ended_triple to 0
+
+    if expr_only == 0:
+        set lb to create_list()
+        set lloop to 1
+        repeat while i < n && lloop == 1:
+            set b to get_character(line and i)
+            if b == 32:
+                set ok to append_list(lb and " ")
+                set i to i + 1
+            else:
+                if b == 9:
+                    set ok to append_list(lb and "\t")
+                    set i to i + 1
+                else:
+                    set spm to i18n_match_utf8_special(line and i and n)
+                    if get_list(spm and 0) == 1:
+                        set ok to append_list(lb and " ")
+                        set i to i + get_list(spm and 2)
+                    else:
+                        set lloop to 0
+        set lead_s to i18n_join(lb)
+        if string_length(lead_s) > 0:
+            set okk to append_list(chunk_kinds and 1)
+            set okt to append_list(chunk_texts and lead_s)
+
+    repeat while i < n:
+        set b to get_character(line and i)
+        if b == 32 || b == 9:
+            set sb to create_list()
+            set sloop to 1
+            repeat while i < n && sloop == 1:
+                set cb to get_character(line and i)
+                if cb == 32 || cb == 9:
+                    set ok to append_list(sb and " ")
+                    set i to i + 1
+                else:
+                    set spm to i18n_match_utf8_special(line and i and n)
+                    if get_list(spm and 0) == 1:
+                        set ok to append_list(sb and " ")
+                        set i to i + get_list(spm and 2)
+                    else:
+                        set sloop to 0
+            set okk to append_list(chunk_kinds and 1)
+            set okt to append_list(chunk_texts and i18n_join(sb))
+        else:
+            if b == 35 && expr_only == 0: # '#'
+                set okk to append_list(chunk_kinds and 6)
+                set okt to append_list(chunk_texts and substring(line and i and n - i))
+                set i to n
+            else:
+                if b == 34: # '"'
+                    set is_fs to 0
+                    set clen to length_list(chunk_kinds)
+                    if clen > 0:
+                        if get_list(chunk_kinds and clen - 1) == 2 && "f" equals get_list(chunk_texts and clen - 1):
+                            set is_fs to 1
+                    if expr_only == 0 && i + 2 < n && get_character(line and i + 1) == 34 && get_character(line and i + 2) == 34:
+                        set tstart to i
+                        set i to i + 3
+                        set closed to 0
+                        repeat while i < n && closed == 0:
+                            if get_character(line and i) == 92 && i + 1 < n:
+                                set i to i + 2
+                            else:
+                                if i + 2 < n && get_character(line and i) == 34 && get_character(line and i + 1) == 34 && get_character(line and i + 2) == 34:
+                                    set i to i + 3
+                                    set closed to 1
+                                else:
+                                    set i to i + 1
+                        if closed == 0:
+                            set ended_triple to 1
+                        set okk to append_list(chunk_kinds and 4)
+                        set okt to append_list(chunk_texts and substring(line and tstart and i - tstart))
+                    else:
+                        set stb to create_list()
+                        set ok0 to append_list(stb and "\"")
+                        set i to i + 1
+                        set sloop to 1
+                        repeat while i < n && sloop == 1:
+                            set sb to get_character(line and i)
+                            if sb == 92 && i + 1 < n:
+                                set ok1 to append_list(stb and substring(line and i and 2))
+                                set i to i + 2
+                            else:
+                                if sb == 34:
+                                    set ok1 to append_list(stb and "\"")
+                                    set i to i + 1
+                                    set sloop to 0
+                                else:
+                                    if is_fs == 1 && sb == 123: # '{'
+                                        set ok1 to append_list(stb and "{")
+                                        set i to i + 1
+                                        set depth to 1
+                                        set eb to create_list()
+                                        repeat while i < n && depth > 0:
+                                            set ec to get_character(line and i)
+                                            if ec == 34:
+                                                set okq to append_list(eb and "\"")
+                                                set i to i + 1
+                                                set qloop to 1
+                                                repeat while i < n && qloop == 1:
+                                                    set qc to get_character(line and i)
+                                                    if qc == 92 && i + 1 < n:
+                                                        set okq2 to append_list(eb and substring(line and i and 2))
+                                                        set i to i + 2
+                                                    else:
+                                                        set okq2 to append_list(eb and substring(line and i and 1))
+                                                        set i to i + 1
+                                                        if qc == 34:
+                                                            set qloop to 0
+                                            else:
+                                                if ec == 123:
+                                                    set depth to depth + 1
+                                                    set oke to append_list(eb and "{")
+                                                    set i to i + 1
+                                                else:
+                                                    if ec == 125:
+                                                        set depth to depth - 1
+                                                        if depth == 0:
+                                                            set i to i + 1
+                                                        else:
+                                                            set oke to append_list(eb and "}")
+                                                            set i to i + 1
+                                                    else:
+                                                        set oke to append_list(eb and substring(line and i and 1))
+                                                        set i to i + 1
+                                        set expr_s to i18n_join(eb)
+                                        set norm_e to i18n_normalize_expr_fragment(expr_s and bucket_map and bucket_lists and is_cased)
+                                        set okne to append_list(stb and norm_e)
+                                        set okrb to append_list(stb and "}")
+                                    else:
+                                        set okch to append_list(stb and substring(line and i and 1))
+                                        set i to i + 1
+                        set okk to append_list(chunk_kinds and 4)
+                        set okt to append_list(chunk_texts and i18n_join(stb))
+                else:
+                    if b == 39 && i + 1 < n && get_character(line and i + 1) == 115:
+                        set okk to append_list(chunk_kinds and 7)
+                        set okt to append_list(chunk_texts and "'s")
+                        set i to i + 2
+                    else:
+                        set spm to i18n_match_utf8_special(line and i and n)
+                        set spk to get_list(spm and 0)
+                        if spk == 1:
+                            set okk to append_list(chunk_kinds and 1)
+                            set okt to append_list(chunk_texts and " ")
+                            set i to i + get_list(spm and 2)
+                        else:
+                            if spk == 2 || spk == 4:
+                                set ps to i18n_byte_to_str(get_list(spm and 1))
+                                set okk to append_list(chunk_kinds and 5)
+                                set okt to append_list(chunk_texts and ps)
+                                set i to i + get_list(spm and 2)
+                                if spk == 4 && i < n:
+                                    set nxt to get_character(line and i)
+                                    if nxt != 32 && nxt != 9 && nxt != 35:
+                                        set oksp1 to append_list(chunk_kinds and 1)
+                                        set oksp2 to append_list(chunk_texts and " ")
+                            else:
+                                if (b >= 48 && b <= 57) || spk == 3:
+                                    set nb to create_list()
+                                    set nloop to 1
+                                    repeat while i < n && nloop == 1:
+                                        set cb to get_character(line and i)
+                                        if cb >= 48 && cb <= 57:
+                                            set okn to append_list(nb and substring(line and i and 1))
+                                            set i to i + 1
+                                        else:
+                                            set dpm to i18n_match_utf8_special(line and i and n)
+                                            if get_list(dpm and 0) == 3:
+                                                set okn to append_list(nb and i18n_byte_to_str(get_list(dpm and 1)))
+                                                set i to i + get_list(dpm and 2)
+                                            else:
+                                                set nloop to 0
+                                    set okk to append_list(chunk_kinds and 3)
+                                    set okt to append_list(chunk_texts and i18n_join(nb))
+                                else:
+                                    if i18n_is_ascii_ident_start(b) == 1 || b >= 128:
+                                        set wstart to i
+                                        set wloop to 1
+                                        repeat while i < n && wloop == 1:
+                                            set cb to get_character(line and i)
+                                            if i18n_is_ascii_ident_cont(cb) == 1:
+                                                set i to i + 1
+                                            else:
+                                                if cb >= 128:
+                                                    set spc to i18n_match_utf8_special(line and i and n)
+                                                    if get_list(spc and 0) == 0:
+                                                        set i to i + 1
+                                                    else:
+                                                        set wloop to 0
+                                                else:
+                                                    set wloop to 0
+                                        set okk to append_list(chunk_kinds and 2)
+                                        set okt to append_list(chunk_texts and substring(line and wstart and i - wstart))
+                                    else:
+                                        set okk to append_list(chunk_kinds and 5)
+                                        set okt to append_list(chunk_texts and substring(line and i and 1))
+                                        set i to i + 1
+
+    return ended_triple
+
+define i18n_next_nonspace with chunk_kinds and idx:
+    set clen to length_list(chunk_kinds)
+    repeat while idx < clen:
+        if get_list(chunk_kinds and idx) != 1:
+            return idx
+        set idx to idx + 1
+    return 0 - 1
+
+define i18n_is_value_rep with rep:
+    if rep equals "yes" || rep equals "no" || rep equals "me" || rep equals "channel":
+        return 1
+    if rep equals "an empty list" || rep equals "an empty map" || rep equals "To start":
+        return 1
+    if rep equals "Number" || rep equals "Decimal" || rep equals "Text" || rep equals "Flag" || rep equals "List":
+        return 1
+    return 0
+
+define i18n_is_decl_intro with rep:
+    if rep equals "Let" || rep equals "Change" || rep equals "Increase" || rep equals "Decrease":
+        return 1
+    if rep equals "For each" || rep equals "To" || rep equals "Async To" || rep equals "define":
+        return 1
+    if rep equals "async define" || rep equals "external define" || rep equals "define trait":
+        return 1
+    if rep equals "implement" || rep equals "A" || rep equals "When":
+        return 1
+    return 0
+
+define i18n_is_sig_header with rep:
+    if rep equals "To" || rep equals "To start" || rep equals "Async To" || rep equals "define":
+        return 1
+    if rep equals "async define" || rep equals "external define" || rep equals "define trait" || rep equals "A":
+        return 1
+    return 0
+
+define i18n_is_inline_comma_stmt with rep:
+    if rep equals "If" || rep equals "Otherwise if" || rep equals "Otherwise" || rep equals "When":
+        return 1
+    if rep equals "Repeat" || rep equals "Repeat while" || rep equals "For each" || rep equals "To" || rep equals "To start" || rep equals "Async To":
+        return 1
+    return 0
+
+# Match space-separated words in pat_str against chunks starting at start_idx.
+# Returns end_idx (> 0) on match, or 0 on mismatch.
+define i18n_match_pat with chunk_kinds and chunk_texts and start_idx and pat_str and is_cased and exact_case:
+    set clen to length_list(chunk_kinds)
+    set plen to string_length(pat_str)
+    set ppos to 0
+    set cidx to start_idx
+    set wnum to 0
+    repeat while ppos < plen:
+        set wstart to ppos
+        repeat while ppos < plen && get_character(pat_str and ppos) != 32:
+            set ppos to ppos + 1
+        set expected to substring(pat_str and wstart and ppos - wstart)
+        if ppos < plen && get_character(pat_str and ppos) == 32:
+            set ppos to ppos + 1
+        if wnum > 0:
+            if cidx >= clen:
+                return 0
+            if get_list(chunk_kinds and cidx) != 1:
+                return 0
+            set cidx to cidx + 1
+        if cidx >= clen:
+            return 0
+        if get_list(chunk_kinds and cidx) != 2:
+            return 0
+        set cw to get_list(chunk_texts and cidx)
+        if is_cased == 1 && exact_case == 0:
+            set cw to i18n_utf8_lower(cw)
+        if i18n_str_eq(cw and expected) == 0:
+            return 0
+        set cidx to cidx + 1
+        set wnum to wnum + 1
+    return cidx
+
+define i18n_pat_word_count with pat_str:
+    set n to string_length(pat_str)
+    set cnt to 1
+    set i to 0
+    repeat while i < n:
+        if get_character(pat_str and i) == 32:
+            set cnt to cnt + 1
+        set i to i + 1
+    return cnt
+
+define i18n_rewrite_chunks with chunk_kinds and chunk_texts and bucket_map and bucket_lists and is_cased and expr_only:
+    set clen to length_list(chunk_kinds)
+    set parts to create_list()
+    set i to 0
+    set at_stmt_start to 1 - expr_only
+    set after_inline_comma to 0
+    set after_comma to 0
+    set prev_was_value to 0
+    set after_dot to 0
+    set expect_decl_name to 0
+    set in_let_var to 0
+    set just_saw_let_var to 0
+    set in_type_pos to 0
+    set in_sig_header to 0
+    set line_allows_inline_comma to 0
+    set paren_depth to 0
+    set bracket_depth to 0
+
+    repeat while i < clen:
+        set ck to get_list(chunk_kinds and i)
+        set ct to get_list(chunk_texts and i)
+
+        if ck == 1 || ck == 6: # Space or Comment
+            set ok to append_list(parts and ct)
+            set i to i + 1
+        else:
+            if ck == 3 || ck == 4: # Number or StringLit
+                set ok to append_list(parts and ct)
+                set at_stmt_start to 0
+                set after_inline_comma to 0
+                set after_comma to 0
+                set prev_was_value to 1
+                set after_dot to 0
+                set expect_decl_name to 0
+                set just_saw_let_var to 0
+                set in_type_pos to 0
+                set i to i + 1
+            else:
+                if ck == 7: # Possessive `'s`
+                    set ok to append_list(parts and "'s")
+                    set after_dot to 1
+                    set prev_was_value to 0
+                    set at_stmt_start to 0
+                    set after_inline_comma to 0
+                    set after_comma to 0
+                    set in_type_pos to 0
+                    set i to i + 1
+                else:
+                    if ck == 5: # Punct
+                        set ok to append_list(parts and ct)
+                        set after_comma to 0
+                        if ct equals ".":
+                            set is_per to 0
+                            if i + 1 >= clen:
+                                set is_per to 1
+                            else:
+                                set nk to get_list(chunk_kinds and i + 1)
+                                if nk == 1 || nk == 6:
+                                    set is_per to 1
+                            if is_per == 1:
+                                set at_stmt_start to 1 - expr_only
+                                set after_inline_comma to 0
+                                set prev_was_value to 0
+                                set after_dot to 0
+                                set expect_decl_name to 0
+                                set in_let_var to 0
+                                set just_saw_let_var to 0
+                                set in_type_pos to 0
+                                set in_sig_header to 0
+                                set line_allows_inline_comma to 0
+                            else:
+                                set after_dot to 1
+                                set prev_was_value to 0
+                                set at_stmt_start to 0
+                                set after_inline_comma to 0
+                                set in_type_pos to 0
+                        else:
+                            if ct equals ":" || ct equals ";":
+                                set at_stmt_start to 1 - expr_only
+                                set after_inline_comma to 0
+                                set prev_was_value to 0
+                                set after_dot to 0
+                                set expect_decl_name to 0
+                                set in_let_var to 0
+                                set just_saw_let_var to 0
+                                set in_type_pos to 0
+                                set in_sig_header to 0
+                                set line_allows_inline_comma to 0
+                            else:
+                                if ct equals "(":
+                                    set paren_depth to paren_depth + 1
+                                    set prev_was_value to 0
+                                    set after_dot to 0
+                                    set expect_decl_name to 0
+                                    if in_sig_header == 1:
+                                        set n1 to i18n_next_nonspace(chunk_kinds and i + 1)
+                                        if n1 >= 0 && get_list(chunk_kinds and n1) == 2:
+                                            set n2 to i18n_next_nonspace(chunk_kinds and n1 + 1)
+                                            if n2 >= 0 && get_list(chunk_kinds and n2) == 5 && ")" equals get_list(chunk_texts and n2):
+                                                set in_type_pos to 1
+                                else:
+                                    if ct equals ")":
+                                        if paren_depth > 0:
+                                            set paren_depth to paren_depth - 1
+                                        set prev_was_value to 1
+                                        set after_dot to 0
+                                        set in_type_pos to 0
+                                    else:
+                                        if ct equals "[":
+                                            set bracket_depth to bracket_depth + 1
+                                            set prev_was_value to 0
+                                            set after_dot to 0
+                                            set in_type_pos to 0
+                                        else:
+                                            if ct equals "]":
+                                                if bracket_depth > 0:
+                                                    set bracket_depth to bracket_depth - 1
+                                                set prev_was_value to 1
+                                                set after_dot to 0
+                                                set in_type_pos to 0
+                                            else:
+                                                if ct equals ",":
+                                                    set prev_was_value to 0
+                                                    set after_comma to 1
+                                                    set after_dot to 0
+                                                    set expect_decl_name to 0
+                                                    set in_type_pos to 0
+                                                    if expr_only == 0 && paren_depth == 0 && bracket_depth == 0 && line_allows_inline_comma == 1:
+                                                        set at_stmt_start to 1
+                                                        set after_inline_comma to 1
+                                                else:
+                                                    set at_stmt_start to 0
+                                                    set prev_was_value to 0
+                                                    set after_dot to 0
+                                                    set in_type_pos to 0
+                        set i to i + 1
+                    else:
+                        # ck == 2: Word
+                        if after_dot == 1:
+                            set ok to append_list(parts and ct)
+                            set after_dot to 0
+                            set after_comma to 0
+                            set prev_was_value to 1
+                            set at_stmt_start to 0
+                            set after_inline_comma to 0
+                            set expect_decl_name to 0
+                            set just_saw_let_var to 0
+                            set in_type_pos to 0
+                            set i to i + 1
+                        else:
+                            set is_f_prefix to 0
+                            if ct equals "f" && i + 1 < clen && get_list(chunk_kinds and i + 1) == 4:
+                                set is_f_prefix to 1
+                            if is_f_prefix == 1:
+                                set ok to append_list(parts and "f")
+                                set i to i + 1
+                            else:
+                                set imm_lparen to 0
+                                if i + 1 < clen && get_list(chunk_kinds and i + 1) == 5 && "(" equals get_list(chunk_texts and i + 1):
+                                    set imm_lparen to 1
+                                set next_is_word to 0
+                                set nns to i18n_next_nonspace(chunk_kinds and i + 1)
+                                if nns >= 0 && get_list(chunk_kinds and nns) == 2:
+                                    set next_is_word to 1
+
+                                set low_w to ct
+                                if is_cased == 1:
+                                    set low_w to i18n_utf8_lower(ct)
+
+                                set found_rule to 0
+                                set matched_rep to ""
+                                set matched_mode to ""
+                                set matched_end to 0
+
+                                set try_keys to create_list()
+                                if is_cased == 1 && i18n_str_eq(ct and low_w) == 0:
+                                    set okk1 to append_list(try_keys and ct)
+                                    set okk2 to append_list(try_keys and low_w)
+                                else:
+                                    set okk1 to append_list(try_keys and low_w)
+
+                                set ki to 0
+                                set klen to length_list(try_keys)
+                                repeat while ki < klen && found_rule == 0:
+                                    set key to get_list(try_keys and ki)
+                                    set bidx to map_get_val(bucket_map and key)
+                                    if bidx > 0:
+                                        set bucket to get_list(bucket_lists and bidx - 1)
+                                        set blen to length_list(bucket)
+                                        set bi to 0
+                                        repeat while bi < blen && found_rule == 0:
+                                            set entry to get_list(bucket and bi)
+                                            set pat_s to get_list(entry and 0)
+                                            set rep_s to get_list(entry and 1)
+                                            set rmode to get_list(entry and 2)
+                                            set wcnt to i18n_pat_word_count(pat_s)
+                                            set mode_ok to 0
+                                            if rmode equals "1": # Stmt
+                                                if at_stmt_start == 1:
+                                                    set bad_call to 0
+                                                    if imm_lparen == 1 && wcnt == 1:
+                                                        if not (rep_s equals "If" || rep_s equals "Say" || rep_s equals "Give back" || rep_s equals "Repeat"):
+                                                            set bad_call to 1
+                                                    if bad_call == 0:
+                                                        set mode_ok to 1
+                                            else:
+                                                if rmode equals "2": # Infix
+                                                    set infix_ok to prev_was_value
+                                                    if infix_ok == 0 && after_comma == 1 && paren_depth == 0 && bracket_depth == 0 && next_is_word == 1:
+                                                        if rep_s equals "and" || rep_s equals "or":
+                                                            set infix_ok to 1
+                                                    if infix_ok == 1 && expect_decl_name == 0 && imm_lparen == 0:
+                                                        set mode_ok to 1
+                                                else:
+                                                    if rmode equals "3": # Prefix
+                                                        if prev_was_value == 0 && expect_decl_name == 0:
+                                                            if not (imm_lparen == 1 && wcnt == 1 && not (rep_s equals "not")):
+                                                                set mode_ok to 1
+                                                    else:
+                                                        if rmode equals "6": # MyPrefix
+                                                            if prev_was_value == 0 && next_is_word == 1 && imm_lparen == 0:
+                                                                set mode_ok to 1
+                                                        else:
+                                                            if rmode equals "7": # Possessive
+                                                                if prev_was_value == 1 && expect_decl_name == 0 && next_is_word == 1:
+                                                                    set mode_ok to 1
+                                                            else:
+                                                                if rmode equals "5": # Type
+                                                                    if is_cased == 1:
+                                                                        if i18n_str_eq(ct and pat_s) == 1 && imm_lparen == 0:
+                                                                            set mode_ok to 1
+                                                                    else:
+                                                                        if in_type_pos == 1 && imm_lparen == 0:
+                                                                            set mode_ok to 1
+                                                                else:
+                                                                    if rmode equals "4": # Any
+                                                                        if expect_decl_name == 0 && imm_lparen == 0:
+                                                                            set mode_ok to 1
+                                            if mode_ok == 1:
+                                                set ex_case to 0
+                                                if rmode equals "5":
+                                                    set ex_case to 1
+                                                set end_i to i18n_match_pat(chunk_kinds and chunk_texts and i and pat_s and is_cased and ex_case)
+                                                if end_i > 0:
+                                                    set found_rule to 1
+                                                    set matched_rep to rep_s
+                                                    set matched_mode to rmode
+                                                    set matched_end to end_i
+                                            set bi to bi + 1
+                                    set ki to ki + 1
+
+                                if found_rule == 1:
+                                    if matched_mode equals "7": # Possessive `'s`
+                                        set plen_p to length_list(parts)
+                                        if plen_p > 0:
+                                            set last_p to get_list(parts and plen_p - 1)
+                                            if string_length(last_p) > 0 && get_character(last_p and 0) == 32:
+                                                set dummy to pop_list(parts)
+                                        set ok to append_list(parts and "'s")
+                                        set after_dot to 1
+                                        set prev_was_value to 0
+                                        set at_stmt_start to 0
+                                        set after_inline_comma to 0
+                                        set after_comma to 0
+                                        set expect_decl_name to 0
+                                        set just_saw_let_var to 0
+                                        set in_type_pos to 0
+                                        set i to matched_end
+                                    else:
+                                        set rep to matched_rep
+                                        if just_saw_let_var == 1 && (rep equals "is" || rep equals "equals"):
+                                            set rep to "be"
+                                        if after_inline_comma == 1 && matched_mode equals "1":
+                                            set ok to append_list(parts and i18n_lowercase_ascii_first(rep))
+                                        else:
+                                            set ok to append_list(parts and rep)
+                                        set was_stmt to at_stmt_start
+                                        set at_stmt_start to 0
+                                        set after_inline_comma to 0
+                                        set after_comma to 0
+                                        if matched_mode equals "6":
+                                            set after_dot to 1
+                                            set prev_was_value to 0
+                                            set expect_decl_name to 0
+                                        else:
+                                            set after_dot to 0
+                                            set prev_was_value to i18n_is_value_rep(rep)
+                                            set expect_decl_name to i18n_is_decl_intro(rep)
+                                        if was_stmt == 1 && rep equals "Let":
+                                            set in_let_var to 1
+                                            set just_saw_let_var to 0
+                                        else:
+                                            if rep equals "be" || rep equals "to":
+                                                set in_let_var to 0
+                                                set just_saw_let_var to 0
+                                            else:
+                                                set just_saw_let_var to 0
+                                        set in_type_pos to 0
+                                        if rep equals "returning" || rep equals "as":
+                                            set in_type_pos to 1
+                                        if was_stmt == 1 && i18n_is_sig_header(rep) == 1:
+                                            set in_sig_header to 1
+                                        if was_stmt == 1 && i18n_is_inline_comma_stmt(rep) == 1:
+                                            set line_allows_inline_comma to 1
+                                        set i to matched_end
+                                else:
+                                    set ok to append_list(parts and ct)
+                                    set at_stmt_start to 0
+                                    set after_inline_comma to 0
+                                    set after_comma to 0
+                                    set prev_was_value to 1
+                                    set after_dot to 0
+                                    set expect_decl_name to 0
+                                    if in_let_var == 1:
+                                        set just_saw_let_var to 1
+                                        set in_let_var to 0
+                                    else:
+                                        set just_saw_let_var to 0
+                                    set in_type_pos to 0
+                                    set i to i + 1
+
+    return i18n_join(parts)
+
+define i18n_normalize_expr_fragment with expr_s and bucket_map and bucket_lists and is_cased:
+    set ck to create_list()
+    set ct to create_list()
+    set dummy to i18n_chunk_line(expr_s and ck and ct and bucket_map and bucket_lists and is_cased and 1)
+    return i18n_rewrite_chunks(ck and ct and bucket_map and bucket_lists and is_cased and 1)
+
+# Main entry point for self-hosted epc: normalize multilingual ErnosPlain source to English.
+# Pass lang_override == "" for automatic header + non-Latin script detection.
+define i18n_normalize_source with source and lang_override:
+    set lines to i18n_split_lines(source)
+    set hdr_lang to i18n_detect_header_lang(lines)
+    set strip_idx to i18n_detect_header_strip_idx(lines)
+
+    set lang to ""
+    if string_length(lang_override) > 0:
+        set lang to i18n_resolve_lang_code(i18n_utf8_lower(lang_override))
+    if string_length(lang) == 0:
+        if string_length(hdr_lang) > 0:
+            set lang to hdr_lang
+        else:
+            set lang to i18n_detect_script(source)
+
+    if lang equals "en" && strip_idx < 0:
+        return source
+
+    set bucket_map to create_map()
+    set bucket_lists to create_list()
+    set ok_load to i18n_load_rules(lang and bucket_map and bucket_lists)
+    set is_cased to i18n_lang_is_cased(lang)
+
+    set outb to create_list()
+    set nlines to length_list(lines)
+    set li to 0
+    set in_triple to 0
+    repeat while li < nlines:
+        if li > 0:
+            set oknl to append_list(outb and "\n")
+        set raw_ln to get_list(lines and li)
+        set rlen to string_length(raw_ln)
+        set has_cr to 0
+        set ln to raw_ln
+        if rlen > 0 && get_character(raw_ln and rlen - 1) == 13:
+            set has_cr to 1
+            set ln to substring(raw_ln and 0 and rlen - 1)
+
+        if li == strip_idx:
+            set okh to append_list(outb and string_concat("# lang: " and lang))
+        else:
+            if lang equals "en":
+                set okp to append_list(outb and ln)
+            else:
+                if in_triple == 1:
+                    set okp to append_list(outb and ln)
+                    if (i18n_count_triple_quotes(ln) modulo 2) == 1:
+                        set in_triple to 0
+                else:
+                    set ck to create_list()
+                    set ct to create_list()
+                    set ended_t to i18n_chunk_line(ln and ck and ct and bucket_map and bucket_lists and is_cased and 0)
+                    set in_triple to ended_t
+                    set norm_ln to i18n_rewrite_chunks(ck and ct and bucket_map and bucket_lists and is_cased and 0)
+                    set okp to append_list(outb and norm_ln)
+        if has_cr == 1:
+            set okcr to append_list(outb and "\r")
+        set li to li + 1
+
+    return i18n_join(outb)

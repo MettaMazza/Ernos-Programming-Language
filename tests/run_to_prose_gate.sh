@@ -210,13 +210,13 @@ echo ""
 echo "═══ Tier 4: Self-Hosted Compiler Torture Test (epc.ep + all modules -> Fluid Prose) ═══"
 PROSE_EPC_DIR="$WORK/prose_epc"
 mkdir -p "$PROSE_EPC_DIR"
-for mod in epc.ep ep_lexer.ep ep_parser.ep ep_check.ep ep_optimizer.ep ep_codegen.ep ep_runtime_gen.ep; do
+for mod in epc.ep ep_i18n.ep ep_i18n_tables.ep ep_lexer.ep ep_parser.ep ep_check.ep ep_optimizer.ep ep_codegen.ep ep_runtime_gen.ep; do
     cp "$ROOT/$mod" "$PROSE_EPC_DIR/$mod"
 done
 if ! CONV_EPC_OUT=$("$ERNOS" to-prose "$PROSE_EPC_DIR" --in-place --verify 2>&1); then
     fail_case "self_hosted/to_prose_convert" "$(echo "$CONV_EPC_OUT" | tail -n 5 | tr '\n' ' ')"
 else
-    pass_case "self_hosted/to_prose_convert (7 compiler modules, ~7500 lines)"
+    pass_case "self_hosted/to_prose_convert (9 compiler modules, ~10000 lines)"
     # Compile the Fluid Prose self-hosted compiler using ernos AND run it on examples/bakery_prose.ep!
     if ! (cd "$PROSE_EPC_DIR" && "$ERNOS" epc.ep >compile_r.log 2>&1); then
         fail_case "self_hosted/ernos_build_prose_epc" "$(tail -n 5 "$PROSE_EPC_DIR/compile_r.log" | tr '\n' ' ')"

@@ -1,0 +1,41 @@
+Sprache: deutsch.
+
+# Deutscher Laden mit Umlauten und ß in Bezeichnern
+
+Struktur Artikel hat name (Text), preis (Zahl) und bestand (Zahl).
+
+Auswahl VerkaufErgebnis kann sein Verkauft mit summe (Zahl) oder Abgelehnt mit grund (Text).
+
+Definiere verkaufen auf Artikel mit stückzahl (Zahl) ergibt VerkaufErgebnis.
+Wenn stückzahl ist kleiner als 1, gib zurück Abgelehnt mit "mindestens 1 Stück nötig".
+Wenn stückzahl ist größer als mein bestand, gib zurück Abgelehnt mit "nicht genug auf Lager".
+Verringere mein bestand um stückzahl.
+Gib zurück Verkauft mit mein preis * stückzahl.
+Fertig.
+
+Definiere berichten mit ergebnis (VerkaufErgebnis) ergibt Text.
+Prüfe ergebnis.
+Falls Verkauft mit summe, gib zurück f"Verkauft für {summe} Cent".
+Falls Abgelehnt mit grund, gib zurück f"Abgelehnt: {grund}".
+Fertig.
+Gib zurück "unbekannt".
+Fertig.
+
+Zum Start.
+Sage "=== Deutscher Laden ===".
+Sei brezel gleich ein neues Artikel mit name ist "Laugenbrezel", preis ist 180 und bestand ist 5.
+Sei bestellungen gleich [2, 4, 0].
+Sei einnahmen gleich 0.
+
+Für jedes stückzahl in bestellungen.
+Sei ergebnis gleich frage brezel zu verkaufen mit stückzahl.
+Sage berichten(ergebnis).
+Prüfe ergebnis.
+Falls Verkauft mit summe, erhöhe einnahmen um summe.
+Falls Abgelehnt mit grund, sage f"  (noch auf Lager: {brezel.bestand})".
+Fertig.
+Fertig.
+
+Sage f"Artikel: {brezel.name}, Bestand: {brezel.bestand}, Kasse: {einnahmen} Cent".
+Gib zurück 0.
+Fertig.

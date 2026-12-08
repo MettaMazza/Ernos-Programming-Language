@@ -1,0 +1,41 @@
+Langue: français.
+
+# Boutique française avec identifiants Unicode et accents
+
+Structure Article possède nom (Texte), prix (Nombre) et stock (Nombre).
+
+Choix RésultatVente peut être Vendu avec montant (Nombre) ou Refusé avec raison (Texte).
+
+Pour vendre sur Article avec quantité (Nombre) retournant RésultatVente.
+Si quantité est inférieur à 1, retourner Refusé avec "il faut au moins 1 article".
+Si quantité est supérieur à mon stock, retourner Refusé avec "stock insuffisant".
+Diminuer mon stock par quantité.
+Retourner Vendu avec mon prix * quantité.
+Fin.
+
+Pour décrire avec résultat (RésultatVente) retournant Texte.
+Vérifier résultat.
+Quand Vendu avec montant, retourner f"Vente conclue : {montant} centimes".
+Quand Refusé avec raison, retourner f"Refusé : {raison}".
+Fin.
+Retourner "inconnu".
+Fin.
+
+Pour commencer.
+Afficher "=== Boutique en Français ===".
+Soit éclair égal à un nouveau Article avec nom est "Éclair au chocolat", prix est 380 et stock est 5.
+Soit commandes égal à [2, 4, 0].
+Soit recette égal à 0.
+
+Pour chaque quantité dans commandes.
+Soit bilan égal à demander éclair à vendre avec quantité.
+Afficher décrire(bilan).
+Vérifier bilan.
+Quand Vendu avec montant, augmenter recette par montant.
+Quand Refusé avec raison, afficher f"  (reste en rayon : {éclair.stock})".
+Fin.
+Fin.
+
+Afficher f"Article : {éclair.nom}, restant : {éclair.stock}, recette : {recette} centimes".
+Retourner 0.
+Fin.

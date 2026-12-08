@@ -217,8 +217,25 @@ impl Codegen {
         }
     }
 
-    /// Sanitize an ErnosPlain identifier to avoid C reserved word collisions
+    /// Deterministically encode any non-ASCII UTF-8 identifier as a valid C identifier
+    /// (`ep_u_<utf8_hex>`), leaving pure-ASCII names completely unchanged.
+    fn mangle_c_ident(name: &str) -> String {
+        if name.is_ascii() {
+            return name.to_string();
+        }
+        let mut out = String::with_capacity(5 + name.len() * 2);
+        out.push_str("ep_u_");
+        for b in name.as_bytes() {
+            out.push_str(&format!("{:02x}", b));
+        }
+        out
+    }
+
+    /// Sanitize an ErnosPlain identifier to avoid C reserved word collisions and non-ASCII bytes
     fn sanitize_c_name(name: &str) -> String {
+        if !name.is_ascii() {
+            return Self::mangle_c_ident(name);
+        }
         const C_KEYWORDS: &[&str] = &[
             "auto", "break", "case", "char", "const", "continue", "default",
             "do", "double", "else", "enum", "extern", "float", "for", "goto",
@@ -1689,7 +1706,7 @@ impl Codegen {
                         self.out.push_str(&format!("    printf(\"%s\\n\", ({}) ? \"true\" : \"false\");\n", expr_str));
                     }
                     Type::Enum(ref enum_name) => {
-                        self.out.push_str(&format!("    printf(\"%s\\n\", display_enum_{}({}));\n", enum_name, expr_str));
+                        self.out.push_str(&format!("    printf(\"%s\\n\", display_enum_{}({}));\n", Self::mangle_c_ident(enum_name), expr_str));
                     }
                     _ => {
                         // Smart display: detect if value is a string pointer or an integer
@@ -1777,7 +1794,7 @@ impl Codegen {
                     self.out.push_str(&format!("        long long _fs_obj_{} = {};\n", fs_id, obj_str));
                     self.out.push_str(&format!("        ep_gc_push_root(&_fs_obj_{});\n", fs_id));
                     self.out.push_str(&format!("        long long _fs_val_{} = {};\n", fs_id, expr_str));
-                    self.out.push_str(&format!("        ((EpStruct_{}*)(_fs_obj_{}))->{} = _fs_val_{};\n", struct_name, fs_id, field_name, fs_id));
+                    self.out.push_str(&format!("        ((EpStruct_{}*)(_fs_obj_{}))->{} = _fs_val_{};\n", Self::mangle_c_ident(&struct_name), fs_id, Self::mangle_c_ident(field_name), fs_id));
                     if !is_float_field {
                         self.out.push_str(&format!("        ep_gc_write_barrier((void*)(_fs_obj_{}), _fs_val_{});\n", fs_id, fs_id));
                     }
@@ -1796,8 +1813,9 @@ impl Codegen {
                 let expr_str = self.gen_expr(match_expr, var_types)?;
                 let enum_type = self.infer_type(match_expr, var_types);
                 if let Type::Enum(enum_name) = enum_type {
+                    let c_enum = Self::mangle_c_ident(&enum_name);
                     self.out.push_str("    {\n");
-                    self.out.push_str(&format!("        EpEnum_{}* _match_ptr = (EpEnum_{}*){};\n", enum_name, enum_name, expr_str));
+                    self.out.push_str(&format!("        EpEnum_{}* _match_ptr = (EpEnum_{}*){};\n", c_enum, c_enum, expr_str));
                     self.out.push_str("        long long _match_tag = _match_ptr->tag;\n");
 
                     let ed = self.enum_defs.get(&enum_name).cloned();
@@ -1808,7 +1826,7 @@ impl Codegen {
                             self.out.push_str(&format!("        {} {{\n", header));
                         } else {
                             let keyword = if arm_idx == 0 { "if" } else { "else if" };
-                            self.out.push_str(&format!("        {} (_match_tag == EP_TAG_{}_{}) {{\n", keyword, enum_name, variant_name));
+                            self.out.push_str(&format!("        {} (_match_tag == EP_TAG_{}_{}) {{\n", keyword, c_enum, Self::mangle_c_ident(variant_name)));
                         }
 
                         if !is_wildcard {
@@ -1916,14 +1934,16 @@ impl Codegen {
                     let unique_idx = self.spawn_index;
                     self.spawn_index += 1;
                     
+                    let c_iter_t = Self::mangle_c_ident(&iter_type_name);
+                    let c_ret_e = Self::mangle_c_ident(&return_enum_name);
                     self.out.push_str("    {\n");
                     self.out.push_str(&format!("        long long _foreach_iter_{} = {};\n", unique_idx, iter_expr_str));
                     self.out.push_str("        while (1) {\n");
-                    self.out.push_str(&format!("            long long _res_{} = {}__next(_foreach_iter_{});\n", unique_idx, iter_type_name, unique_idx));
+                    self.out.push_str(&format!("            long long _res_{} = {}__next(_foreach_iter_{});\n", unique_idx, c_iter_t, unique_idx));
                     self.out.push_str(&format!("            if (_res_{} == 0) break;\n", unique_idx));
-                    self.out.push_str(&format!("            EpEnum_{}* _res_ptr_{} = (EpEnum_{}*)_res_{};\n", return_enum_name, unique_idx, return_enum_name, unique_idx));
-                    self.out.push_str(&format!("            if (_res_ptr_{}->tag == EP_TAG_{}_Done) break;\n", unique_idx, return_enum_name));
-                    self.out.push_str(&format!("            {} = _res_ptr_{}->data0;\n", loop_var, unique_idx));
+                    self.out.push_str(&format!("            EpEnum_{}* _res_ptr_{} = (EpEnum_{}*)_res_{};\n", c_ret_e, unique_idx, c_ret_e, unique_idx));
+                    self.out.push_str(&format!("            if (_res_ptr_{}->tag == EP_TAG_{}_Done) break;\n", unique_idx, c_ret_e));
+                    self.out.push_str(&format!("            {} = _res_ptr_{}->data0;\n", Self::sanitize_c_name(loop_var), unique_idx));
                     for s in body {
                         self.gen_statement(s, var_types)?;
                     }
@@ -1941,8 +1961,9 @@ impl Codegen {
                         } else {
                             return Err("range() expects 1 or 2 arguments".to_string());
                         };
+                        let c_loop_var = Self::sanitize_c_name(loop_var);
                         self.out.push_str(&format!("    for ({} = {}; {} < {}; {}++) {{\n",
-                            loop_var, start_str, loop_var, end_str, loop_var));
+                            c_loop_var, start_str, c_loop_var, end_str, c_loop_var));
                         for s in body {
                             self.gen_statement(s, var_types)?;
                         }
@@ -1953,7 +1974,7 @@ impl Codegen {
                         self.out.push_str(&format!("        long long _foreach_list = {};\n", list_str));
                         self.out.push_str("        long long _foreach_len = length_list(_foreach_list);\n");
                         self.out.push_str("        for (long long _foreach_i = 0; _foreach_i < _foreach_len; _foreach_i++) {\n");
-                        self.out.push_str(&format!("            {} = get_list(_foreach_list, _foreach_i);\n", loop_var));
+                        self.out.push_str(&format!("            {} = get_list(_foreach_list, _foreach_i);\n", Self::sanitize_c_name(loop_var)));
                         for s in body {
                             self.gen_statement(s, var_types)?;
                         }
@@ -1965,7 +1986,7 @@ impl Codegen {
                     self.out.push_str("    {\n");
                     self.out.push_str(&format!("        long long _foreach_len = length_list({});\n", list_str));
                     self.out.push_str("        for (long long _foreach_i = 0; _foreach_i < _foreach_len; _foreach_i++) {\n");
-                    self.out.push_str(&format!("            {} = get_list({}, _foreach_i);\n", loop_var, list_str));
+                    self.out.push_str(&format!("            {} = get_list({}, _foreach_i);\n", Self::sanitize_c_name(loop_var), list_str));
                     for s in body {
                         self.gen_statement(s, var_types)?;
                     }
@@ -2019,11 +2040,11 @@ impl Codegen {
                 Ok(format!("(long long)\"{}\"", escaped))
             }
             ExprNode::Identifier(name) => {
-                // Check if this is a bare enum variant (no data)
-                if name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
+                // Check if this is a bare enum variant (no data); local variables shadow variant names
+                if !var_types.contains_key(name) {
                     if let Some(enum_name) = self.variant_to_enum.get(name) {
                         // It's a bare variant — generate enum creation with no args
-                        return Ok(format!("create_{}_{}()", enum_name, name));
+                        return Ok(format!("create_{}_{}()", Self::mangle_c_ident(enum_name), Self::mangle_c_ident(name)));
                     }
                 }
                 // If this identifier is a known function name (not a variable),
@@ -2299,7 +2320,7 @@ impl Codegen {
                     // Null pointer protection: check before dereferencing
                     Ok(format!(
                         "({{ long long _fap = {}; if (_fap == 0) {{ fprintf(stderr, \"Error: Null pointer when accessing field '{}' on '{}'\\n\"); exit(1); }} ((EpStruct_{}*)(_fap))->{}; }})",
-                        obj_str, field_name, struct_name, struct_name, field_name
+                        obj_str, field_name, struct_name, Self::mangle_c_ident(&struct_name), Self::mangle_c_ident(field_name)
                     ))
                 } else {
                     let var_name = if let ExprNode::Identifier(n) = &obj.node { n.clone() } else { "?".to_string() };
@@ -2308,7 +2329,7 @@ impl Codegen {
                 }
             }
             ExprNode::StructCreate(struct_name, fields) => {
-                let c_name = format!("EpStruct_{}", struct_name);
+                let c_name = format!("EpStruct_{}", Self::mangle_c_ident(struct_name));
                 let sc_id = self.spawn_index;
                 self.spawn_index += 1;
                 let sd_opt = self.struct_defs.get(struct_name).cloned();
@@ -2327,37 +2348,39 @@ impl Codegen {
                 let provided: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
                 
                 for (fname, fexpr) in fields {
+                    let c_fname = Self::mangle_c_ident(fname);
                     let fval = self.gen_expr(fexpr, var_types)?;
                     let is_float = sd_opt.as_ref()
                         .and_then(|sd| sd.fields.iter().find(|(n, _, _)| n == fname))
                         .is_some_and(|(_, ft, _)| matches!(ft, TypeAnnotation::Float));
                     if is_float {
-                        lines.push(format!("    _s_{}->{} = {};", sc_id, fname, fval));
+                        lines.push(format!("    _s_{}->{} = {};", sc_id, c_fname, fval));
                     } else {
-                        lines.push(format!("    {{ long long _fv = {}; _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", fval, sc_id, fname, sc_id));
+                        lines.push(format!("    {{ long long _fv = {}; _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", fval, sc_id, c_fname, sc_id));
                     }
                 }
                 
                 if let Some(ref sd) = sd_opt {
                     for (fname, ftype, default_expr) in &sd.fields {
                         if !provided.contains(&fname.as_str()) {
+                            let c_fname = Self::mangle_c_ident(fname);
                             if let Some(def_expr) = default_expr {
                                 let def_val = self.gen_expr(def_expr, var_types)?;
                                 if matches!(ftype, TypeAnnotation::Float) {
-                                    lines.push(format!("    _s_{}->{} = {};", sc_id, fname, def_val));
+                                    lines.push(format!("    _s_{}->{} = {};", sc_id, c_fname, def_val));
                                 } else {
-                                    lines.push(format!("    {{ long long _fv = {}; _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", def_val, sc_id, fname, sc_id));
+                                    lines.push(format!("    {{ long long _fv = {}; _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", def_val, sc_id, c_fname, sc_id));
                                 }
                             } else {
                                 match ftype {
                                     TypeAnnotation::Str | TypeAnnotation::DynStr => {
-                                        lines.push(format!("    _s_{}->{} = (long long)\"\";", sc_id, fname));
+                                        lines.push(format!("    _s_{}->{} = (long long)\"\";", sc_id, c_fname));
                                     }
                                     TypeAnnotation::List => {
-                                        lines.push(format!("    {{ long long _fv = create_list(); _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", sc_id, fname, sc_id));
+                                        lines.push(format!("    {{ long long _fv = create_list(); _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", sc_id, c_fname, sc_id));
                                     }
                                     _ => {
-                                        lines.push(format!("    _s_{}->{} = 0;", sc_id, fname));
+                                        lines.push(format!("    _s_{}->{} = 0;", sc_id, c_fname));
                                     }
                                 }
                             }
@@ -2391,10 +2414,10 @@ impl Codegen {
                         names.push(tmp);
                     }
                     parts.push(format!(" long long _er_{} = create_{}_{}({}); ep_gc_pop_roots({}); _er_{}; }})",
-                        ec_id, resolved_enum, variant_name, names.join(", "), args_str.len(), ec_id));
+                        ec_id, Self::mangle_c_ident(&resolved_enum), Self::mangle_c_ident(variant_name), names.join(", "), args_str.len(), ec_id));
                     Ok(parts.join(""))
                 } else {
-                    Ok(format!("create_{}_{}({})", resolved_enum, variant_name, args_str.join(", ")))
+                    Ok(format!("create_{}_{}({})", Self::mangle_c_ident(&resolved_enum), Self::mangle_c_ident(variant_name), args_str.join(", ")))
                 }
             }
             ExprNode::MethodCall(obj, method_name, args) => {
@@ -2413,6 +2436,8 @@ impl Codegen {
                 for arg in args {
                     all_args.push(self.gen_expr(arg, var_types)?);
                 }
+                let c_sn = Self::mangle_c_ident(&struct_name);
+                let c_mn = Self::mangle_c_ident(method_name);
                 if all_args.len() >= 2 {
                     let mc_id = self.spawn_index;
                     self.spawn_index += 1;
@@ -2424,10 +2449,10 @@ impl Codegen {
                         names.push(tmp);
                     }
                     parts.push(format!(" long long _mr_{} = {}__{}({}); ep_gc_pop_roots({}); _mr_{}; }})",
-                        mc_id, struct_name, method_name, names.join(", "), all_args.len(), mc_id));
+                        mc_id, c_sn, c_mn, names.join(", "), all_args.len(), mc_id));
                     Ok(parts.join(""))
                 } else {
-                    Ok(format!("{}__{}({})", struct_name, method_name, all_args.join(", ")))
+                    Ok(format!("{}__{}({})", c_sn, c_mn, all_args.join(", ")))
                 }
             }
             ExprNode::UnaryNot(inner) => {
@@ -2467,8 +2492,8 @@ impl Codegen {
                                 }})",
                                 id = try_id,
                                 inner = inner_str,
-                                ename = enum_name,
-                                ok_variant = ed.variants[0].0,
+                                ename = Self::mangle_c_ident(enum_name),
+                                ok_variant = Self::mangle_c_ident(&ed.variants[0].0),
                             ));
                         }
                     }
@@ -3048,39 +3073,43 @@ impl Codegen {
         if !program.struct_defs.is_empty() {
             out.push_str("\n/* User-Defined Structures */\n");
             for sd in &program.struct_defs {
+                let c_sd = Self::mangle_c_ident(&sd.name);
                 out.push_str(&format!("typedef struct {{\n"));
                 for (fname, _ftype, _) in &sd.fields {
-                    out.push_str(&format!("    long long {};\n", fname));
+                    out.push_str(&format!("    long long {};\n", Self::mangle_c_ident(fname)));
                 }
-                out.push_str(&format!("}} EpStruct_{};\n\n", sd.name));
+                out.push_str(&format!("}} EpStruct_{};\n\n", c_sd));
 
-                out.push_str(&format!("void free_struct_{}(long long ptr) {{\n", sd.name));
+                out.push_str(&format!("void free_struct_{}(long long ptr) {{\n", c_sd));
                 out.push_str("    if (ptr == 0) return;\n");
                 out.push_str("    if (!ep_gc_find((void*)ptr)) return;\n");
                 out.push_str("    ep_gc_unregister((void*)ptr);\n");
-                out.push_str(&format!("    EpStruct_{}* s = (EpStruct_{}*)ptr;\n", sd.name, sd.name));
+                out.push_str(&format!("    EpStruct_{}* s = (EpStruct_{}*)ptr;\n", c_sd, c_sd));
                 for (fname, ftype, _) in &sd.fields {
+                    let c_fn = Self::mangle_c_ident(fname);
                     match ftype {
                         TypeAnnotation::List => {
-                            out.push_str(&format!("    free_list(s->{});\n", fname));
+                            out.push_str(&format!("    free_list(s->{});\n", c_fn));
                         }
                         // DynStr fields may hold string literals or GC-tracked strings; leave to GC.
                         TypeAnnotation::DynStr => {}
                         TypeAnnotation::UserDefined(inner_name) => {
                             if inner_name != "Any" {
+                                let c_in = Self::mangle_c_ident(inner_name);
                                 if self.enum_defs.contains_key(inner_name) {
-                                    out.push_str(&format!("    free_enum_{}(s->{});\n", inner_name, fname));
+                                    out.push_str(&format!("    free_enum_{}(s->{});\n", c_in, c_fn));
                                 } else if self.struct_defs.contains_key(inner_name) {
-                                    out.push_str(&format!("    free_struct_{}(s->{});\n", inner_name, fname));
+                                    out.push_str(&format!("    free_struct_{}(s->{});\n", c_in, c_fn));
                                 }
                             }
                         }
                         TypeAnnotation::Generic(inner_name, _) => {
                             if inner_name != "Any" {
+                                let c_in = Self::mangle_c_ident(inner_name);
                                 if self.enum_defs.contains_key(inner_name) {
-                                    out.push_str(&format!("    free_enum_{}(s->{});\n", inner_name, fname));
+                                    out.push_str(&format!("    free_enum_{}(s->{});\n", c_in, c_fn));
                                 } else if self.struct_defs.contains_key(inner_name) {
-                                    out.push_str(&format!("    free_struct_{}(s->{});\n", inner_name, fname));
+                                    out.push_str(&format!("    free_struct_{}(s->{});\n", c_in, c_fn));
                                 }
                             }
                         }
@@ -3096,8 +3125,9 @@ impl Codegen {
         if !program.enum_defs.is_empty() {
             out.push_str("\n/* User-Defined Choices (Enums) */\n");
             for ed in &program.enum_defs {
+                let c_ed = Self::mangle_c_ident(&ed.name);
                 for (i, (vname, _)) in ed.variants.iter().enumerate() {
-                    out.push_str(&format!("#define EP_TAG_{}_{} {}\n", ed.name, vname, i));
+                    out.push_str(&format!("#define EP_TAG_{}_{} {}\n", c_ed, Self::mangle_c_ident(vname), i));
                 }
                 out.push_str("\n");
 
@@ -3107,9 +3137,9 @@ impl Codegen {
                 for j in 0..max_fields {
                     out.push_str(&format!("    long long data{};\n", j));
                 }
-                out.push_str(&format!("}} EpEnum_{};\n\n", ed.name));
+                out.push_str(&format!("}} EpEnum_{};\n\n", c_ed));
 
-                out.push_str(&format!("void free_enum_{}(long long ptr) {{\n", ed.name));
+                out.push_str(&format!("void free_enum_{}(long long ptr) {{\n", c_ed));
                 out.push_str("    if (ptr == 0) return;\n");
                 out.push_str("    if (!ep_gc_find((void*)ptr)) return;\n");
                 out.push_str("    ep_gc_unregister((void*)ptr);\n");
@@ -3117,14 +3147,15 @@ impl Codegen {
                 out.push_str("}\n\n");
 
                 for (_i, (vname, fields)) in ed.variants.iter().enumerate() {
+                    let c_vn = Self::mangle_c_ident(vname);
                     let mut params = Vec::new();
                     for (j, _) in fields.iter().enumerate() {
                         params.push(format!("long long arg{}", j));
                     }
                     let params_str = if params.is_empty() { "void".to_string() } else { params.join(", ") };
-                    out.push_str(&format!("long long create_{}_{}({}) {{\n", ed.name, vname, params_str));
-                    out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)calloc(1, sizeof(EpEnum_{}));\n", ed.name, ed.name, ed.name));
-                    out.push_str(&format!("    e->tag = EP_TAG_{}_{};\n", ed.name, vname));
+                    out.push_str(&format!("long long create_{}_{}({}) {{\n", c_ed, c_vn, params_str));
+                    out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)calloc(1, sizeof(EpEnum_{}));\n", c_ed, c_ed, c_ed));
+                    out.push_str(&format!("    e->tag = EP_TAG_{}_{};\n", c_ed, c_vn));
                     for (j, _) in fields.iter().enumerate() {
                         out.push_str(&format!("    e->data{} = arg{};\n", j, j));
                     }
@@ -3133,9 +3164,9 @@ impl Codegen {
                     out.push_str("}\n\n");
                 }
 
-                out.push_str(&format!("const char* display_enum_{}(long long ptr) {{\n", ed.name));
+                out.push_str(&format!("const char* display_enum_{}(long long ptr) {{\n", c_ed));
                 out.push_str("    if (ptr == 0) return \"(null)\";\n");
-                out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)ptr;\n", ed.name, ed.name));
+                out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)ptr;\n", c_ed, c_ed));
                 for (i, (vname, _)) in ed.variants.iter().enumerate() {
                     out.push_str(&format!("    if (e->tag == {}) return \"{}\";\n", i, vname));
                 }
@@ -3314,38 +3345,42 @@ impl Codegen {
                         TypeAnnotation::UserDefined(_) => "long long",
                         TypeAnnotation::Generic(_, _) => "long long",
                     };
-                    self.out.push_str(&format!("    {} {};\n", c_type, fname));
+                    self.out.push_str(&format!("    {} {};\n", c_type, Self::mangle_c_ident(fname)));
                 }
-                self.out.push_str(&format!("}} EpStruct_{};\n\n", sd.name));
+                let c_sd = Self::mangle_c_ident(&sd.name);
+                self.out.push_str(&format!("}} EpStruct_{};\n\n", c_sd));
 
-                self.out.push_str(&format!("void free_struct_{}(long long ptr) {{\n", sd.name));
+                self.out.push_str(&format!("void free_struct_{}(long long ptr) {{\n", c_sd));
                 self.out.push_str("    if (ptr == 0) return;\n");
                 self.out.push_str("    /* Skip if already freed and unregister FIRST to prevent cycles/double-free */\n");
                 self.out.push_str("    if (!ep_gc_find((void*)ptr)) return;\n");
                 self.out.push_str("    ep_gc_unregister((void*)ptr);\n");
-                self.out.push_str(&format!("    EpStruct_{}* s = (EpStruct_{}*)ptr;\n", sd.name, sd.name));
+                self.out.push_str(&format!("    EpStruct_{}* s = (EpStruct_{}*)ptr;\n", c_sd, c_sd));
                 for (fname, ftype, _) in &sd.fields {
+                    let c_fn = Self::mangle_c_ident(fname);
                     match ftype {
                         TypeAnnotation::List => {
-                            self.out.push_str(&format!("    free_list(s->{});\n", fname));
+                            self.out.push_str(&format!("    free_list(s->{});\n", c_fn));
                         }
                         // DynStr fields may hold string literals or GC-managed strings — never call raw free().
                         TypeAnnotation::DynStr => {}
                         TypeAnnotation::UserDefined(inner_name) => {
                             if inner_name != "Any" {
+                                let c_in = Self::mangle_c_ident(inner_name);
                                 if self.enum_defs.contains_key(inner_name) {
-                                    self.out.push_str(&format!("    free_enum_{}(s->{});\n", inner_name, fname));
+                                    self.out.push_str(&format!("    free_enum_{}(s->{});\n", c_in, c_fn));
                                 } else if self.struct_defs.contains_key(inner_name) {
-                                    self.out.push_str(&format!("    free_struct_{}(s->{});\n", inner_name, fname));
+                                    self.out.push_str(&format!("    free_struct_{}(s->{});\n", c_in, c_fn));
                                 }
                             }
                         }
                         TypeAnnotation::Generic(inner_name, _) => {
                             if inner_name != "Any" {
+                                let c_in = Self::mangle_c_ident(inner_name);
                                 if self.enum_defs.contains_key(inner_name) {
-                                    self.out.push_str(&format!("    free_enum_{}(s->{});\n", inner_name, fname));
+                                    self.out.push_str(&format!("    free_enum_{}(s->{});\n", c_in, c_fn));
                                 } else if self.struct_defs.contains_key(inner_name) {
-                                    self.out.push_str(&format!("    free_struct_{}(s->{});\n", inner_name, fname));
+                                    self.out.push_str(&format!("    free_struct_{}(s->{});\n", c_in, c_fn));
                                 }
                             }
                         }
@@ -3361,8 +3396,9 @@ impl Codegen {
         if !program.enum_defs.is_empty() {
             self.out.push_str("\n/* User-Defined Choices (Enums) */\n");
             for ed in &program.enum_defs {
+                let c_ed = Self::mangle_c_ident(&ed.name);
                 for (i, (vname, _)) in ed.variants.iter().enumerate() {
-                    self.out.push_str(&format!("#define EP_TAG_{}_{} {}\n", ed.name, vname, i));
+                    self.out.push_str(&format!("#define EP_TAG_{}_{} {}\n", c_ed, Self::mangle_c_ident(vname), i));
                 }
                 self.out.push_str("\n");
 
@@ -3372,17 +3408,17 @@ impl Codegen {
                 for j in 0..max_fields {
                     self.out.push_str(&format!("    long long data{};\n", j));
                 }
-                self.out.push_str(&format!("}} EpEnum_{};\n\n", ed.name));
+                self.out.push_str(&format!("}} EpEnum_{};\n\n", c_ed));
 
-                self.out.push_str(&format!("void free_enum_{}(long long ptr) {{\n", ed.name));
+                self.out.push_str(&format!("void free_enum_{}(long long ptr) {{\n", c_ed));
                 self.out.push_str("    if (ptr == 0) return;\n");
                 self.out.push_str("    /* Skip if already freed (idempotent — prevents double-free in recursive enums) */\n");
                 self.out.push_str("    if (!ep_gc_find((void*)ptr)) return;\n");
                 self.out.push_str("    ep_gc_unregister((void*)ptr);\n");
-                self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)ptr;\n", ed.name, ed.name));
+                self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)ptr;\n", c_ed, c_ed));
                 for (_i, (vname, fields)) in ed.variants.iter().enumerate() {
                     if fields.iter().any(|(_, ft)| matches!(ft, TypeAnnotation::List | TypeAnnotation::UserDefined(_) | TypeAnnotation::Generic(_, _))) {
-                        self.out.push_str(&format!("    if (e->tag == EP_TAG_{}_{}) {{\n", ed.name, vname));
+                        self.out.push_str(&format!("    if (e->tag == EP_TAG_{}_{}) {{\n", c_ed, Self::mangle_c_ident(vname)));
                         for (j, (_fname, ftype)) in fields.iter().enumerate() {
                             match ftype {
                                 TypeAnnotation::List => {
@@ -3391,19 +3427,21 @@ impl Codegen {
                                 TypeAnnotation::DynStr => {}
                                 TypeAnnotation::UserDefined(inner_name) => {
                                     if inner_name != "Any" {
+                                        let c_in = Self::mangle_c_ident(inner_name);
                                         if self.enum_defs.contains_key(inner_name) {
-                                            self.out.push_str(&format!("        free_enum_{}(e->data{});\n", inner_name, j));
+                                            self.out.push_str(&format!("        free_enum_{}(e->data{});\n", c_in, j));
                                         } else if self.struct_defs.contains_key(inner_name) {
-                                            self.out.push_str(&format!("        free_struct_{}(e->data{});\n", inner_name, j));
+                                            self.out.push_str(&format!("        free_struct_{}(e->data{});\n", c_in, j));
                                         }
                                     }
                                 }
                                 TypeAnnotation::Generic(inner_name, _) => {
                                     if inner_name != "Any" {
+                                        let c_in = Self::mangle_c_ident(inner_name);
                                         if self.enum_defs.contains_key(inner_name) {
-                                            self.out.push_str(&format!("        free_enum_{}(e->data{});\n", inner_name, j));
+                                            self.out.push_str(&format!("        free_enum_{}(e->data{});\n", c_in, j));
                                         } else if self.struct_defs.contains_key(inner_name) {
-                                            self.out.push_str(&format!("        free_struct_{}(e->data{});\n", inner_name, j));
+                                            self.out.push_str(&format!("        free_struct_{}(e->data{});\n", c_in, j));
                                         }
                                     }
                                 }
@@ -3417,14 +3455,15 @@ impl Codegen {
                 self.out.push_str("}\n\n");
 
                 for (_i, (vname, fields)) in ed.variants.iter().enumerate() {
+                    let c_vn = Self::mangle_c_ident(vname);
                     let mut params = Vec::new();
                     for (j, _) in fields.iter().enumerate() {
                         params.push(format!("long long arg{}", j));
                     }
                     let params_str = if params.is_empty() { "void".to_string() } else { params.join(", ") };
-                    self.out.push_str(&format!("long long create_{}_{}({}) {{\n", ed.name, vname, params_str));
-                    self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)calloc(1, sizeof(EpEnum_{}));\n", ed.name, ed.name, ed.name));
-                    self.out.push_str(&format!("    e->tag = EP_TAG_{}_{};\n", ed.name, vname));
+                    self.out.push_str(&format!("long long create_{}_{}({}) {{\n", c_ed, c_vn, params_str));
+                    self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)calloc(1, sizeof(EpEnum_{}));\n", c_ed, c_ed, c_ed));
+                    self.out.push_str(&format!("    e->tag = EP_TAG_{}_{};\n", c_ed, c_vn));
                     for (j, _) in fields.iter().enumerate() {
                         self.out.push_str(&format!("    e->data{} = arg{};\n", j, j));
                     }
@@ -3434,9 +3473,9 @@ impl Codegen {
                 }
 
                 // Generate display helper: maps tag to variant name string
-                self.out.push_str(&format!("const char* display_enum_{}(long long ptr) {{\n", ed.name));
+                self.out.push_str(&format!("const char* display_enum_{}(long long ptr) {{\n", c_ed));
                 self.out.push_str(&format!("    if (ptr == 0) return \"(null)\";\n"));
-                self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)ptr;\n", ed.name, ed.name));
+                self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)ptr;\n", c_ed, c_ed));
                 for (i, (vname, _)) in ed.variants.iter().enumerate() {
                     self.out.push_str(&format!("    if (e->tag == {}) return \"{}\";\n", i, vname));
                 }
@@ -3500,7 +3539,7 @@ impl Codegen {
             for _ in &md.params {
                 params_str.push("long long".to_string());
             }
-            self.out.push_str(&format!("long long {}__{}({});\n", md.struct_name, md.name, params_str.join(", ")));
+            self.out.push_str(&format!("long long {}__{}({});\n", Self::mangle_c_ident(&md.struct_name), Self::mangle_c_ident(&md.name), params_str.join(", ")));
         }
         for ti in &program.trait_impls {
             for m in &ti.methods {
@@ -3508,7 +3547,7 @@ impl Codegen {
                 for _ in &m.params {
                     params_str.push("long long".to_string());
                 }
-                self.out.push_str(&format!("long long {}__{}({});\n", ti.for_type, m.name, params_str.join(", ")));
+                self.out.push_str(&format!("long long {}__{}({});\n", Self::mangle_c_ident(&ti.for_type), Self::mangle_c_ident(&m.name), params_str.join(", ")));
             }
         }
         self.out.push_str("\n");
@@ -3530,7 +3569,7 @@ impl Codegen {
                 }
                 self.out.push_str(&format!("}} spawn_args_{};\n\n", idx));
 
-                let c_name = if func_name == "main" { "_main".to_string() } else { func_name.clone() };
+                let c_name = if func_name == "main" { "_main".to_string() } else { Self::sanitize_c_name(func_name) };
                 self.out.push_str(&format!("void* spawn_wrapper_{}(void* r) {{\n", idx));
                 self.out.push_str("    int stack_dummy;\n");
                 self.out.push_str("    ep_gc_register_thread(&stack_dummy);\n");
@@ -4160,7 +4199,7 @@ int main(int argc, char** argv) {{
             params_decl.push(format!("long long {}", Self::sanitize_c_name(&param.0)));
         }
 
-        self.out.push_str(&format!("long long {}__{}({}) {{\n", md.struct_name, md.name, params_decl.join(", ")));
+        self.out.push_str(&format!("long long {}__{}({}) {{\n", Self::mangle_c_ident(&md.struct_name), Self::mangle_c_ident(&md.name), params_decl.join(", ")));
 
         // Sorted iteration: HashMap order is nondeterministic and would make the
         // emitted C differ run-to-run (breaks reproducible builds + the
