@@ -134,7 +134,7 @@ impl UseCollector {
                 self.collect_expr(iterable);
                 self.collect_stmts(body);
             }
-            StmtNode::ExprStmt(expr) => {
+            StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
                 self.collect_expr(expr);
             }
             StmtNode::Break | StmtNode::Continue => {}
@@ -183,6 +183,12 @@ impl UseCollector {
             ExprNode::ListLiteral(items) => {
                 for item in items {
                     self.collect_expr(item);
+                }
+            }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    self.collect_expr(k);
+                    self.collect_expr(v);
                 }
             }
             ExprNode::Closure(_, body) => {
@@ -624,7 +630,7 @@ impl BorrowChecker {
 
             StmtNode::Break | StmtNode::Continue => {}
 
-            StmtNode::ExprStmt(expr) => {
+            StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
                 self.check_expr_reads(expr);
             }
         }
@@ -715,6 +721,12 @@ impl BorrowChecker {
             ExprNode::ListLiteral(items) => {
                 for item in items {
                     self.check_expr_reads(item);
+                }
+            }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    self.check_expr_reads(k);
+                    self.check_expr_reads(v);
                 }
             }
 

@@ -88,6 +88,485 @@ fn resolve_import_path(current_file: &Path, import_path: &str) -> PathBuf {
     resolved
 }
 
+fn rewrite_type_ann_privates(ta: &mut ast::TypeAnnotation, priv_types: &std::collections::HashMap<String, String>) {
+    match ta {
+        ast::TypeAnnotation::UserDefined(name) => {
+            if let Some(mangled) = priv_types.get(name.as_str()) {
+                *name = mangled.clone();
+            }
+        }
+        ast::TypeAnnotation::Generic(name, args) => {
+            if let Some(mangled) = priv_types.get(name.as_str()) {
+                *name = mangled.clone();
+            }
+            for a in args.iter_mut() {
+                rewrite_type_ann_privates(a, priv_types);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_expr_privates(
+    expr: &mut ast::Expr,
+    priv_funcs: &std::collections::HashMap<String, String>,
+    priv_types: &std::collections::HashMap<String, String>,
+    priv_variants: &std::collections::HashMap<String, String>,
+) {
+    match &mut expr.node {
+        ast::ExprNode::Identifier(name) => {
+            if let Some(m) = priv_variants.get(name.as_str()).or_else(|| priv_funcs.get(name.as_str())) {
+                *name = m.clone();
+            }
+        }
+        ast::ExprNode::Call(callee, args) => {
+            if let Some(m) = priv_funcs.get(callee.as_str()) {
+                *callee = m.clone();
+            }
+            for a in args.iter_mut() {
+                rewrite_expr_privates(a, priv_funcs, priv_types, priv_variants);
+            }
+        }
+        ast::ExprNode::StructCreate(sname, fields) => {
+            if let Some(m) = priv_types.get(sname.as_str()) {
+                *sname = m.clone();
+            }
+            for (_, v) in fields.iter_mut() {
+                rewrite_expr_privates(v, priv_funcs, priv_types, priv_variants);
+            }
+        }
+        ast::ExprNode::EnumCreate(ename, vname, args) => {
+            if let Some(m) = priv_types.get(ename.as_str()) {
+                *ename = m.clone();
+            }
+            if let Some(m) = priv_variants.get(vname.as_str()) {
+                *vname = m.clone();
+            }
+            for a in args.iter_mut() {
+                rewrite_expr_privates(a, priv_funcs, priv_types, priv_variants);
+            }
+        }
+        ast::ExprNode::Binary(l, _, r) | ast::ExprNode::Comparison(l, _, r) | ast::ExprNode::Logical(l, _, r) => {
+            rewrite_expr_privates(l, priv_funcs, priv_types, priv_variants);
+            rewrite_expr_privates(r, priv_funcs, priv_types, priv_variants);
+        }
+        ast::ExprNode::UnaryNot(e)
+        | ast::ExprNode::UnaryNeg(e)
+        | ast::ExprNode::Borrow(e)
+        | ast::ExprNode::Receive(e)
+        | ast::ExprNode::FieldAccess(e, _)
+        | ast::ExprNode::TryExpr(e)
+        | ast::ExprNode::Await(e) => {
+            rewrite_expr_privates(e, priv_funcs, priv_types, priv_variants);
+        }
+        ast::ExprNode::MethodCall(recv, _, args) => {
+            rewrite_expr_privates(recv, priv_funcs, priv_types, priv_variants);
+            for a in args.iter_mut() {
+                rewrite_expr_privates(a, priv_funcs, priv_types, priv_variants);
+            }
+        }
+        ast::ExprNode::ListLiteral(elems) => {
+            for e in elems.iter_mut() {
+                rewrite_expr_privates(e, priv_funcs, priv_types, priv_variants);
+            }
+        }
+        ast::ExprNode::MapLiteral(entries) => {
+            for (k, v) in entries.iter_mut() {
+                rewrite_expr_privates(k, priv_funcs, priv_types, priv_variants);
+                rewrite_expr_privates(v, priv_funcs, priv_types, priv_variants);
+            }
+        }
+        ast::ExprNode::Closure(_, body) => {
+            rewrite_stmts_privates(body, priv_funcs, priv_types, priv_variants);
+        }
+        ast::ExprNode::Integer(_)
+        | ast::ExprNode::FloatLiteral(_)
+        | ast::ExprNode::BoolLiteral(_)
+        | ast::ExprNode::StringLiteral(_)
+        | ast::ExprNode::Channel => {}
+    }
+}
+
+fn rewrite_stmts_privates(
+    stmts: &mut [ast::Stmt],
+    priv_funcs: &std::collections::HashMap<String, String>,
+    priv_types: &std::collections::HashMap<String, String>,
+    priv_variants: &std::collections::HashMap<String, String>,
+) {
+    for stmt in stmts.iter_mut() {
+        match &mut stmt.node {
+            ast::StmtNode::Set(_, e, ta) => {
+                rewrite_expr_privates(e, priv_funcs, priv_types, priv_variants);
+                if let Some(t) = ta {
+                    rewrite_type_ann_privates(t, priv_types);
+                }
+            }
+            ast::StmtNode::If(c, tb, eb) => {
+                rewrite_expr_privates(c, priv_funcs, priv_types, priv_variants);
+                rewrite_stmts_privates(tb, priv_funcs, priv_types, priv_variants);
+                if let Some(e) = eb {
+                    rewrite_stmts_privates(e, priv_funcs, priv_types, priv_variants);
+                }
+            }
+            ast::StmtNode::RepeatWhile(c, body) => {
+                rewrite_expr_privates(c, priv_funcs, priv_types, priv_variants);
+                rewrite_stmts_privates(body, priv_funcs, priv_types, priv_variants);
+            }
+            ast::StmtNode::Return(e)
+            | ast::StmtNode::Display(e)
+            | ast::StmtNode::ExprStmt(e)
+            | ast::StmtNode::MatchGuard(e) => {
+                rewrite_expr_privates(e, priv_funcs, priv_types, priv_variants);
+            }
+            ast::StmtNode::Spawn(fname, args) => {
+                if let Some(m) = priv_funcs.get(fname.as_str()) {
+                    *fname = m.clone();
+                }
+                for a in args.iter_mut() {
+                    rewrite_expr_privates(a, priv_funcs, priv_types, priv_variants);
+                }
+            }
+            ast::StmtNode::Send(v, c) => {
+                rewrite_expr_privates(v, priv_funcs, priv_types, priv_variants);
+                rewrite_expr_privates(c, priv_funcs, priv_types, priv_variants);
+            }
+            ast::StmtNode::FieldSet(o, _, v) => {
+                rewrite_expr_privates(o, priv_funcs, priv_types, priv_variants);
+                rewrite_expr_privates(v, priv_funcs, priv_types, priv_variants);
+            }
+            ast::StmtNode::Match(e, arms) => {
+                rewrite_expr_privates(e, priv_funcs, priv_types, priv_variants);
+                for (pat, _, body) in arms.iter_mut() {
+                    if !priv_variants.is_empty() {
+                        let mapped: Vec<String> = pat
+                            .split('\x1f')
+                            .map(|sub| priv_variants.get(sub).cloned().unwrap_or_else(|| sub.to_string()))
+                            .collect();
+                        *pat = mapped.join("\x1f");
+                    }
+                    rewrite_stmts_privates(body, priv_funcs, priv_types, priv_variants);
+                }
+            }
+            ast::StmtNode::ForEach(_, it, body) => {
+                rewrite_expr_privates(it, priv_funcs, priv_types, priv_variants);
+                rewrite_stmts_privates(body, priv_funcs, priv_types, priv_variants);
+            }
+            ast::StmtNode::Break | ast::StmtNode::Continue => {}
+        }
+    }
+}
+
+fn mangle_module_privates(
+    program: &mut ast::Program,
+    mod_idx: usize,
+    canonical_path: &Path,
+    private_symbols: &mut std::collections::HashMap<String, String>,
+) {
+    let mut priv_funcs = std::collections::HashMap::new();
+    let mut priv_types = std::collections::HashMap::new();
+    let mut priv_variants = std::collections::HashMap::new();
+    let mod_label = canonical_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("module")
+        .to_string();
+
+    for f in &mut program.functions {
+        if f.is_private {
+            let orig = f.name.clone();
+            let mangled = format!("__ep_priv_{}_{}", mod_idx, orig);
+            priv_funcs.insert(orig.clone(), mangled.clone());
+            if mod_idx > 0 {
+                private_symbols.entry(orig).or_insert_with(|| mod_label.clone());
+            }
+            f.name = mangled;
+        }
+    }
+    for sd in &mut program.struct_defs {
+        if sd.is_private {
+            let orig = sd.name.clone();
+            let mangled = format!("__ep_priv_{}_{}", mod_idx, orig);
+            priv_types.insert(orig.clone(), mangled.clone());
+            if mod_idx > 0 {
+                private_symbols.entry(orig).or_insert_with(|| mod_label.clone());
+            }
+            sd.name = mangled;
+        }
+    }
+    for ed in &mut program.enum_defs {
+        if ed.is_private {
+            let orig = ed.name.clone();
+            let mangled = format!("__ep_priv_{}_{}", mod_idx, orig);
+            priv_types.insert(orig.clone(), mangled.clone());
+            if mod_idx > 0 {
+                private_symbols.entry(orig).or_insert_with(|| mod_label.clone());
+            }
+            ed.name = mangled;
+            for (vname, _) in &mut ed.variants {
+                let vorig = vname.clone();
+                let vmangled = format!("__ep_priv_{}_{}", mod_idx, vorig);
+                priv_variants.insert(vorig.clone(), vmangled.clone());
+                if mod_idx > 0 {
+                    private_symbols.entry(vorig).or_insert_with(|| mod_label.clone());
+                }
+                *vname = vmangled;
+            }
+        }
+    }
+    if priv_funcs.is_empty() && priv_types.is_empty() && priv_variants.is_empty() {
+        return;
+    }
+
+    for f in &mut program.functions {
+        for (_, _, ta) in &mut f.params {
+            if let Some(t) = ta {
+                rewrite_type_ann_privates(t, &priv_types);
+            }
+        }
+        if let Some(rt) = &mut f.return_type {
+            rewrite_type_ann_privates(rt, &priv_types);
+        }
+        rewrite_stmts_privates(&mut f.body, &priv_funcs, &priv_types, &priv_variants);
+    }
+    for sd in &mut program.struct_defs {
+        for (_, ta, def_e) in &mut sd.fields {
+            rewrite_type_ann_privates(ta, &priv_types);
+            if let Some(e) = def_e {
+                rewrite_expr_privates(e, &priv_funcs, &priv_types, &priv_variants);
+            }
+        }
+    }
+    for ed in &mut program.enum_defs {
+        for (_, vfields) in &mut ed.variants {
+            for (_, ta) in vfields {
+                rewrite_type_ann_privates(ta, &priv_types);
+            }
+        }
+    }
+    for md in &mut program.method_defs {
+        if let Some(m) = priv_types.get(md.struct_name.as_str()) {
+            md.struct_name = m.clone();
+        }
+        for (_, _, ta) in &mut md.params {
+            if let Some(t) = ta {
+                rewrite_type_ann_privates(t, &priv_types);
+            }
+        }
+        if let Some(rt) = &mut md.return_type {
+            rewrite_type_ann_privates(rt, &priv_types);
+        }
+        rewrite_stmts_privates(&mut md.body, &priv_funcs, &priv_types, &priv_variants);
+    }
+    for ti in &mut program.trait_impls {
+        if let Some(m) = priv_types.get(ti.for_type.as_str()) {
+            ti.for_type = m.clone();
+        }
+        for m in &mut ti.methods {
+            rewrite_stmts_privates(&mut m.body, &priv_funcs, &priv_types, &priv_variants);
+        }
+    }
+    rewrite_stmts_privates(&mut program.top_level_constants, &priv_funcs, &priv_types, &priv_variants);
+}
+
+fn check_private_visibility_expr(
+    expr: &ast::Expr,
+    public_defs: &HashSet<String>,
+    private_symbols: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let check_name = |name: &str| -> Result<(), String> {
+        if !public_defs.contains(name) {
+            if let Some(mod_name) = private_symbols.get(name) {
+                return Err(format!("Visibility error: cannot access private symbol '{}' defined in module '{}'", name, mod_name));
+            }
+        }
+        Ok(())
+    };
+    match &expr.node {
+        ast::ExprNode::Call(callee, args) => {
+            check_name(callee)?;
+            for a in args {
+                check_private_visibility_expr(a, public_defs, private_symbols)?;
+            }
+        }
+        ast::ExprNode::StructCreate(sname, fields) => {
+            check_name(sname)?;
+            for (_, v) in fields {
+                check_private_visibility_expr(v, public_defs, private_symbols)?;
+            }
+        }
+        ast::ExprNode::EnumCreate(ename, vname, args) => {
+            if !ename.is_empty() {
+                check_name(ename)?;
+            }
+            check_name(vname)?;
+            for a in args {
+                check_private_visibility_expr(a, public_defs, private_symbols)?;
+            }
+        }
+        ast::ExprNode::Binary(l, _, r) | ast::ExprNode::Comparison(l, _, r) | ast::ExprNode::Logical(l, _, r) => {
+            check_private_visibility_expr(l, public_defs, private_symbols)?;
+            check_private_visibility_expr(r, public_defs, private_symbols)?;
+        }
+        ast::ExprNode::UnaryNot(e)
+        | ast::ExprNode::UnaryNeg(e)
+        | ast::ExprNode::Borrow(e)
+        | ast::ExprNode::Receive(e)
+        | ast::ExprNode::FieldAccess(e, _)
+        | ast::ExprNode::TryExpr(e)
+        | ast::ExprNode::Await(e) => {
+            check_private_visibility_expr(e, public_defs, private_symbols)?;
+        }
+        ast::ExprNode::MethodCall(r, _, args) => {
+            check_private_visibility_expr(r, public_defs, private_symbols)?;
+            for a in args {
+                check_private_visibility_expr(a, public_defs, private_symbols)?;
+            }
+        }
+        ast::ExprNode::ListLiteral(elems) => {
+            for e in elems {
+                check_private_visibility_expr(e, public_defs, private_symbols)?;
+            }
+        }
+        ast::ExprNode::MapLiteral(entries) => {
+            for (k, v) in entries {
+                check_private_visibility_expr(k, public_defs, private_symbols)?;
+                check_private_visibility_expr(v, public_defs, private_symbols)?;
+            }
+        }
+        ast::ExprNode::Closure(_, body) => {
+            check_private_visibility_stmts(body, public_defs, private_symbols)?;
+        }
+        ast::ExprNode::Identifier(_) => {}
+        _ => {}
+    }
+    Ok(())
+}
+
+fn check_private_visibility_stmts(
+    stmts: &[ast::Stmt],
+    public_defs: &HashSet<String>,
+    private_symbols: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    for stmt in stmts {
+        match &stmt.node {
+            ast::StmtNode::Set(_, e, _) => check_private_visibility_expr(e, public_defs, private_symbols)?,
+            ast::StmtNode::If(c, tb, eb) => {
+                check_private_visibility_expr(c, public_defs, private_symbols)?;
+                check_private_visibility_stmts(tb, public_defs, private_symbols)?;
+                if let Some(e) = eb {
+                    check_private_visibility_stmts(e, public_defs, private_symbols)?;
+                }
+            }
+            ast::StmtNode::RepeatWhile(c, body) => {
+                check_private_visibility_expr(c, public_defs, private_symbols)?;
+                check_private_visibility_stmts(body, public_defs, private_symbols)?;
+            }
+            ast::StmtNode::Return(e)
+            | ast::StmtNode::Display(e)
+            | ast::StmtNode::ExprStmt(e)
+            | ast::StmtNode::MatchGuard(e) => check_private_visibility_expr(e, public_defs, private_symbols)?,
+            ast::StmtNode::Spawn(fname, args) => {
+                if !public_defs.contains(fname.as_str()) {
+                    if let Some(mod_name) = private_symbols.get(fname.as_str()) {
+                        return Err(format!("Visibility error: cannot access private symbol '{}' defined in module '{}'", fname, mod_name));
+                    }
+                }
+                for a in args {
+                    check_private_visibility_expr(a, public_defs, private_symbols)?;
+                }
+            }
+            ast::StmtNode::Send(v, c) => {
+                check_private_visibility_expr(v, public_defs, private_symbols)?;
+                check_private_visibility_expr(c, public_defs, private_symbols)?;
+            }
+            ast::StmtNode::FieldSet(o, _, v) => {
+                check_private_visibility_expr(o, public_defs, private_symbols)?;
+                check_private_visibility_expr(v, public_defs, private_symbols)?;
+            }
+            ast::StmtNode::Match(e, arms) => {
+                check_private_visibility_expr(e, public_defs, private_symbols)?;
+                for (pat, _, body) in arms {
+                    for sub in pat.split('\x1f') {
+                        if !public_defs.contains(sub) {
+                            if let Some(mod_name) = private_symbols.get(sub) {
+                                return Err(format!("Visibility error: cannot access private symbol '{}' defined in module '{}'", sub, mod_name));
+                            }
+                        }
+                    }
+                    check_private_visibility_stmts(body, public_defs, private_symbols)?;
+                }
+            }
+            ast::StmtNode::ForEach(_, it, body) => {
+                check_private_visibility_expr(it, public_defs, private_symbols)?;
+                check_private_visibility_stmts(body, public_defs, private_symbols)?;
+            }
+            ast::StmtNode::Break | ast::StmtNode::Continue => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_private_visibility(
+    program: &ast::Program,
+    private_symbols: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    if private_symbols.is_empty() {
+        return Ok(());
+    }
+    let mut public_defs = HashSet::new();
+    for f in &program.functions {
+        if !f.is_private {
+            public_defs.insert(f.name.clone());
+        }
+    }
+    for e in &program.externals {
+        public_defs.insert(e.name.clone());
+    }
+    for sd in &program.struct_defs {
+        if !sd.is_private {
+            public_defs.insert(sd.name.clone());
+        }
+    }
+    for ed in &program.enum_defs {
+        if !ed.is_private {
+            public_defs.insert(ed.name.clone());
+            for (v, _) in &ed.variants {
+                public_defs.insert(v.clone());
+            }
+        }
+    }
+    for f in &program.functions {
+        let mut local_public = public_defs.clone();
+        for (p, _, _) in &f.params {
+            local_public.insert(p.clone());
+        }
+        for s in &f.body {
+            if let ast::StmtNode::Set(n, _, _) = &s.node {
+                local_public.insert(n.clone());
+            }
+        }
+        check_private_visibility_stmts(&f.body, &local_public, private_symbols)?;
+    }
+    for md in &program.method_defs {
+        let mut local_public = public_defs.clone();
+        for (p, _, _) in &md.params {
+            local_public.insert(p.clone());
+        }
+        check_private_visibility_stmts(&md.body, &local_public, private_symbols)?;
+    }
+    for ti in &program.trait_impls {
+        for m in &ti.methods {
+            let mut local_public = public_defs.clone();
+            for (p, _, _) in &m.params {
+                local_public.insert(p.clone());
+            }
+            check_private_visibility_stmts(&m.body, &local_public, private_symbols)?;
+        }
+    }
+    check_private_visibility_stmts(&program.top_level_constants, &public_defs, private_symbols)?;
+    Ok(())
+}
+
 fn parse_all_modules(
     entry_path: &Path,
     lang_override: Option<&str>,
@@ -100,12 +579,14 @@ fn parse_all_modules(
     all_trait_defs: &mut Vec<ast::TraitDef>,
     all_trait_impls: &mut Vec<ast::TraitImpl>,
     all_top_level_constants: &mut Vec<ast::Stmt>,
+    private_symbols: &mut std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
     let canonical_path = entry_path.canonicalize().map_err(|e| format!("Could not canonicalize path '{}': {}", entry_path.display(), e))?;
     
     if parsed_files.contains(&canonical_path) {
         return Ok(());
     }
+    let mod_idx = parsed_files.len();
     parsed_files.insert(canonical_path.clone());
 
     let source = fs::read_to_string(&canonical_path).map_err(|e| format!("Error reading file '{}': {}", canonical_path.display(), e))?;
@@ -120,7 +601,7 @@ fn parse_all_modules(
     };
 
     let mut parser = parser::Parser::new(tokens);
-    let program = match parser.parse_program() {
+    let mut program = match parser.parse_program() {
         Ok(prog) => prog,
         Err(errors) => {
             for e in &errors {
@@ -129,6 +610,8 @@ fn parse_all_modules(
             return Err(format!("{} parse error(s)", errors.len()));
         }
     };
+
+    mangle_module_privates(&mut program, mod_idx, &canonical_path, private_symbols);
 
     all_functions.extend(program.functions);
     all_externals.extend(program.externals);
@@ -157,15 +640,25 @@ fn parse_all_modules(
             let mut mod_traits: Vec<ast::TraitDef> = Vec::new();
             let mut mod_trait_impls: Vec<ast::TraitImpl> = Vec::new();
             let mut mod_constants: Vec<ast::Stmt> = Vec::new();
-            parse_all_modules(&resolved_path, None, parsed_files, &mut mod_funcs, &mut mod_externs, &mut mod_structs, &mut mod_enums, &mut mod_methods, &mut mod_traits, &mut mod_trait_impls, &mut mod_constants)?;
+            parse_all_modules(&resolved_path, None, parsed_files, &mut mod_funcs, &mut mod_externs, &mut mod_structs, &mut mod_enums, &mut mod_methods, &mut mod_traits, &mut mod_trait_impls, &mut mod_constants, private_symbols)?;
             all_top_level_constants.extend(mod_constants);
 
             // Add original-named functions (for internal module calls)
             for f in &mod_funcs {
                 all_functions.push(f.clone());
             }
-            // Add prefixed aliases
+            // Add prefixed aliases (skip private functions!)
             for f in mod_funcs {
+                if f.is_private {
+                    if let Some(rest) = f.name.strip_prefix("__ep_priv_") {
+                        if let Some(idx) = rest.find('_') {
+                            let orig = &rest[idx + 1..];
+                            let mod_label = resolved_path.file_name().and_then(|s| s.to_str()).unwrap_or("module").to_string();
+                            private_symbols.entry(format!("{}_{}", prefix, orig)).or_insert(mod_label);
+                        }
+                    }
+                    continue;
+                }
                 let mut aliased = f;
                 aliased.name = format!("{}_{}", prefix, aliased.name);
                 all_functions.push(aliased);
@@ -185,7 +678,7 @@ fn parse_all_modules(
             all_trait_impls.extend(mod_trait_impls);
         } else {
             // Unaliased import: dump everything into global namespace (backward compatible)
-            parse_all_modules(&resolved_path, None, parsed_files, all_functions, all_externals, all_struct_defs, all_enum_defs, all_method_defs, all_trait_defs, all_trait_impls, all_top_level_constants)?;
+            parse_all_modules(&resolved_path, None, parsed_files, all_functions, all_externals, all_struct_defs, all_enum_defs, all_method_defs, all_trait_defs, all_trait_impls, all_top_level_constants, private_symbols)?;
         }
     }
 
@@ -867,6 +1360,12 @@ fn main() {
         return;
     }
 
+    // Handle 'ernos format <file.ep|dir> [--prose] [--lang <code>] [--check] [--stdout]'
+    if args[1] == "format" || args[1] == "fmt" {
+        run_format_command(&args[2..]);
+        return;
+    }
+
     // Handle global flags
     if args[1] == "--version" || args[1] == "-v" {
         println!("Ernos Compiler v1.0.0");
@@ -917,6 +1416,12 @@ fn main() {
         println!("  string_split(s: Str, delim: Str) -> List     Split string into list of parts");
         println!("  char_at(s: Str, index: Int) -> Int           Get character code at index");
         println!("  char_from_code(code: Int) -> Str             Create single-char string from code");
+        println!("  utf8_length(s: Str) -> Int                   Count Unicode codepoints in UTF-8 text");
+        println!("  byte_length(s: Str) -> Int                   Count raw UTF-8 bytes");
+        println!("  utf8_substring(s: Str, start: Int, n: Int) -> Str  Codepoint-safe UTF-8 slice");
+        println!("  utf8_char_at(s: Str, idx: Int) -> Str        Single UTF-8 character at codepoint index");
+        println!("  utf8_codepoint_at(s: Str, idx: Int) -> Int   Unicode scalar value at codepoint index");
+        println!("  utf8_from_codepoint(cp: Int) -> Str          Encode Unicode scalar value to UTF-8");
         println!("  f\"Hello {{name}}!\"                           F-string interpolation");
         println!();
         println!("  ── Lists ──");
@@ -1011,11 +1516,12 @@ fn main() {
         let mut all_trait_impls = Vec::new();
         let mut all_constants = Vec::new();
         let mut parsed_files = HashSet::new();
+        let mut private_symbols = std::collections::HashMap::new();
         let check_lang: Option<&str> = args
             .iter()
             .position(|a| a == "--lang")
             .and_then(|idx| args.get(idx + 1).map(|s| s.as_str()));
-        match parse_all_modules(input_path, check_lang, &mut parsed_files, &mut all_functions, &mut all_externals, &mut all_struct_defs, &mut all_enum_defs, &mut all_method_defs, &mut all_trait_defs, &mut all_trait_impls, &mut all_constants) {
+        match parse_all_modules(input_path, check_lang, &mut parsed_files, &mut all_functions, &mut all_externals, &mut all_struct_defs, &mut all_enum_defs, &mut all_method_defs, &mut all_trait_defs, &mut all_trait_impls, &mut all_constants, &mut private_symbols) {
             Ok(()) => {
                 // Build program AST and run the type checker — not just syntax checking
                 let program = ast::Program {
@@ -1030,27 +1536,56 @@ fn main() {
                     top_level_constants: all_constants,
                 };
 
+                if let Err(verr) = check_private_visibility(&program, &private_symbols) {
+                    eprintln!("Error: {}", verr);
+                    std::process::exit(1);
+                }
+
+                let root_src = fs::read_to_string(input_path).unwrap_or_default();
+                let root_lang = i18n::detect_language(&root_src, check_lang).0;
+                let root_lines: Vec<&str> = root_src.lines().collect();
+
                 let (type_errors, _type_warnings) = type_check::TypeChecker::check_full(&program);
                 if !type_errors.is_empty() {
-                    eprintln!("\n\x1b[1;31m── Type Errors ({}) ──\x1b[0m", type_errors.len());
+                    let hdr = i18n::localized_label(root_lang, "Type Errors");
+                    eprintln!("\n\x1b[1;31m── {} ({}) ──\x1b[0m", hdr, type_errors.len());
                     for err in &type_errors {
-                        eprintln!("  \x1b[1;31merror\x1b[0m: {}", err);
+                        if root_lang == "en" {
+                            eprintln!("  \x1b[1;31merror\x1b[0m: {}", err);
+                        } else {
+                            let mut diag = diagnostics::Diagnostic::error(err.message.clone())
+                                .at(&args[2], err.span.line, err.span.col);
+                            if err.span.line > 0 {
+                                if let Some(&src_ln) = root_lines.get(err.span.line - 1) {
+                                    diag = diag.with_source(src_ln);
+                                }
+                            }
+                            if let Some(hint) = &err.hint {
+                                diag = diag.with_suggestion(hint.clone());
+                            }
+                            eprint!("{}", diag.render_in_lang(root_lang));
+                        }
                     }
                     eprintln!();
-                    eprintln!("\x1b[1;31m✗\x1b[0m {} — {} type error(s) found",
-                        args[2], type_errors.len());
+                    eprintln!("\x1b[1;31m✗\x1b[0m {} — {} ({})",
+                        args[2], i18n::localized_label(root_lang, "Type Errors"), type_errors.len());
                     std::process::exit(1);
                 }
 
                 let borrow_errors = borrow_check::BorrowChecker::check(&program);
                 if !borrow_errors.is_empty() {
-                    eprintln!("\n\x1b[1;31m── Ownership Errors ({}) ──\x1b[0m", borrow_errors.len());
+                    let hdr = i18n::localized_label(root_lang, "Ownership Errors");
+                    eprintln!("\n\x1b[1;31m── {} ({}) ──\x1b[0m", hdr, borrow_errors.len());
                     for err in &borrow_errors {
-                        eprint!("{}", err);
+                        if root_lang == "en" {
+                            eprint!("{}", err);
+                        } else {
+                            eprint!("{}", i18n::localize_diagnostic(root_lang, &format!("{}", err)));
+                        }
                     }
                     eprintln!();
-                    eprintln!("\x1b[1;31m✗\x1b[0m {} — {} ownership/borrowing error(s) found",
-                        args[2], borrow_errors.len());
+                    eprintln!("\x1b[1;31m✗\x1b[0m {} — {} ({})",
+                        args[2], i18n::localized_label(root_lang, "Ownership Errors"), borrow_errors.len());
                     std::process::exit(1);
                 }
 
@@ -1121,8 +1656,17 @@ fn main() {
         .iter()
         .position(|a| a == "--lang")
         .and_then(|idx| args.get(idx + 1).map(|s| s.as_str()));
-    if let Err(err_msg) = parse_all_modules(input_path, cli_lang, &mut parsed_files, &mut all_functions, &mut all_externals, &mut all_struct_defs, &mut all_enum_defs, &mut all_method_defs, &mut all_trait_defs, &mut all_trait_impls, &mut all_top_level_constants) {
-        eprintln!("Compiler Error: {}", err_msg);
+    let root_src = fs::read_to_string(input_path).unwrap_or_default();
+    let root_lang = i18n::detect_language(&root_src, cli_lang).0;
+    let root_lines: Vec<&str> = root_src.lines().collect();
+
+    let mut private_symbols = std::collections::HashMap::new();
+    if let Err(err_msg) = parse_all_modules(input_path, cli_lang, &mut parsed_files, &mut all_functions, &mut all_externals, &mut all_struct_defs, &mut all_enum_defs, &mut all_method_defs, &mut all_trait_defs, &mut all_trait_impls, &mut all_top_level_constants, &mut private_symbols) {
+        if root_lang == "en" {
+            eprintln!("Compiler Error: {}", err_msg);
+        } else {
+            eprintln!("{}: {}", i18n::localized_label(root_lang, "Syntax Error"), i18n::localize_diagnostic(root_lang, &err_msg));
+        }
         std::process::exit(1);
     }
 
@@ -1148,6 +1692,11 @@ fn main() {
         trait_impls: all_trait_impls,
         top_level_constants: all_top_level_constants,
     };
+
+    if let Err(verr) = check_private_visibility(&program, &private_symbols) {
+        eprintln!("Error: {}", verr);
+        std::process::exit(1);
+    }
 
     // Validate that main function exists
     if !is_test_mode {
@@ -1185,23 +1734,53 @@ fn main() {
     // ownership checks.
     let (type_errors, _type_warnings) = type_check::TypeChecker::check_full(&program);
     if !type_errors.is_empty() {
-        eprintln!("\n\x1b[1;31m── Type Errors ({}) ──\x1b[0m", type_errors.len());
+        let hdr = i18n::localized_label(root_lang, "Type Errors");
+        eprintln!("\n\x1b[1;31m── {} ({}) ──\x1b[0m", hdr, type_errors.len());
         for err in &type_errors {
-            eprintln!("  \x1b[1;31merror\x1b[0m: {}", err);
+            if root_lang == "en" {
+                eprintln!("  \x1b[1;31merror\x1b[0m: {}", err);
+            } else {
+                let mut diag = diagnostics::Diagnostic::error(err.message.clone())
+                    .at(input_path_str, err.span.line, err.span.col);
+                if err.span.line > 0 {
+                    if let Some(&src_ln) = root_lines.get(err.span.line - 1) {
+                        diag = diag.with_source(src_ln);
+                    }
+                }
+                if let Some(hint) = &err.hint {
+                    diag = diag.with_suggestion(hint.clone());
+                }
+                eprint!("{}", diag.render_in_lang(root_lang));
+            }
         }
         eprintln!();
-        eprintln!("\x1b[1;31mCompilation failed:\x1b[0m {} type error(s) found. Fix all type errors before compiling.", type_errors.len());
+        if root_lang == "en" {
+            eprintln!("\x1b[1;31mCompilation failed:\x1b[0m {} type error(s) found. Fix all type errors before compiling.", type_errors.len());
+        } else {
+            eprintln!("\x1b[1;31m{}:\x1b[0m {} ({})",
+                i18n::localized_label(root_lang, "Compilation failed"), hdr, type_errors.len());
+        }
         std::process::exit(1);
     }
 
     let borrow_errors = borrow_check::BorrowChecker::check(&program);
     if !borrow_errors.is_empty() {
-        eprintln!("\n\x1b[1;31m── Ownership Errors ({}) ──\x1b[0m", borrow_errors.len());
+        let hdr = i18n::localized_label(root_lang, "Ownership Errors");
+        eprintln!("\n\x1b[1;31m── {} ({}) ──\x1b[0m", hdr, borrow_errors.len());
         for err in &borrow_errors {
-            eprint!("{}", err);
+            if root_lang == "en" {
+                eprint!("{}", err);
+            } else {
+                eprint!("{}", i18n::localize_diagnostic(root_lang, &format!("{}", err)));
+            }
         }
         eprintln!();
-        eprintln!("\x1b[1;31mCompilation failed:\x1b[0m {} ownership/borrowing error(s) found. Fix all safety violations before compiling.", borrow_errors.len());
+        if root_lang == "en" {
+            eprintln!("\x1b[1;31mCompilation failed:\x1b[0m {} ownership/borrowing error(s) found. Fix all safety violations before compiling.", borrow_errors.len());
+        } else {
+            eprintln!("\x1b[1;31m{}:\x1b[0m {} ({})",
+                i18n::localized_label(root_lang, "Compilation failed"), hdr, borrow_errors.len());
+        }
         std::process::exit(1);
     }
 
@@ -2554,6 +3133,7 @@ fn check_stmt_eq(ctx: &str, a: &ast::Stmt, b: &ast::Stmt) -> Result<(), String> 
             check_stmts_eq(&format!("{}.for", ctx), b1, b2)
         }
         (Break, Break) | (Continue, Continue) => Ok(()),
+        (MatchGuard(g1), MatchGuard(g2)) => check_expr_eq(ctx, g1, g2),
         _ => Err(format!("AST stmt kind mismatch in {}: {:?} vs {:?}", ctx, a.node, b.node)),
     }
 }
@@ -2571,7 +3151,7 @@ fn flatten_join<'a>(e: &'a ast::Expr, out: &mut Vec<&'a ast::Expr>) {
 
 fn norm_call_name(name: &str) -> &str {
     match name {
-        "ep_len" | "length_list" | "string_length" => "__len__",
+        "ep_len" | "length_list" | "utf8_length" => "__len__",
         "concat" | "ep_join_text" => "__join__",
         other => other,
     }
@@ -2586,6 +3166,14 @@ fn check_expr_eq(ctx: &str, a: &ast::Expr, b: &ast::Expr) -> Result<(), String> 
         _ => false,
     };
     if is_empty_list(a) && is_empty_list(b) {
+        return Ok(());
+    }
+    let is_empty_map = |e: &ast::Expr| match &e.node {
+        MapLiteral(v) => v.is_empty(),
+        Call(n, args) => n == "create_map" && args.is_empty(),
+        _ => false,
+    };
+    if is_empty_map(a) && is_empty_map(b) {
         return Ok(());
     }
     // Normalize UnaryNeg(Integer(n)) <-> Integer(-n) and FloatLiteral
@@ -2701,6 +3289,13 @@ fn check_expr_eq(ctx: &str, a: &ast::Expr, b: &ast::Expr) -> Result<(), String> 
         (ListLiteral(l1), ListLiteral(l2)) if l1.len() == l2.len() => {
             for (x, y) in l1.iter().zip(l2.iter()) {
                 check_expr_eq(ctx, x, y)?;
+            }
+            Ok(())
+        }
+        (MapLiteral(m1), MapLiteral(m2)) if m1.len() == m2.len() => {
+            for ((k1, v1), (k2, v2)) in m1.iter().zip(m2.iter()) {
+                check_expr_eq(ctx, k1, k2)?;
+                check_expr_eq(ctx, v1, v2)?;
             }
             Ok(())
         }
@@ -3212,5 +3807,235 @@ fn run_to_prose_command(sub_args: &[String]) {
             out_dir_str,
             if verify { " (all verified)" } else { "" }
         );
+    }
+}
+
+fn print_format_usage() {
+    eprintln!("Usage: ernos format <file.ep | directory> [options]");
+    eprintln!();
+    eprintln!("Format ErnosPlain (.ep) files in Classic or Fluid Prose across all 10 languages.");
+    eprintln!();
+    eprintln!("Options:");
+    eprintln!("  --prose        Format as canonical Fluid Prose (even if input is Classic syntax)");
+    eprintln!("  --lang <code>  Format/translate into target language (en, es, zh, hi, pt, fr, ar, de, ja, ru)");
+    eprintln!("  --check        Exit 1 if any file would be reformatted (CI mode; writes nothing)");
+    eprintln!("  --stdout       Print formatted output to stdout (single-file mode; writes nothing)");
+    eprintln!("  -h, --help     Show this help message");
+}
+
+fn is_fluid_prose_source(source: &str) -> bool {
+    let mut prose_score: i32 = 0;
+    let mut classic_score: i32 = 0;
+    for raw_line in source.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.ends_with('.') || trimmed.ends_with('。') || trimmed.ends_with('।') {
+            prose_score += 1;
+        }
+        if trimmed.starts_with("define ") || trimmed.starts_with("set ") || trimmed.starts_with("display ") {
+            classic_score += 2;
+        }
+        if trimmed.starts_with("To ") || trimmed.starts_with("Let ") || trimmed.starts_with("Say ")
+            || trimmed.starts_with("Give back ") || trimmed == "Done."
+        {
+            prose_score += 2;
+        }
+    }
+    prose_score > classic_score
+}
+
+fn format_classic_source(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut blank_run = 0usize;
+    for raw_line in source.lines() {
+        // Normalize leading tabs to 4 spaces and strip trailing horizontal whitespace
+        let mut leading_spaces = 0usize;
+        let mut rest_idx = 0usize;
+        for (idx, ch) in raw_line.char_indices() {
+            match ch {
+                ' ' => leading_spaces += 1,
+                '\t' => leading_spaces += 4,
+                _ => {
+                    rest_idx = idx;
+                    break;
+                }
+            }
+            rest_idx = idx + ch.len_utf8();
+        }
+        let body = raw_line[rest_idx..].trim_end_matches(|c| c == ' ' || c == '\t' || c == '\r');
+        if body.is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !out.is_empty() {
+                out.push('\n');
+            }
+        } else {
+            blank_run = 0;
+            for _ in 0..leading_spaces {
+                out.push(' ');
+            }
+            out.push_str(body);
+            out.push('\n');
+        }
+    }
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn format_one_ep_file(
+    path: &Path,
+    force_prose: bool,
+    lang_override: Option<&str>,
+) -> Result<String, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+    let (detected_lang, _) = i18n::detect_language(&source, None);
+    let target_lang = lang_override.unwrap_or(detected_lang);
+    let use_prose = force_prose || lang_override.is_some() || is_fluid_prose_source(&source);
+
+    if use_prose {
+        let mut lexer = lexer::Lexer::new(&source);
+        let tokens = lexer
+            .tokenize()
+            .map_err(|e| format!("Lexer error in '{}': {}", path.display(), e.message))?;
+        let mut parser = parser::Parser::new(tokens);
+        let program = parser
+            .parse_program()
+            .map_err(|errs| format!("Parse error in '{}': {} error(s)", path.display(), errs.len()))?;
+        let formatted = emit_prose::emit_prose_from_ep_lang(&program, Some(&source), target_lang);
+        // Verify AST parity before accepting formatted output
+        let mut vlex = lexer::Lexer::new_with_lang(&formatted, Some(target_lang));
+        let vtoks = vlex
+            .tokenize()
+            .map_err(|e| format!("Formatted output lex error in '{}': {}", path.display(), e.message))?;
+        let mut vparser = parser::Parser::new(vtoks);
+        let vprog = vparser
+            .parse_program()
+            .map_err(|errs| format!("Formatted output parse error in '{}': {} error(s)", path.display(), errs.len()))?;
+        check_ast_parity(&program, &vprog)
+            .map_err(|e| format!("Format AST parity failure in '{}': {}", path.display(), e))?;
+        Ok(formatted)
+    } else {
+        let formatted = format_classic_source(&source);
+        // Verify formatted classic file still parses cleanly
+        let mut vlex = lexer::Lexer::new(&formatted);
+        let vtoks = vlex
+            .tokenize()
+            .map_err(|e| format!("Formatted classic lex error in '{}': {}", path.display(), e.message))?;
+        let mut vparser = parser::Parser::new(vtoks);
+        vparser
+            .parse_program()
+            .map_err(|errs| format!("Formatted classic parse error in '{}': {} error(s)", path.display(), errs.len()))?;
+        Ok(formatted)
+    }
+}
+
+fn run_format_command(sub_args: &[String]) {
+    let mut target: Option<String> = None;
+    let mut force_prose = false;
+    let mut check_only = false;
+    let mut to_stdout = false;
+    let mut lang_override: Option<String> = None;
+
+    let mut i = 0;
+    while i < sub_args.len() {
+        match sub_args[i].as_str() {
+            "-h" | "--help" => {
+                print_format_usage();
+                return;
+            }
+            "--prose" => force_prose = true,
+            "--check" => check_only = true,
+            "--stdout" => to_stdout = true,
+            "--lang" => {
+                i += 1;
+                if i >= sub_args.len() {
+                    eprintln!("Error: --lang requires a language code.");
+                    std::process::exit(1);
+                }
+                match i18n::find_language(&sub_args[i]) {
+                    Some(spec) => lang_override = Some(spec.code.to_string()),
+                    None => {
+                        eprintln!("Error: unsupported language '{}'.", sub_args[i]);
+                        std::process::exit(1);
+                    }
+                }
+            }
+            arg if arg.starts_with('-') => {
+                eprintln!("Unknown option for format: {}", arg);
+                print_format_usage();
+                std::process::exit(1);
+            }
+            arg => {
+                if target.is_some() {
+                    eprintln!("Unexpected extra argument: {}", arg);
+                    std::process::exit(1);
+                }
+                target = Some(arg.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    let Some(target_str) = target else {
+        eprintln!("Error: missing input <file.ep | directory>.");
+        print_format_usage();
+        std::process::exit(1);
+    };
+
+    let target_path = Path::new(&target_str);
+    if !target_path.exists() {
+        eprintln!("Error: '{}' does not exist.", target_str);
+        std::process::exit(1);
+    }
+
+    let mut files = Vec::new();
+    if target_path.is_file() {
+        files.push(target_path.to_path_buf());
+    } else if let Err(e) = collect_ep_files(target_path, &mut files) {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    }
+
+    let mut changed = 0usize;
+    for file in &files {
+        let orig = fs::read_to_string(file).unwrap_or_default();
+        let formatted = match format_one_ep_file(file, force_prose, lang_override.as_deref()) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("\x1b[1;31m✗\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        };
+        if to_stdout {
+            print!("{}", formatted);
+            continue;
+        }
+        if formatted != orig {
+            changed += 1;
+            if check_only {
+                println!("Would reformat: {}", file.display());
+            } else {
+                if let Err(e) = fs::write(file, &formatted) {
+                    eprintln!("Error writing '{}': {}", file.display(), e);
+                    std::process::exit(1);
+                }
+                println!("\x1b[1;32m✓\x1b[0m Formatted {}", file.display());
+            }
+        }
+    }
+
+    if check_only {
+        if changed > 0 {
+            eprintln!("{} file(s) need formatting.", changed);
+            std::process::exit(1);
+        }
+        println!("\x1b[1;32m✓\x1b[0m All {} file(s) properly formatted.", files.len());
     }
 }

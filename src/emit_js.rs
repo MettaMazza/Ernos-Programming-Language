@@ -295,6 +295,7 @@ fn emit_stmt(out: &mut String, stmt: &StmtNode, depth: usize) {
             emit_expr(out, &expr.node);
             out.push_str(";\n");
         }
+        StmtNode::MatchGuard(_) => {}
 
         StmtNode::FieldSet(obj, field, val) => {
             indent(out, depth);
@@ -593,6 +594,19 @@ fn emit_expr(out: &mut String, expr: &ExprNode) {
                 emit_expr(out, &e.node);
             }
             out.push(']');
+        }
+
+        ExprNode::MapLiteral(entries) => {
+            out.push_str("new Map([");
+            for (i, (k, v)) in entries.iter().enumerate() {
+                if i > 0 { out.push_str(", "); }
+                out.push('[');
+                emit_expr(out, &k.node);
+                out.push_str(", ");
+                emit_expr(out, &v.node);
+                out.push(']');
+            }
+            out.push_str("])");
         }
 
         ExprNode::Closure(params, body) => {

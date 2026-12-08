@@ -3,118 +3,242 @@
   "name": "ErnosPlain",
   "scopeName": "source.ep",
   "patterns": [
-    { "include": "#comments" },
-    { "include": "#strings" },
-    { "include": "#declarations" },
-    { "include": "#types" },
-    { "include": "#constants" },
-    { "include": "#keywords" },
-    { "include": "#operators" },
-    { "include": "#numbers" },
-    { "include": "#punctuation" }
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#language_header"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#punctuation"
+    }
   ],
   "repository": {
     "comments": {
       "patterns": [
-        { "name": "comment.line.documentation.ep", "match": "^\\s*###.*$" },
-        { "name": "comment.line.number-sign.ep", "match": "#.*$" }
+        {
+          "name": "comment.line.documentation.ep",
+          "match": "^\\s*###.*$"
+        },
+        {
+          "name": "comment.line.number-sign.ep",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "language_header": {
+      "patterns": [
+        {
+          "name": "meta.preprocessor.language.ep",
+          "match": "(?i)^\\s*(language|lenguaje|sprache|langue|lingua|idioma|língua|اللغه|اللغة|язык|भाषा|لغة|言語|语言|語言)\\s*[:：]\\s*([^\\.\\。\\।]+)[.\\。\\।]?",
+          "captures": {
+            "1": {
+              "name": "keyword.control.directive.ep"
+            },
+            "2": {
+              "name": "entity.name.tag.language.ep"
+            }
+          }
+        }
       ]
     },
     "strings": {
       "patterns": [
         {
           "name": "string.quoted.triple.ep",
-          "begin": "\\\"\\\"\\\"",
-          "end": "\\\"\\\"\\\"",
-          "patterns": [{ "include": "#escapes" }]
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
         },
         {
           "name": "string.interpolated.ep",
-          "begin": "\\bf\\s*(\\\")",
-          "beginCaptures": { "1": { "name": "punctuation.definition.string.begin.ep" } },
-          "end": "(\\\")",
-          "endCaptures": { "1": { "name": "punctuation.definition.string.end.ep" } },
+          "begin": "\\bf\\s*(\")",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.begin.ep"
+            }
+          },
+          "end": "(\")",
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.ep"
+            }
+          },
           "patterns": [
-            { "include": "#escapes" },
+            {
+              "include": "#escapes"
+            },
             {
               "name": "meta.interpolation.ep",
               "begin": "\\{",
-              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.ep" } },
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.begin.ep"
+                }
+              },
               "end": "\\}",
-              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.ep" } },
-              "patterns": [{ "include": "$self" }]
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.end.ep"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
             }
           ]
         },
         {
           "name": "string.quoted.double.ep",
-          "begin": "\\\"",
-          "end": "\\\"",
-          "patterns": [{ "include": "#escapes" }]
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
         }
       ]
     },
     "escapes": {
       "patterns": [
-        { "name": "constant.character.escape.ep", "match": "\\\\(?:[nt\\\"\\\\]|.)" }
+        {
+          "name": "constant.character.escape.ep",
+          "match": "\\\\(?:[nt\"\\\\]|.)"
+        }
       ]
     },
     "declarations": {
       "patterns": [
         {
-          "match": "\\b(define|describe)\\s+(structure|choice|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "(?i)\\b(?:(private)\\s+)?(define|describe)\\s+(structure|choice|trait)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)",
           "captures": {
-            "1": { "name": "keyword.declaration.ep" },
-            "2": { "name": "storage.type.ep" },
-            "3": { "name": "entity.name.type.ep" }
+            "1": {
+              "name": "storage.modifier.ep"
+            },
+            "2": {
+              "name": "keyword.declaration.ep"
+            },
+            "3": {
+              "name": "storage.type.ep"
+            },
+            "4": {
+              "name": "entity.name.type.ep"
+            }
           }
         },
         {
-          "match": "\\b(define|describe)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "(?i)\\b(?:(private)\\s+)?(define|describe)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)",
           "captures": {
-            "1": { "name": "keyword.declaration.function.ep" },
-            "2": { "name": "entity.name.function.ep" }
+            "1": {
+              "name": "storage.modifier.ep"
+            },
+            "2": {
+              "name": "keyword.declaration.function.ep"
+            },
+            "3": {
+              "name": "entity.name.function.ep"
+            }
           }
         },
         {
-          "match": "\\b(variant|field)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "(?i)\\b(variant|field)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)",
           "captures": {
-            "1": { "name": "keyword.declaration.ep" },
-            "2": { "name": "variable.other.member.ep" }
+            "1": {
+              "name": "keyword.declaration.ep"
+            },
+            "2": {
+              "name": "variable.other.member.ep"
+            }
           }
         },
         {
-          "match": "\\b(import)\\s+(\\\")([^\\\"]+)(\\\")",
+          "match": "(?i)\\b(import|use|usar|utiliser|verwenden)\\s+(\")([^\"]+)(\")",
           "captures": {
-            "1": { "name": "keyword.control.import.ep" },
-            "2": { "name": "punctuation.definition.string.begin.ep" },
-            "3": { "name": "string.quoted.double.ep" },
-            "4": { "name": "punctuation.definition.string.end.ep" }
+            "1": {
+              "name": "keyword.control.import.ep"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.ep"
+            },
+            "3": {
+              "name": "string.quoted.double.ep"
+            },
+            "4": {
+              "name": "punctuation.definition.string.end.ep"
+            }
           }
         }
       ]
     },
     "types": {
       "patterns": [
-        { "name": "support.type.builtin.ep", "match": "\\b(?:Int|Float|Bool|Str|List|Map|Channel|Unit)\\b" },
-        { "name": "storage.type.ep", "match": "\\b(?:structure|choice|trait|variant|field|as|returning|returns|implement)\\b" }
+        {
+          "name": "support.type.builtin.ep",
+          "match": "\\b(?:Wahrheitswert|Schalter|Booleano|Bandeira|Ganzzahl|Channel|Drapeau|Boolean|Dezimal|Décimal|Integer|Decimal|Bandera|Booléen|Cadena|Entero|Nombre|Numero|String|Number|Entier|Número|Lista|Liste|Texte|Texto|Float|Whole|Text|Unit|Bool|Real|Zahl|Flag|List|Map|Str|Int)\\b"
+        },
+        {
+          "name": "support.type.builtin.unicode.ep",
+          "match": "(?<![\\p{L}\\p{N}_])(?:संख्या|Список|Логика|قائمة|Дробь|दशमलव|منطقي|Целое|Текст|Число|テキスト|सूची|ध्वज|Флаг|عشري|علم|رقم|عدد|पाठ|リスト|文字列|整数|数字|布尔|文本|标志|نص|列表|真偽|小数)(?![\\p{L}\\p{N}_])"
+        }
       ]
     },
     "constants": {
       "patterns": [
-        { "name": "constant.language.boolean.ep", "match": "\\b(?:true|false)\\b" },
-        { "name": "constant.language.channel.ep", "match": "\\bchannel\\b" }
+        {
+          "name": "constant.language.boolean.ep",
+          "match": "(?i)\\b(?:verdadeiro|verdadero|channel|falsch|falso|canal|false|kanal|vrai|nein|wahr|faux|true|oui|sim|yes|ja|no|sí)\\b"
+        },
+        {
+          "name": "constant.language.boolean.unicode.ep",
+          "match": "(?<![\\p{L}\\p{N}_])(?:истина|असत्य|канал|チャネル|قناة|صحيح|सत्य|ложь|चैनल|нет|نعم|خطأ|خطا|通道|да|偽|假|真)(?![\\p{L}\\p{N}_])"
+        }
       ]
     },
     "keywords": {
       "patterns": [
         {
           "name": "keyword.control.ep",
-          "match": "\\b(?:if|else|return|give\\s+back|repeat|loop|while|for|each|every|in|range|break|stop|continue|skip|check|try|async|await|spawn)\\b"
+          "match": "(?i)\\b(?:asynchron\\s+definiere|wiederhole\\s+solange|de\\s+lo\\s+contrario\\s+si|asynchrone\\s+définir|assíncrono\\s+definir|asincrono\\s+definir|asíncrono\\s+definir|repetir\\s+enquanto|repeter\\s+tant\\s+que|repetir\\s+mientras|répéter\\s+tant\\s+que|asynchrone\\s+pour|assíncrono\\s+para|assincrono\\s+para|de\\s+lo\\s+contrario|asíncrono\\s+para|asincrono\\s+para|ueberspringe|pour\\s+chaque|überspringe|gib\\s+zurueck|gib\\s+zurück|wiederhole|fuer\\s+jedes|sonst\\s+wenn|continuer|für\\s+jedes|retourner|para\\s+cada|comprobar|continuar|verificar|abbrechen|give\\s+back|otherwise|devolver|retornar|senão\\s+se|renvoyer|senao\\s+se|terminar|sinon\\s+si|attendre|vérifier|aguardar|por\\s+cada|versuche|intentar|verifier|rückgabe|continue|arrêter|sino\\s+si|répéter|erwarte|repetir|detener|esperar|arreter|essayer|repeter|quando|stoppe|passer|romper|lancar|repeat|return|lancer|cuando|tentar|saltar|unless|pruefe|lanzar|starte|lançar|fertig|until|senao|prüfe|check|async|while|spawn|break|sinon|quand|hecho|await|sonst|where|parar|senão|every|pular|falls|range|ende|wenn|loop|skip|when|done|each|else|stop|sino|try|fim|fin|for|in|if|si|se)\\b"
+        },
+        {
+          "name": "keyword.control.unicode.ep",
+          "match": "(?<![\\p{L}\\p{N}_])(?:асинхронно\\s+определить|असिंक\\s+परिभाषित\\s+करो|غير\\s+متزامن\\s+عرّف|प्रत्येक\\s+के\\s+लिए|غير\\s+متزامن\\s+عرف|повторять\\s+пока|हर\\s+एक\\s+के\\s+लिए|दोहराओ\\s+जब\\s+तक|попробовать|для\\s+каждого|अन्यथा\\s+यदि|пропустить|остановить|продолжить|иначе\\s+если|كرر\\s+طالما|प्रतीक्षा|запустить|проверить|そうでなければもし|повторять|والا\\s+اذا|वापस\\s+करो|прервать|وإلا\\s+إذا|वरना\\s+यदि|вернуть|そうでなければ|अन्यथा|प्रयास|非同期\\s+定義|दोहराओ|繰り返す\\s+間|समाप्त|जांचो|انتهى|ждать|异步\\s+定义|छोड़ो|जाँचो|когда|लौटाओ|иначе|конец|انتظر|تجاوز|عندما|توقف|否则如果|循环\\s+当|对于每个|تخطّ|افحص|والا|それ以外|جرّب|تخطى|وإلا|重复\\s+当|चलाओ|वरना|если|रुको|खत्म|繰り返す|أطلق|اطلق|أرجع|اذا|各要素|لكل|止める|यदि|抜ける|अगर|أعد|إذا|جرب|終わり|كرر|続ける|飛ばす|اعد|待機|場合|继续|試行|起動|تم|跳出|停止|終了|照合|जब|完成|检查|如果|当为|跳过|结束|重复|启动|否则|戻す|遍历|もし|匹配|返回|返す|尝试|等待|若)(?![\\p{L}\\p{N}_])"
         },
         {
           "name": "keyword.other.ep",
-          "match": "\\b(?:define|describe|with|and|set|let|to|be|display|show|print|import|send|receive|from|external|borrow|is|create|on|of|given)\\b"
+          "match": "(?i)\\b(?:supprimer\\s+le\\s+dernier\\s+élément\\s+de|entferne\\s+das\\s+letzte\\s+element\\s+aus|changer\\s+le\\s+premier\\s+élément\\s+de|cambiar\\s+el\\s+primer\\s+elemento\\s+de|quitar\\s+el\\s+ultimo\\s+elemento\\s+de|ändere\\s+das\\s+erste\\s+element\\s+von|quitar\\s+el\\s+último\\s+elemento\\s+de|alterar\\s+o\\s+primeiro\\s+item\\s+de|remover\\s+o\\s+último\\s+item\\s+de|remover\\s+o\\s+ultimo\\s+item\\s+de|ist\\s+kleiner\\s+oder\\s+gleich|est\\s+supérieur\\s+ou\\s+égal\\s+à|est\\s+inférieur\\s+ou\\s+égal\\s+à|ist\\s+größer\\s+oder\\s+gleich|in\\s+kleinbuchstaben\\s+von|das\\s+letzte\\s+element\\s+von|in\\s+großbuchstaben\\s+von|el\\s+primer\\s+elemento\\s+de|das\\s+erste\\s+element\\s+von|le\\s+dernier\\s+élément\\s+de|el\\s+ultimo\\s+elemento\\s+de|el\\s+último\\s+elemento\\s+de|le\\s+premier\\s+élément\\s+de|es\\s+mayor\\s+o\\s+igual\\s+que|es\\s+menor\\s+o\\s+igual\\s+que|quitar\\s+el\\s+elemento|é\\s+maior\\s+ou\\s+igual\\s+a|o\\s+primeiro\\s+item\\s+de|é\\s+menor\\s+ou\\s+igual\\s+a|definiere\\s+merkmal|est\\s+divisible\\s+par|supprimer\\s+élément|ist\\s+teilbar\\s+durch|multipliziert\\s+mit|eine\\s+leere\\s+karte|en\\s+minusculas\\s+de|en\\s+mayúsculas\\s+de|definiere\\s+extern|entferne\\s+element|en\\s+mayusculas\\s+de|ist\\s+groesser\\s+als|multiplicado\\s+por|cambiar\\s+elemento|em\\s+minúsculas\\s+de|o\\s+ultimo\\s+item\\s+de|en\\s+majuscules\\s+de|en\\s+minúsculas\\s+de|est\\s+différent\\s+de|o\\s+último\\s+item\\s+de|es\\s+divisible\\s+por|en\\s+minuscules\\s+de|eine\\s+leere\\s+liste|em\\s+maiúsculas\\s+de|lire\\s+le\\s+fichier|sin\\s+espacios\\s+de|leer\\s+el\\s+archivo|dans\\s+le\\s+fichier|uma\\s+lista\\s+vazia|est\\s+inferieur\\s+a|sans\\s+espaces\\s+de|définir\\s+externe|una\\s+lista\\s+vacia|ist\\s+kleiner\\s+als|quitar\\s+elemento|changer\\s+élément|es\\s+diferente\\s+de|est\\s+inférieur\\s+à|est\\s+supérieur\\s+à|é\\s+divisível\\s+por|una\\s+lista\\s+vacía|definir\\s+externo|est\\s+superieur\\s+a|lies\\s+die\\s+datei|ist\\s+nicht\\s+leer|ändere\\s+element|ist\\s+größer\\s+als|ist\\s+hoechstens|la\\s+longitud\\s+de|die\\s+laenge\\s+von|une\\s+liste\\s+vide|pour\\s+commencer|une\\s+carte\\s+vide|não\\s+está\\s+vazio|ist\\s+mindestens|remover\\s+o\\s+item|la\\s+longueur\\s+de|é\\s+diferente\\s+de|verbunden\\s+mit|multiplié\\s+par|un\\s+mapa\\s+vacío|um\\s+mapa\\s+vazio|ist\\s+höchstens|no\\s+esta\\s+vacio|no\\s+esta\\s+vacia|definir\\s+rasgo|implementiere|no\\s+está\\s+vacío|ler\\s+o\\s+arquivo|définir\\s+trait|no\\s+está\\s+vacía|un\\s+mapa\\s+vacio|no\\s+es\\s+igual\\s+a|não\\s+é\\s+igual\\s+a|an\\s+empty\\s+list|geteilt\\s+durch|die\\s+länge\\s+von|definir\\s+traço|definir\\s+traco|es\\s+menor\\s+que|o\\s+tamanho\\s+de|getrimmt\\s+von|ist\\s+ungerade|es\\s+mayor\\s+que|dividido\\s+por|é\\s+pelo\\s+menos|para\\s+empezar|est\\s+au\\s+moins|ist\\s+ungleich|alterar\\s+item|para\\s+começar|empfange\\s+von|para\\s+comecar|an\\s+empty\\s+map|es\\s+a\\s+lo\\s+sumo|est\\s+non\\s+vide|in\\s+die\\s+datei|une\\s+nouvelle|groesser\\s+als|ist\\s+negativ|es\\s+negativo|é\\s+no\\s+máximo|est\\s+négatif|es\\s+positivo|est\\s+positif|est\\s+au\\s+plus|el\\s+elemento|devolviendo|étant\\s+donné|implementar|kleiner\\s+als|implémenter|ist\\s+positiv|es\\s+al\\s+menos|implementer|é\\s+menor\\s+que|recevoir\\s+de|é\\s+no\\s+maximo|incrementar|é\\s+maior\\s+que|estructura|está\\s+vacío|divisé\\s+par|retournant|un\\s+nouveau|est\\s+egal\\s+a|esta\\s+vacio|es\\s+igual\\s+a|retornando|ist\\s+gleich|est\\s+impair|est\\s+égal\\s+à|verringere|é\\s+negativo|no\\s+arquivo|importiere|esta\\s+vacia|größer\\s+als|está\\s+vacía|está\\s+vazio|ist\\s+gerade|oder\\s+sonst|joint\\s+avec|al\\s+archivo|aparado\\s+de|recibir\\s+de|establecer|é\\s+positivo|receber\\s+de|augmenter|junto\\s+com|ist\\s+nicht|peut\\s+être|y\\s+también|estrutura|peut\\s+etre|é\\s+igual\\s+a|intervalo|kann\\s+sein|disminuir|structure|y\\s+tambien|definiere|puede\\s+ser|ein\\s+neuer|implement|emprestar|ein\\s+neues|zum\\s+start|adicionar|una\\s+nueva|unido\\s+con|returning|emprunter|remember|imprimir|aumentar|escribir|ist\\s+leer|uma\\s+nova|describe|struktur|afficher|et\\s+aussi|escrever|e\\s+também|un\\s+nuevo|ou\\s+entao|demander|schreibe|decrease|e\\s+tambem|increase|contient|utiliser|ou\\s+sinon|pode\\s+ser|importar|es\\s+impar|verwende|est\\s+zéro|ou\\s+então|est\\s+vide|und\\s+auch|diminuer|imprimer|enthaelt|external|ist\\s+null|importer|contiene|est\\s+pair|diminuir|returns|igual\\s+a|erhoehe|private|enthält|est\\s+pas|es\\s+cero|alterar|agregar|display|possède|envoyer|gegeben|auswahl|ajouter|cambiar|définir|um\\s+novo|privado|definir|reducir|variant|element|prestar|privada|escolha|receive|élément|mostrar|bereich|benutze|aendere|changer|é\\s+ímpar|o\\s+item|privée|ecrire|depuis|egal\\s+a|contem|erhöhe|opción|ändere|añadir|change|gleich|drucke|opcion|import|exibir|módulo|ergibt|remove|égal\\s+à|borrow|append|choice|enviar|modulo|define|écrire|contém|can\\s+be|é\\s+zero|es\\s+par|privat|o\\s+bien|create|sobre|plage|frage|trait|privé|sende|no\\s+es|donné|veces|moins|não\\s+é|a\\s+new|leihe|given|desde|rango|nicht|menos|nao\\s+e|print|é\\s+par|hacia|decir|setze|minus|field|fuege|tiene|vezes|comme|pedir|dejar|choix|write|dizer|mudar|zeige|show|with|mein|usar|fuer|seja|from|soit|dado|sage|pour|eine|füge|oder|dire|para|avec|fois|como|plus|send|dans|mais|com|mim|sea|mon|una|ist|mir|say|mal|est|and|por|use|uma|auf|ask|moi|tem|von|não|für|als|und|sei|une|non|mit|sur|ein|set|nao|par|con|has|let|más|hat|meu|aus|put|un|me|my|es|ou|be|or|is|in|of|de|mi|um|an|em|et|no|mí|zu|en|on|as|to)\\b"
+        },
+        {
+          "name": "keyword.other.unicode.ep",
+          "match": "(?<![\\p{L}\\p{N}_])(?:удалить\\s+последний\\s+элемент\\s+из|изменить\\s+первый\\s+элемент\\s+из|последний\\s+элемент\\s+из|अंतिम\\s+तत्व\\s+हटाओ\\s+से|बाहरी\\s+परिभाषित\\s+करो|внешне\\s+определить|первый\\s+элемент\\s+из|पहला\\s+तत्व\\s+बदलो\\s+का|गुण\\s+परिभाषित\\s+करो|определить\\s+типаж|больше\\s+или\\s+равно|меньше\\s+или\\s+равно|غيّر\\s+أول\\s+عنصر\\s+من|изменить\\s+элемент|अधिक\\s+या\\s+बराबर\\s+है|احذف\\s+آخر\\s+عنصر\\s+من|удалить\\s+элемент|غير\\s+أول\\s+عنصر\\s+من|قابل\\s+للقسمة\\s+على|प्राप्त\\s+करो\\s+से|прочитать\\s+файл|कम\\s+या\\s+बराबर\\s+है|أحرف\\s+كبيرة\\s+من|बराबर\\s+नहीं\\s+है|пустой\\s+список|импортировать|छोटे\\s+अक्षर\\s+का|أكبر\\s+أو\\s+يساوي|अंतिम\\s+तत्व\\s+का|أصغر\\s+أو\\s+يساوي|أحرف\\s+صغيرة\\s+من|बड़े\\s+अक्षर\\s+का|يمكن\\s+ان\\s+يكون|पहला\\s+तत्व\\s+का|يمكن\\s+أن\\s+يكون|пустая\\s+карта|заглавные\\s+из|खाली\\s+नहीं\\s+है|положительно|использовать|разделить\\s+на|परिभाषित\\s+करो|отрицательно|اخر\\s+عنصر\\s+من|آخر\\s+عنصر\\s+من|最後の要素を削除\\s+から|أول\\s+عنصر\\s+من|خريطة\\s+فارغة|соединено\\s+с|умножить\\s+на|احذف\\s+العنصر|получить\\s+из|строчные\\s+из|最初の要素を変更\\s+から|реализовать|قائمة\\s+فارغة|اول\\s+عنصر\\s+من|के\\s+रूप\\s+में|определить|делится\\s+на|विभाज्य\\s+है|меньше\\s+чем|हो\\s+सकता\\s+है|обрезка\\s+из|اقرأ\\s+الملف|कटा\\s+हुआ\\s+का|ليس\\s+فارغاً|может\\s+быть|عرّف\\s+خارجي|больше\\s+чем|खाली\\s+नक्शा|फ़ाइल\\s+पढ़ो|ऋणात्मक\\s+है|धनात्मक\\s+है|على\\s+الأكثر|न्यूनतम\\s+है|الى\\s+الملف|ليس\\s+فارغا|फ़ाइल\\s+में|खाली\\s+सूची|увеличить|приватная|или\\s+иначе|уменьшить|إلى\\s+الملف|फाइल\\s+पढ़ो|तत्व\\s+बदलो|структура|على\\s+الأقل|में\\s+शामिल|возвращая|غيّر\\s+عنصر|مقسوم\\s+على|तत्व\\s+हटाओ|जुड़ा\\s+साथ|отправить|अधिकतम\\s+है|попросить|приватный|أو\\s+بدلاً|не\\s+более|не\\s+менее|не\\s+равно|показать|बराबर\\s+है|длина\\s+из|غير\\s+عنصر|शुरू\\s+करो|записать|добавить|عرّف\\s+سمة|одолжить|استلم\\s+من|शून्य\\s+है|изменить|लागू\\s+करो|не\\s+пусто|फाइल\\s+में|لا\\s+يساوي|диапазон|مضروب\\s+في|लंबाई\\s+का|содержит|и\\s+также|مشذب\\s+من|элемент|нечетно|أصغر\\s+من|اصغر\\s+من|остаток|अधिक\\s+है|移除\\s+末项\\s+自|не\\s+есть|اكبر\\s+من|عرف\\s+سمة|विषम\\s+है|नहीं\\s+है|нечётно|او\\s+بدلا|أكبر\\s+من|खाली\\s+है|сказать|更改\\s+首项\\s+自|مدمج\\s+مع|استورد|استخدم|печать|द्वारा|ليس\\s+هو|وأيضاً|начать|मान\\s+लो|ファイル読む|के\\s+लिए|العنصر|या\\s+फिर|संरचना|в\\s+файл|станет|विकल्प|بمقدار|より小さい|उपयोग|имеет|بمعطى|外部\\s+定义|और\\s+भी|दिखाओ|чтобы|最初の要素|يساوي|जोड़ो|定义\\s+特征|ファイルへ|外部\\s+定義|يمتلك|четно|最後の要素|सम\\s+है|लौटाए|минус|要素を変更|特性\\s+定義|пусто|وايضا|равно|пусть|割り切れる|выбор|يحتوي|خاصتي|または別に|чётно|تابعة|استعر|より大きい|要素を削除|बढ़ाओ|कम\\s+है|новый|要素番号|दिया|小于等于|باقي|と等しい|جديد|पूछो|عرّف|रखता|空でない|छापो|أنقص|と異なる|لأجل|زوجي|गुणा|انقص|ابدأ|فردي|ではない|बनाओ|空である|बदलो|घटाओ|себя|नहीं|मेरा|типа|اطلب|زائد|بنية|更改\\s+项|اطبع|सीमा|空マップ|उधार|大于等于|भेजो|дано|есть|خاصة|ابدا|نفّذ|плюс|نطاق|خيار|فارغ|سالب|موجب|ноль|ليكن|غيّر|空リスト|निजी|ارسل|اجعل|أرسل|اكتب|مرات|اعرض|移除\\s+项|ذاتي|लिखो|前後除去|يصير|तत्व|يرجع|ناقص|读取文件|نفذ|बने|لها|عرف|или|大文字|कहो|раз|である|мой|خاص|小文字|接收自|是偶数|または|для|إلى|是负数|में|नया|空映射|不为空|ليس|引数受|種類は|掛ける|शेष|于类型|到文件|बार|可整除|増やす|非公開|غير|として|属する|صفر|मैं|اضف|減らす|空列表|戻り値|أضف|可以是|على|साथ|不等于|是正数|是奇数|भाग|الى|как|طول|开始|هو|開始|末项|私の|का|参数|実行|借用|至少|显示|属于|等于|定义|我的|导入|打印|执行|修剪|定義|呼ぶ|范围|負数|返回|है|私密|写入|并且|大于|包含|发送|首项|长度|或者|不是|作为|修改|او|не|変数|या|言う|偶数|أو|かつ|से|から|割る|और|向け|添加|変更|実装|乘以|增加|以下|من|引数|余り|追加|مع|奇数|以上|拥有|長さ|को|出力|構造|選択|ऋण|大写|使用|足す|小于|धन|为零|针对|送信|في|含む|连接|持つ|от|私有|实现|ゼロ|输出|含有|第项|書く|给定|更改|の中|受信|取余|正数|結合|小写|対象|新規|至多|だけ|新建|结构|减少|表示|كـ|为空|引く|पर|قل|زد|из|取込|на|除以|付き|範囲|选项|к|或|在|让|我|带|设|非|说|是|按|的|与|自|и|减|到|令|в|为|و|回|с|へ|と|を|加|は|次|和|の|私)(?![\\p{L}\\p{N}_])"
         }
       ]
     },
@@ -122,21 +246,36 @@
       "patterns": [
         {
           "name": "keyword.operator.word.ep",
-          "match": "\\b(?:multiplied\\s+by|divided\\s+by|and\\s+also|or\\s+else|is\\s+not\\s+equal\\s+to|is\\s+less\\s+than|is\\s+greater\\s+than|is\\s+equal\\s+to|is\\s+at\\s+least|is\\s+at\\s+most|is\\s+more\\s+than|is\\s+fewer\\s+than|is\\s+smaller\\s+than|is\\s+bigger\\s+than|is\\s+larger\\s+than|is\\s+the\\s+same\\s+as|is\\s+different\\s+from|does\\s+not\\s+equal|plus|minus|times|modulo|equals|not)\\b"
+          "match": "(?i)\\b(?:multiplied\\s+by|divided\\s+by|and\\s+also|or\\s+else|is\\s+not\\s+equal\\s+to|is\\s+less\\s+than|is\\s+greater\\s+than|is\\s+equal\\s+to|is\\s+at\\s+least|is\\s+at\\s+most|is\\s+more\\s+than|is\\s+fewer\\s+than|is\\s+smaller\\s+than|is\\s+bigger\\s+than|is\\s+larger\\s+than|is\\s+the\\s+same\\s+as|is\\s+different\\s+from|does\\s+not\\s+equal|joined\\s+with|plus|minus|times|modulo|equals|not)\\b"
         },
-        { "name": "keyword.operator.symbol.ep", "match": "==|!=|<=|>=|&&|\\|\\||[+\\-*/%<>=]" }
+        {
+          "name": "keyword.operator.symbol.ep",
+          "match": "==|!=|<=|>=|&&|\\|\\||[+\\-*/%<>=]"
+        }
       ]
     },
     "numbers": {
       "patterns": [
-        { "name": "constant.numeric.float.ep", "match": "\\b[0-9]+\\.[0-9]+\\b" },
-        { "name": "constant.numeric.integer.ep", "match": "\\b[0-9]+\\b" }
+        {
+          "name": "constant.numeric.float.ep",
+          "match": "[0-9０-９٠-٩०-९]+\\.[0-9０-９٠-٩०-९]+"
+        },
+        {
+          "name": "constant.numeric.integer.ep",
+          "match": "[0-9０-９٠-٩०-९]+"
+        }
       ]
     },
     "punctuation": {
       "patterns": [
-        { "name": "punctuation.separator.ep", "match": "[,.:]" },
-        { "name": "punctuation.section.brackets.ep", "match": "[()\\[\\]]" }
+        {
+          "name": "punctuation.separator.ep",
+          "match": "[,.:;。।，、،：；؛]"
+        },
+        {
+          "name": "punctuation.section.brackets.ep",
+          "match": "[()\\[\\]{}（）【】［］]"
+        }
       ]
     }
   }

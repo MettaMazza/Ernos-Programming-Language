@@ -7,6 +7,7 @@ i18n/languages.json so both `ernos` (Rust) and self-hosted `epc` (Ernos) stay
 
 import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,7 +18,7 @@ EP_OUT = os.path.join(ROOT, "ep_i18n_tables.ep")
 EMIT_FIELDS = [
     "use", "as", "struct_a", "struct_an", "struct_has",
     "enum_a", "enum_an", "enum_can_be",
-    "to_start", "to_fn", "async", "async_low", "on", "with", "returning", "done",
+    "to_start", "to_fn", "private", "async", "async_low", "on", "with", "returning", "done",
     "let", "let_low", "be", "change", "change_low", "to_assign",
     "increase", "increase_low", "decrease", "decrease_low", "by",
     "say", "say_low", "give_back", "give_back_low",
@@ -282,7 +283,246 @@ def gen_ep(spec):
         lines.append(f"        return i18n_load_rules_{code}(bucket_map and bucket_lists)")
     lines.append("    return 0")
     lines.append("")
+
+    # Emit profiles for self-hosted `epc to-prose` across all 10 languages
+    for lang in spec["languages"]:
+        code = lang["code"]
+        emit = lang["emit"]
+        lines.append(f"define i18n_emit_fill_{code} with m:")
+        for f in EMIT_FIELDS:
+            lines.append(f"    set ok to map_insert(m and {ep_str(f)} and {ep_str(emit[f])})")
+        lines.append(f"    set ok to map_insert(m and \"_period\" and {ep_str(lang['period'])})")
+        lines.append(f"    set ok to map_insert(m and \"_comma\" and {ep_str(lang['comma'])})")
+        lines.append(f"    set ok to map_insert(m and \"_default_header\" and {ep_str(lang['default_header'])})")
+        ua = "1" if emit["use_english_articles"] else "0"
+        lines.append(f"    set ok to map_insert(m and \"_use_en_articles\" and {ep_str(ua)})")
+        lines.append("    return m")
+        lines.append("")
+
+    lines.append("define i18n_load_emit_profile with lang:")
+    lines.append("    set m to create_map()")
+    for lang in spec["languages"]:
+        code = lang["code"]
+        lines.append(f"    if lang equals {ep_str(code)}:")
+        lines.append(f"        return i18n_emit_fill_{code}(m)")
+    lines.append("    return i18n_emit_fill_en(m)")
+    lines.append("")
     return "\n".join(lines)
+
+
+TMLANG_OUT = os.path.join(ROOT, "ernosplain-syntax", "ernosplain.tmLanguage.json")
+
+
+def _regex_escape_phrase(phrase: str) -> str:
+    parts = [re.escape(w) for w in phrase.split()]
+    return r"\s+".join(parts)
+
+
+def gen_tmlanguage(spec: dict) -> str:
+    """Auto-generate VS Code TextMate grammar covering Classic, Fluid Prose, and all 10 languages."""
+    header_prefixes = sorted({p for l in spec["languages"] for p in l["header_prefixes"]}, key=len, reverse=True)
+    header_rx = "|".join(re.escape(p) for p in header_prefixes)
+
+    latin_types = {"Int", "Float", "Bool", "Str", "List", "Map", "Channel", "Unit", "Number", "Decimal", "Text", "Flag", "Boolean", "Whole", "Integer", "String", "Real"}
+    nonlatin_types = set()
+    latin_bools = {"true", "false", "yes", "no", "channel"}
+    nonlatin_bools = set()
+    latin_ctrl = {
+        "if", "else", "otherwise", "return", "give back", "repeat", "loop", "while",
+        "for", "each", "every", "in", "range", "break", "stop", "continue", "skip",
+        "check", "when", "try", "async", "await", "spawn", "done", "unless", "until", "where"
+    }
+    nonlatin_ctrl = set()
+    latin_other = {
+        "define", "describe", "with", "and", "or", "set", "let", "remember", "change", "put",
+        "to", "be", "display", "show", "print", "say", "import", "use", "send", "receive",
+        "from", "external", "borrow", "is", "create", "on", "of", "given", "private",
+        "increase", "decrease", "append", "remove", "write", "ask", "my", "me", "structure",
+        "choice", "trait", "variant", "field", "as", "returning", "returns", "implement",
+        "has", "can be", "a new", "an empty list", "an empty map"
+    }
+    nonlatin_other = set()
+
+    ctrl_reps = {"If", "Otherwise if", "Otherwise", "Give back", "Repeat while", "Repeat", "For each", "Stop", "Skip", "Check", "When", "Done", "try", "await", "Spawn", "Async", "Async To", "async define"}
+    bool_reps = {"yes", "no", "channel"}
+
+    for lang in spec["languages"]:
+        is_latin = lang["code"] in ("en", "es", "pt", "fr", "de")
+        for pat, rep, mode in lang["rules"]:
+            if len(pat) == 1 and is_latin:
+                continue  # skip 1-letter Latin words like y, o, e, a to avoid noisy highlights on vars
+            if mode == "type":
+                (latin_types if is_latin else nonlatin_types).add(pat)
+            elif rep in bool_reps:
+                (latin_bools if is_latin else nonlatin_bools).add(pat)
+            elif rep in ctrl_reps:
+                (latin_ctrl if is_latin else nonlatin_ctrl).add(pat)
+            else:
+                (latin_other if is_latin else nonlatin_other).add(pat)
+
+    def build_latin_rx(words):
+        s = sorted(words, key=len, reverse=True)
+        return r"(?i)\b(?:" + "|".join(_regex_escape_phrase(w) for w in s) + r")\b"
+
+    def build_unicode_rx(words):
+        s = sorted(words, key=len, reverse=True)
+        return r"(?<![\p{L}\p{N}_])(?:" + "|".join(_regex_escape_phrase(w) for w in s) + r")(?![\p{L}\p{N}_])"
+
+    grammar = {
+        "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+        "name": "ErnosPlain",
+        "scopeName": "source.ep",
+        "patterns": [
+            {"include": "#comments"},
+            {"include": "#language_header"},
+            {"include": "#strings"},
+            {"include": "#declarations"},
+            {"include": "#types"},
+            {"include": "#constants"},
+            {"include": "#keywords"},
+            {"include": "#operators"},
+            {"include": "#numbers"},
+            {"include": "#punctuation"},
+        ],
+        "repository": {
+            "comments": {
+                "patterns": [
+                    {"name": "comment.line.documentation.ep", "match": r"^\s*###.*$"},
+                    {"name": "comment.line.number-sign.ep", "match": r"#.*$"},
+                ]
+            },
+            "language_header": {
+                "patterns": [
+                    {
+                        "name": "meta.preprocessor.language.ep",
+                        "match": rf"(?i)^\s*({header_rx})\s*[:：]\s*([^\.\。\।]+)[.\。\।]?",
+                        "captures": {
+                            "1": {"name": "keyword.control.directive.ep"},
+                            "2": {"name": "entity.name.tag.language.ep"},
+                        },
+                    }
+                ]
+            },
+            "strings": {
+                "patterns": [
+                    {
+                        "name": "string.quoted.triple.ep",
+                        "begin": r'"""',
+                        "end": r'"""',
+                        "patterns": [{"include": "#escapes"}],
+                    },
+                    {
+                        "name": "string.interpolated.ep",
+                        "begin": r'\bf\s*(")',
+                        "beginCaptures": {"1": {"name": "punctuation.definition.string.begin.ep"}},
+                        "end": r'(")',
+                        "endCaptures": {"1": {"name": "punctuation.definition.string.end.ep"}},
+                        "patterns": [
+                            {"include": "#escapes"},
+                            {
+                                "name": "meta.interpolation.ep",
+                                "begin": r"\{",
+                                "beginCaptures": {"0": {"name": "punctuation.section.interpolation.begin.ep"}},
+                                "end": r"\}",
+                                "endCaptures": {"0": {"name": "punctuation.section.interpolation.end.ep"}},
+                                "patterns": [{"include": "$self"}],
+                            },
+                        ],
+                    },
+                    {
+                        "name": "string.quoted.double.ep",
+                        "begin": r'"',
+                        "end": r'"',
+                        "patterns": [{"include": "#escapes"}],
+                    },
+                ]
+            },
+            "escapes": {
+                "patterns": [
+                    {"name": "constant.character.escape.ep", "match": r'\\(?:[nt"\\]|.)'}
+                ]
+            },
+            "declarations": {
+                "patterns": [
+                    {
+                        "match": r"(?i)\b(?:(private)\s+)?(define|describe)\s+(structure|choice|trait)\s+([\p{L}_][\p{L}\p{N}\p{M}_]*)",
+                        "captures": {
+                            "1": {"name": "storage.modifier.ep"},
+                            "2": {"name": "keyword.declaration.ep"},
+                            "3": {"name": "storage.type.ep"},
+                            "4": {"name": "entity.name.type.ep"},
+                        },
+                    },
+                    {
+                        "match": r"(?i)\b(?:(private)\s+)?(define|describe)\s+([\p{L}_][\p{L}\p{N}\p{M}_]*)",
+                        "captures": {
+                            "1": {"name": "storage.modifier.ep"},
+                            "2": {"name": "keyword.declaration.function.ep"},
+                            "3": {"name": "entity.name.function.ep"},
+                        },
+                    },
+                    {
+                        "match": r"(?i)\b(variant|field)\s+([\p{L}_][\p{L}\p{N}\p{M}_]*)",
+                        "captures": {
+                            "1": {"name": "keyword.declaration.ep"},
+                            "2": {"name": "variable.other.member.ep"},
+                        },
+                    },
+                    {
+                        "match": r'(?i)\b(import|use|usar|utiliser|verwenden)\s+(")([^"]+)(")',
+                        "captures": {
+                            "1": {"name": "keyword.control.import.ep"},
+                            "2": {"name": "punctuation.definition.string.begin.ep"},
+                            "3": {"name": "string.quoted.double.ep"},
+                            "4": {"name": "punctuation.definition.string.end.ep"},
+                        },
+                    },
+                ]
+            },
+            "types": {
+                "patterns": [
+                    {"name": "support.type.builtin.ep", "match": r"\b(?:" + "|".join(_regex_escape_phrase(w) for w in sorted(latin_types, key=len, reverse=True)) + r")\b"},
+                    {"name": "support.type.builtin.unicode.ep", "match": build_unicode_rx(nonlatin_types)},
+                ]
+            },
+            "constants": {
+                "patterns": [
+                    {"name": "constant.language.boolean.ep", "match": build_latin_rx(latin_bools)},
+                    {"name": "constant.language.boolean.unicode.ep", "match": build_unicode_rx(nonlatin_bools)},
+                ]
+            },
+            "keywords": {
+                "patterns": [
+                    {"name": "keyword.control.ep", "match": build_latin_rx(latin_ctrl)},
+                    {"name": "keyword.control.unicode.ep", "match": build_unicode_rx(nonlatin_ctrl)},
+                    {"name": "keyword.other.ep", "match": build_latin_rx(latin_other)},
+                    {"name": "keyword.other.unicode.ep", "match": build_unicode_rx(nonlatin_other)},
+                ]
+            },
+            "operators": {
+                "patterns": [
+                    {
+                        "name": "keyword.operator.word.ep",
+                        "match": r"(?i)\b(?:multiplied\s+by|divided\s+by|and\s+also|or\s+else|is\s+not\s+equal\s+to|is\s+less\s+than|is\s+greater\s+than|is\s+equal\s+to|is\s+at\s+least|is\s+at\s+most|is\s+more\s+than|is\s+fewer\s+than|is\s+smaller\s+than|is\s+bigger\s+than|is\s+larger\s+than|is\s+the\s+same\s+as|is\s+different\s+from|does\s+not\s+equal|joined\s+with|plus|minus|times|modulo|equals|not)\b",
+                    },
+                    {"name": "keyword.operator.symbol.ep", "match": r"==|!=|<=|>=|&&|\|\||[+\-*/%<>=]"},
+                ]
+            },
+            "numbers": {
+                "patterns": [
+                    {"name": "constant.numeric.float.ep", "match": r"[0-9０-９٠-٩०-९]+\.[0-9０-９٠-٩०-९]+"},
+                    {"name": "constant.numeric.integer.ep", "match": r"[0-9０-９٠-٩०-९]+"},
+                ]
+            },
+            "punctuation": {
+                "patterns": [
+                    {"name": "punctuation.separator.ep", "match": r"[,.:;。।，、،：；؛]"},
+                    {"name": "punctuation.section.brackets.ep", "match": r"[()\[\]{}（）【】［］]"},
+                ]
+            },
+        },
+    }
+    return json.dumps(grammar, ensure_ascii=False, indent=2) + "\n"
 
 
 def main():
@@ -291,12 +531,15 @@ def main():
     validate_spec(spec)
     rust_src = gen_rust(spec)
     ep_src = gen_ep(spec)
+    tm_src = gen_tmlanguage(spec)
     with open(RUST_OUT, "w", encoding="utf-8") as f:
         f.write(rust_src)
     with open(EP_OUT, "w", encoding="utf-8") as f:
         f.write(ep_src)
+    with open(TMLANG_OUT, "w", encoding="utf-8") as f:
+        f.write(tm_src)
     total_rules = sum(len(l["rules"]) for l in spec["languages"])
-    print(f"Generated {RUST_OUT} ({len(rust_src.splitlines())} lines) and {EP_OUT} ({len(ep_src.splitlines())} lines) for {len(spec['languages'])} languages ({total_rules} rules).")
+    print(f"Generated {RUST_OUT} ({len(rust_src.splitlines())} lines), {EP_OUT} ({len(ep_src.splitlines())} lines), and {TMLANG_OUT} ({len(tm_src.splitlines())} lines) for {len(spec['languages'])} languages ({total_rules} rules).")
 
 
 if __name__ == "__main__":

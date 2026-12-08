@@ -5,6 +5,7 @@ import "ep_parser"
 import "ep_check"
 import "ep_optimizer"
 import "ep_codegen"
+import "ep_emit_prose"
 import "ep_runtime_gen"
 
 define get_file_stem with path:
@@ -101,12 +102,508 @@ define resolve_import_path with current_file and import_path:
             return resolved
     return string_concat(resolved and ".ep")
 
-define parse_all_modules with current_file and lang_override and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants:
+define ep_priv_lookup with map_obj and name:
+    set s to string_concat(name and "")
+    if map_contains(map_obj and s) == 1:
+        return string_concat(map_get_val(map_obj and s) and "")
+    return ""
+
+define ep_priv_rewrite_type with tname and priv_types:
+    set s to string_concat(tname and "")
+    if string_length(s) == 0:
+        return s
+    set direct to ep_priv_lookup(priv_types and s)
+    if string_length(direct) > 0:
+        return direct
+    set n to string_length(s)
+    set lt to 0 - 1
+    set i to 0
+    repeat while i < n:
+        if get_character(s and i) == 60 && lt < 0:
+            set lt to i
+        set i to i + 1
+    if lt > 0:
+        set base to substring(s and 0 and lt)
+        set mbase to ep_priv_lookup(priv_types and base)
+        if string_length(mbase) > 0:
+            return string_concat(mbase and substring(s and lt and n - lt))
+    return s
+
+define ep_priv_rewrite_expr with expr and priv_funcs and priv_types and priv_vars:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 3: # IDENT
+        set nm to get_list(expr and 1)
+        set mv to ep_priv_lookup(priv_vars and nm)
+        if string_length(mv) > 0:
+            set ok to set_list(expr and 1 and mv)
+            return 0
+        set mf to ep_priv_lookup(priv_funcs and nm)
+        if string_length(mf) > 0:
+            set ok to set_list(expr and 1 and mf)
+        return 0
+    if t == 6: # CALL
+        set mf to ep_priv_lookup(priv_funcs and get_list(expr and 1))
+        if string_length(mf) > 0:
+            set ok to set_list(expr and 1 and mf)
+        set args to get_list(expr and 2)
+        set i to 0
+        repeat while i < length_list(args):
+            set ok to ep_priv_rewrite_expr(get_list(args and i) and priv_funcs and priv_types and priv_vars)
+            set i to i + 1
+        return 0
+    if t == 24: # STRUCT_CREATE
+        set mt to ep_priv_lookup(priv_types and get_list(expr and 1))
+        if string_length(mt) > 0:
+            set ok to set_list(expr and 1 and mt)
+        set fvals to get_list(expr and 2)
+        set i to 0
+        repeat while i < length_list(fvals):
+            set fp to get_list(fvals and i)
+            set ok to ep_priv_rewrite_expr(get_list(fp and 1) and priv_funcs and priv_types and priv_vars)
+            set i to i + 1
+        return 0
+    if t == 26: # ENUM_CREATE
+        set mv to ep_priv_lookup(priv_vars and get_list(expr and 1))
+        if string_length(mv) > 0:
+            set ok to set_list(expr and 1 and mv)
+        set args to get_list(expr and 2)
+        set i to 0
+        repeat while i < length_list(args):
+            set ok to ep_priv_rewrite_expr(get_list(args and i) and priv_funcs and priv_types and priv_vars)
+            set i to i + 1
+        return 0
+    if t == 25: # METHOD_CALL
+        set ok to ep_priv_rewrite_expr(get_list(expr and 1) and priv_funcs and priv_types and priv_vars)
+        set args to get_list(expr and 3)
+        set i to 0
+        repeat while i < length_list(args):
+            set ok to ep_priv_rewrite_expr(get_list(args and i) and priv_funcs and priv_types and priv_vars)
+            set i to i + 1
+        return 0
+    if t == 4 || t == 5 || t == 14: # BINARY / COMP / LOGICAL
+        set ok to ep_priv_rewrite_expr(get_list(expr and 1) and priv_funcs and priv_types and priv_vars)
+        set ok to ep_priv_rewrite_expr(get_list(expr and 3) and priv_funcs and priv_types and priv_vars)
+        return 0
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43:
+        return ep_priv_rewrite_expr(get_list(expr and 1) and priv_funcs and priv_types and priv_vars)
+    if t == 35: # LIST_LIT
+        set els to get_list(expr and 1)
+        set i to 0
+        repeat while i < length_list(els):
+            set ok to ep_priv_rewrite_expr(get_list(els and i) and priv_funcs and priv_types and priv_vars)
+            set i to i + 1
+        return 0
+    if t == 44: # MAP_LIT
+        set entries to get_list(expr and 1)
+        set i to 0
+        repeat while i < length_list(entries):
+            set pair to get_list(entries and i)
+            set ok to ep_priv_rewrite_expr(get_list(pair and 0) and priv_funcs and priv_types and priv_vars)
+            set ok to ep_priv_rewrite_expr(get_list(pair and 1) and priv_funcs and priv_types and priv_vars)
+            set i to i + 1
+        return 0
+    if t == 34: # CLOSURE
+        return ep_priv_rewrite_stmts(get_list(expr and 2) and priv_funcs and priv_types and priv_vars)
+    return 0
+
+define ep_priv_rewrite_stmts with stmts and priv_funcs and priv_types and priv_vars:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set stmt to get_list(stmts and i)
+        set t to get_list(stmt and 0)
+        if t == 7: # SET
+            set ok to ep_priv_rewrite_expr(get_list(stmt and 2) and priv_funcs and priv_types and priv_vars)
+        if t == 8 || t == 9 || t == 36 || t == 45:
+            set ok to ep_priv_rewrite_expr(get_list(stmt and 1) and priv_funcs and priv_types and priv_vars)
+        if t == 10: # IF
+            set ok to ep_priv_rewrite_expr(get_list(stmt and 1) and priv_funcs and priv_types and priv_vars)
+            set ok to ep_priv_rewrite_stmts(get_list(stmt and 2) and priv_funcs and priv_types and priv_vars)
+            set eb to get_list(stmt and 3)
+            if eb != 0:
+                set ok to ep_priv_rewrite_stmts(eb and priv_funcs and priv_types and priv_vars)
+        if t == 11: # WHILE
+            set ok to ep_priv_rewrite_expr(get_list(stmt and 1) and priv_funcs and priv_types and priv_vars)
+            set ok to ep_priv_rewrite_stmts(get_list(stmt and 2) and priv_funcs and priv_types and priv_vars)
+        if t == 15: # SPAWN
+            set mf to ep_priv_lookup(priv_funcs and get_list(stmt and 1))
+            if string_length(mf) > 0:
+                set ok to set_list(stmt and 1 and mf)
+            set args to get_list(stmt and 2)
+            set ai to 0
+            repeat while ai < length_list(args):
+                set ok to ep_priv_rewrite_expr(get_list(args and ai) and priv_funcs and priv_types and priv_vars)
+                set ai to ai + 1
+        if t == 16: # SEND
+            set ok to ep_priv_rewrite_expr(get_list(stmt and 1) and priv_funcs and priv_types and priv_vars)
+            set ok to ep_priv_rewrite_expr(get_list(stmt and 2) and priv_funcs and priv_types and priv_vars)
+        if t == 23: # FIELD_SET
+            set ok to ep_priv_rewrite_expr(get_list(stmt and 1) and priv_funcs and priv_types and priv_vars)
+            set ok to ep_priv_rewrite_expr(get_list(stmt and 3) and priv_funcs and priv_types and priv_vars)
+        if t == 28: # FOR_EACH
+            set ok to ep_priv_rewrite_expr(get_list(stmt and 2) and priv_funcs and priv_types and priv_vars)
+            set ok to ep_priv_rewrite_stmts(get_list(stmt and 3) and priv_funcs and priv_types and priv_vars)
+        if t == 27: # MATCH
+            set ok to ep_priv_rewrite_expr(get_list(stmt and 1) and priv_funcs and priv_types and priv_vars)
+            set arms to get_list(stmt and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set arm to get_list(arms and ai)
+                set subs to ck_split_or_pat(get_list(arm and 0))
+                set rebuilt to ""
+                set sep to char_from_code(31)
+                set si to 0
+                repeat while si < length_list(subs):
+                    set sv to get_list(subs and si)
+                    set mv to ep_priv_lookup(priv_vars and sv)
+                    if si > 0:
+                        set rebuilt to string_concat(rebuilt and sep)
+                    if string_length(mv) > 0:
+                        set rebuilt to string_concat(rebuilt and mv)
+                    else:
+                        set rebuilt to string_concat(rebuilt and sv)
+                    set si to si + 1
+                set ok2 to set_list(arm and 0 and rebuilt)
+                set ok3 to ep_priv_rewrite_stmts(get_list(arm and 2) and priv_funcs and priv_types and priv_vars)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+define mangle_module_privates with program_ast and mod_idx and canon_file and private_map:
+    set priv_funcs to create_map()
+    set priv_types to create_map()
+    set priv_vars to create_map()
+    set has_any to 0
+    set prefix to string_concat("__ep_priv_" and string_concat(int_to_string(mod_idx) and "_"))
+
+    set funcs to get_list(program_ast and 3)
+    set fi to 0
+    repeat while fi < length_list(funcs):
+        set fn to get_list(funcs and fi)
+        if length_list(fn) > 7 && get_list(fn and 7) == 1:
+            set orig to string_concat(get_list(fn and 1) and "")
+            set mangled to string_concat(prefix and orig)
+            set ok to map_insert(priv_funcs and orig and mangled)
+            set ok2 to set_list(fn and 1 and mangled)
+            set has_any to 1
+            if mod_idx > 0 && map_contains(private_map and orig) == 0:
+                set ok3 to map_insert(private_map and orig and canon_file)
+        set fi to fi + 1
+
+    set prog_len to length_list(program_ast)
+    if prog_len > 4:
+        set sds to get_list(program_ast and 4)
+        set si to 0
+        repeat while si < length_list(sds):
+            set sd to get_list(sds and si)
+            if length_list(sd) > 4 && get_list(sd and 4) == 1:
+                set orig to string_concat(get_list(sd and 1) and "")
+                set mangled to string_concat(prefix and orig)
+                set ok to map_insert(priv_types and orig and mangled)
+                set ok2 to set_list(sd and 1 and mangled)
+                set has_any to 1
+                if mod_idx > 0 && map_contains(private_map and orig) == 0:
+                    set ok3 to map_insert(private_map and orig and canon_file)
+            set si to si + 1
+    if prog_len > 5:
+        set eds to get_list(program_ast and 5)
+        set ei to 0
+        repeat while ei < length_list(eds):
+            set ed to get_list(eds and ei)
+            if length_list(ed) > 4 && get_list(ed and 4) == 1:
+                set orig to string_concat(get_list(ed and 1) and "")
+                set mangled to string_concat(prefix and orig)
+                set ok to map_insert(priv_types and orig and mangled)
+                set ok2 to set_list(ed and 1 and mangled)
+                set has_any to 1
+                if mod_idx > 0 && map_contains(private_map and orig) == 0:
+                    set ok3 to map_insert(private_map and orig and canon_file)
+                set vs to get_list(ed and 2)
+                set vi to 0
+                repeat while vi < length_list(vs):
+                    set v to get_list(vs and vi)
+                    set vorig to string_concat(get_list(v and 0) and "")
+                    set vmangled to string_concat(prefix and vorig)
+                    set okv to map_insert(priv_vars and vorig and vmangled)
+                    set okv2 to set_list(v and 0 and vmangled)
+                    if mod_idx > 0 && map_contains(private_map and vorig) == 0:
+                        set okv3 to map_insert(private_map and vorig and canon_file)
+                    set vi to vi + 1
+            set ei to ei + 1
+
+    if has_any == 0:
+        return 0
+
+    set fi to 0
+    repeat while fi < length_list(funcs):
+        set fn to get_list(funcs and fi)
+        set params to get_list(fn and 2)
+        set pi to 0
+        repeat while pi < length_list(params):
+            set pn to get_list(params and pi)
+            if length_list(pn) > 2:
+                set ok to set_list(pn and 2 and ep_priv_rewrite_type(get_list(pn and 2) and priv_types))
+            set pi to pi + 1
+        if length_list(fn) > 5:
+            set ok to set_list(fn and 5 and ep_priv_rewrite_type(get_list(fn and 5) and priv_types))
+        set ok to ep_priv_rewrite_stmts(get_list(fn and 3) and priv_funcs and priv_types and priv_vars)
+        set fi to fi + 1
+    if prog_len > 6:
+        set mds to get_list(program_ast and 6)
+        set mi to 0
+        repeat while mi < length_list(mds):
+            set md to get_list(mds and mi)
+            set ok to set_list(md and 2 and ep_priv_rewrite_type(get_list(md and 2) and priv_types))
+            set ok to ep_priv_rewrite_stmts(get_list(md and 4) and priv_funcs and priv_types and priv_vars)
+            set mi to mi + 1
+    if prog_len > 8:
+        set tis to get_list(program_ast and 8)
+        set ti_i to 0
+        repeat while ti_i < length_list(tis):
+            set ti to get_list(tis and ti_i)
+            set ok to set_list(ti and 2 and ep_priv_rewrite_type(get_list(ti and 2) and priv_types))
+            set tms to get_list(ti and 3)
+            set tmi to 0
+            repeat while tmi < length_list(tms):
+                set ok to ep_priv_rewrite_stmts(get_list(get_list(tms and tmi) and 3) and priv_funcs and priv_types and priv_vars)
+                set tmi to tmi + 1
+            set ti_i to ti_i + 1
+    if prog_len > 9:
+        set ok to ep_priv_rewrite_stmts(get_list(program_ast and 9) and priv_funcs and priv_types and priv_vars)
+    return 0
+
+define ep_check_vis_name with name and public_map and private_map:
+    set s to string_concat(name and "")
+    if map_contains(public_map and s) == 0 && map_contains(private_map and s) == 1:
+        set mpath to string_concat(map_get_val(private_map and s) and "")
+        set msg to string_concat("Error: Visibility error: cannot access private symbol '" and s)
+        set msg to string_concat(msg and "' defined in module '")
+        set msg to string_concat(msg and mpath)
+        set msg to string_concat(msg and "'")
+        display msg
+        return 0
+    return 1
+
+define ep_check_vis_expr with expr and public_map and private_map:
+    if expr == 0:
+        return 1
+    set t to get_list(expr and 0)
+    if t == 6: # CALL
+        if ep_check_vis_name(get_list(expr and 1) and public_map and private_map) == 0:
+            return 0
+        set args to get_list(expr and 2)
+        set i to 0
+        repeat while i < length_list(args):
+            if ep_check_vis_expr(get_list(args and i) and public_map and private_map) == 0:
+                return 0
+            set i to i + 1
+        return 1
+    if t == 24: # STRUCT_CREATE
+        if ep_check_vis_name(get_list(expr and 1) and public_map and private_map) == 0:
+            return 0
+        set fvals to get_list(expr and 2)
+        set i to 0
+        repeat while i < length_list(fvals):
+            if ep_check_vis_expr(get_list(get_list(fvals and i) and 1) and public_map and private_map) == 0:
+                return 0
+            set i to i + 1
+        return 1
+    if t == 26: # ENUM_CREATE
+        if ep_check_vis_name(get_list(expr and 1) and public_map and private_map) == 0:
+            return 0
+        set args to get_list(expr and 2)
+        set i to 0
+        repeat while i < length_list(args):
+            if ep_check_vis_expr(get_list(args and i) and public_map and private_map) == 0:
+                return 0
+            set i to i + 1
+        return 1
+    if t == 25: # METHOD_CALL
+        if ep_check_vis_expr(get_list(expr and 1) and public_map and private_map) == 0:
+            return 0
+        set args to get_list(expr and 3)
+        set i to 0
+        repeat while i < length_list(args):
+            if ep_check_vis_expr(get_list(args and i) and public_map and private_map) == 0:
+                return 0
+            set i to i + 1
+        return 1
+    if t == 4 || t == 5 || t == 14:
+        if ep_check_vis_expr(get_list(expr and 1) and public_map and private_map) == 0:
+            return 0
+        return ep_check_vis_expr(get_list(expr and 3) and public_map and private_map)
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43:
+        return ep_check_vis_expr(get_list(expr and 1) and public_map and private_map)
+    if t == 35:
+        set els to get_list(expr and 1)
+        set i to 0
+        repeat while i < length_list(els):
+            if ep_check_vis_expr(get_list(els and i) and public_map and private_map) == 0:
+                return 0
+            set i to i + 1
+        return 1
+    if t == 44:
+        set entries to get_list(expr and 1)
+        set i to 0
+        repeat while i < length_list(entries):
+            set pair to get_list(entries and i)
+            if ep_check_vis_expr(get_list(pair and 0) and public_map and private_map) == 0:
+                return 0
+            if ep_check_vis_expr(get_list(pair and 1) and public_map and private_map) == 0:
+                return 0
+            set i to i + 1
+        return 1
+    if t == 34:
+        return ep_check_vis_stmts(get_list(expr and 2) and public_map and private_map)
+    return 1
+
+define ep_check_vis_stmts with stmts and public_map and private_map:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set stmt to get_list(stmts and i)
+        set t to get_list(stmt and 0)
+        if t == 7:
+            if ep_check_vis_expr(get_list(stmt and 2) and public_map and private_map) == 0:
+                return 0
+        if t == 8 || t == 9 || t == 36 || t == 45:
+            if ep_check_vis_expr(get_list(stmt and 1) and public_map and private_map) == 0:
+                return 0
+        if t == 10:
+            if ep_check_vis_expr(get_list(stmt and 1) and public_map and private_map) == 0:
+                return 0
+            if ep_check_vis_stmts(get_list(stmt and 2) and public_map and private_map) == 0:
+                return 0
+            set eb to get_list(stmt and 3)
+            if eb != 0:
+                if ep_check_vis_stmts(eb and public_map and private_map) == 0:
+                    return 0
+        if t == 11:
+            if ep_check_vis_expr(get_list(stmt and 1) and public_map and private_map) == 0:
+                return 0
+            if ep_check_vis_stmts(get_list(stmt and 2) and public_map and private_map) == 0:
+                return 0
+        if t == 15:
+            if ep_check_vis_name(get_list(stmt and 1) and public_map and private_map) == 0:
+                return 0
+            set args to get_list(stmt and 2)
+            set ai to 0
+            repeat while ai < length_list(args):
+                if ep_check_vis_expr(get_list(args and ai) and public_map and private_map) == 0:
+                    return 0
+                set ai to ai + 1
+        if t == 16:
+            if ep_check_vis_expr(get_list(stmt and 1) and public_map and private_map) == 0:
+                return 0
+            if ep_check_vis_expr(get_list(stmt and 2) and public_map and private_map) == 0:
+                return 0
+        if t == 23:
+            if ep_check_vis_expr(get_list(stmt and 1) and public_map and private_map) == 0:
+                return 0
+            if ep_check_vis_expr(get_list(stmt and 3) and public_map and private_map) == 0:
+                return 0
+        if t == 28:
+            if ep_check_vis_expr(get_list(stmt and 2) and public_map and private_map) == 0:
+                return 0
+            if ep_check_vis_stmts(get_list(stmt and 3) and public_map and private_map) == 0:
+                return 0
+        if t == 27:
+            if ep_check_vis_expr(get_list(stmt and 1) and public_map and private_map) == 0:
+                return 0
+            set arms to get_list(stmt and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set arm to get_list(arms and ai)
+                set subs to ck_split_or_pat(get_list(arm and 0))
+                set si to 0
+                repeat while si < length_list(subs):
+                    if ep_check_vis_name(get_list(subs and si) and public_map and private_map) == 0:
+                        return 0
+                    set si to si + 1
+                if ep_check_vis_stmts(get_list(arm and 2) and public_map and private_map) == 0:
+                    return 0
+                set ai to ai + 1
+        set i to i + 1
+    return 1
+
+define check_private_visibility with program_ast and private_map:
+    if map_size(private_map) == 0:
+        return 1
+    set pub to create_map()
+    set funcs to get_list(program_ast and 3)
+    set i to 0
+    repeat while i < length_list(funcs):
+        set fn to get_list(funcs and i)
+        if length_list(fn) <= 7 || get_list(fn and 7) == 0:
+            set ok to map_insert(pub and string_concat(get_list(fn and 1) and "") and 1)
+        set i to i + 1
+    set exts to get_list(program_ast and 2)
+    set i to 0
+    repeat while i < length_list(exts):
+        set ok to map_insert(pub and string_concat(get_list(get_list(exts and i) and 1) and "") and 1)
+        set i to i + 1
+    set sds to get_list(program_ast and 4)
+    set i to 0
+    repeat while i < length_list(sds):
+        set sd to get_list(sds and i)
+        if length_list(sd) <= 4 || get_list(sd and 4) == 0:
+            set ok to map_insert(pub and string_concat(get_list(sd and 1) and "") and 1)
+        set i to i + 1
+    set eds to get_list(program_ast and 5)
+    set i to 0
+    repeat while i < length_list(eds):
+        set ed to get_list(eds and i)
+        if length_list(ed) <= 4 || get_list(ed and 4) == 0:
+            set ok to map_insert(pub and string_concat(get_list(ed and 1) and "") and 1)
+            set vs to get_list(ed and 2)
+            set vi to 0
+            repeat while vi < length_list(vs):
+                set ok2 to map_insert(pub and string_concat(get_list(get_list(vs and vi) and 0) and "") and 1)
+                set vi to vi + 1
+        set i to i + 1
+    set i to 0
+    repeat while i < length_list(funcs):
+        if ep_check_vis_stmts(get_list(get_list(funcs and i) and 3) and pub and private_map) == 0:
+            return 0
+        set i to i + 1
+    set mds to get_list(program_ast and 6)
+    set i to 0
+    repeat while i < length_list(mds):
+        if ep_check_vis_stmts(get_list(get_list(mds and i) and 4) and pub and private_map) == 0:
+            return 0
+        set i to i + 1
+    set tis to get_list(program_ast and 8)
+    set i to 0
+    repeat while i < length_list(tis):
+        set tms to get_list(get_list(tis and i) and 3)
+        set j to 0
+        repeat while j < length_list(tms):
+            if ep_check_vis_stmts(get_list(get_list(tms and j) and 3) and pub and private_map) == 0:
+                return 0
+            set j to j + 1
+        set i to i + 1
+    if ep_check_vis_stmts(get_list(program_ast and 9) and pub and private_map) == 0:
+        return 0
+    return 1
+
+define ep_strip_priv_prefix with mname:
+    set s to string_concat(mname and "")
+    set n to string_length(s)
+    if n > 10 && substring(s and 0 and 10) equals "__ep_priv_":
+        set i to 10
+        repeat while i < n:
+            if get_character(s and i) == 95: # '_'
+                return substring(s and i + 1 and n - i - 1)
+            set i to i + 1
+    return s
+
+define parse_all_modules with current_file and lang_override and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants and private_map:
     set canon_file to canonical_module_path(current_file)
     set has_parsed to contains_string(parsed_files and canon_file)
     if has_parsed == 1:
         return 0
         
+    set mod_idx to length_list(parsed_files)
     set ok to append_list(parsed_files and canon_file)
     set source to read_file_content(canon_file)
     if string_length(source) == 0:
@@ -126,6 +623,8 @@ define parse_all_modules with current_file and lang_override and parsed_files an
         display "Compiler Error: Parsing failed in:"
         set ok to display_string(current_file)
         return 1
+
+    set ok_priv to mangle_module_privates(program_ast and mod_idx and canon_file and private_map)
 
     set imports to get_list(program_ast and 1)
     set externals to get_list(program_ast and 2)
@@ -199,7 +698,7 @@ define parse_all_modules with current_file and lang_override and parsed_files an
         set imp_alias to string_concat(get_list(imp_pair and 1) and "")
         set resolved_path to resolve_import_path(canon_file and imp)
         if string_length(imp_alias) == 0:
-            set status to parse_all_modules(resolved_path and "" and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants)
+            set status to parse_all_modules(resolved_path and "" and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants and private_map)
             if status != 0:
                 return status
         else:
@@ -209,7 +708,7 @@ define parse_all_modules with current_file and lang_override and parsed_files an
             # the Rust driver.
             set mod_funcs to create_list()
             set mod_externals to create_list()
-            set status to parse_all_modules(resolved_path and "" and parsed_files and mod_funcs and mod_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants)
+            set status to parse_all_modules(resolved_path and "" and parsed_files and mod_funcs and mod_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants and private_map)
             if status != 0:
                 return status
             set mf_len to length_list(mod_funcs)
@@ -217,17 +716,22 @@ define parse_all_modules with current_file and lang_override and parsed_files an
             repeat while mf_i < mf_len:
                 set mfunc to get_list(mod_funcs and mf_i)
                 set ok to append_list(all_functions and mfunc)
-                # shallow copy with alias_-prefixed name
-                set acopy to create_list() + 0
-                set mfl to length_list(mfunc)
-                set mc_i to 0
-                repeat while mc_i < mfl:
-                    set ok2 to append_list(acopy and get_list(mfunc and mc_i))
-                    set mc_i to mc_i + 1
-                set aname to string_concat(imp_alias and "_")
-                set aname to string_concat(aname and get_list(mfunc and 1))
-                set ok3 to set_list(acopy and 1 and aname)
-                set ok4 to append_list(all_functions and acopy)
+                if length_list(mfunc) > 7 && get_list(mfunc and 7) == 1:
+                    set orig_p to ep_strip_priv_prefix(get_list(mfunc and 1))
+                    set apname to string_concat(imp_alias and string_concat("_" and orig_p))
+                    set okpm to map_insert(private_map and apname and resolved_path)
+                else:
+                    # shallow copy with alias_-prefixed name
+                    set acopy to create_list() + 0
+                    set mfl to length_list(mfunc)
+                    set mc_i to 0
+                    repeat while mc_i < mfl:
+                        set ok2 to append_list(acopy and get_list(mfunc and mc_i))
+                        set mc_i to mc_i + 1
+                    set aname to string_concat(imp_alias and "_")
+                    set aname to string_concat(aname and get_list(mfunc and 1))
+                    set ok3 to set_list(acopy and 1 and aname)
+                    set ok4 to append_list(all_functions and acopy)
                 set mf_i to mf_i + 1
             set me_len to length_list(mod_externals)
             set me_i to 0
@@ -249,13 +753,113 @@ define parse_all_modules with current_file and lang_override and parsed_files an
 
     return 0
 
+define run_epc_to_prose with arg_count:
+    set target_lang to "en"
+    set out_path to ""
+    set in_place to 0
+    set dry_run to 0
+    set do_verify to 0
+    set input_path to ""
+    set ai to 2
+    repeat while ai < arg_count:
+        set a to get_argument(ai)
+        if "--lang" equals a:
+            if ai + 1 < arg_count:
+                set ai to ai + 1
+                set target_lang to get_argument(ai)
+        else:
+            if "-o" equals a:
+                if ai + 1 < arg_count:
+                    set ai to ai + 1
+                    set out_path to get_argument(ai)
+            else:
+                if "--in-place" equals a:
+                    set in_place to 1
+                else:
+                    if "--dry-run" equals a:
+                        set dry_run to 1
+                    else:
+                        if "--verify" equals a:
+                            set do_verify to 1
+                        else:
+                            if string_length(input_path) == 0:
+                                set input_path to a
+        set ai to ai + 1
+
+    if string_length(input_path) == 0:
+        display "Usage: epc to-prose <file.ep> [--lang <code>] [-o <out>] [--in-place] [--dry-run] [--verify]"
+        return 1
+
+    set resolved_lang to i18n_resolve_lang_code(target_lang)
+    if string_length(resolved_lang) == 0:
+        display string_concat("Error: unsupported language: " and target_lang)
+        return 1
+
+    set src to read_file_content(input_path)
+    if string_length(src) == 0:
+        display string_concat("Error: failed to read file: " and input_path)
+        return 1
+
+    set norm to i18n_normalize_source(src and "")
+    set toks to tokenize_source(norm)
+    if toks == 0:
+        display "Error: lexing failed during to-prose"
+        return 1
+    set st to create_parser_state(toks)
+    set prog to parse_program(st)
+    if get_parser_error(st) == 1:
+        display "Error: parsing failed during to-prose"
+        return 1
+
+    set prose to ep_emit_prose_program(prog and resolved_lang)
+
+    if do_verify == 1:
+        set vnorm to i18n_normalize_source(prose and resolved_lang)
+        set vtoks to tokenize_source(vnorm)
+        if vtoks == 0:
+            display "Verification Error: translated prose failed to lex"
+            return 1
+        set vst to create_parser_state(vtoks)
+        set vprog to parse_program(vst)
+        if get_parser_error(vst) == 1:
+            display "Verification Error: translated prose failed to parse"
+            return 1
+        if length_list(get_list(prog and 3)) != length_list(get_list(vprog and 3)):
+            display "Verification Error: function count mismatch after translation"
+            return 1
+        if length_list(get_list(prog and 4)) != length_list(get_list(vprog and 4)):
+            display "Verification Error: struct count mismatch after translation"
+            return 1
+        if length_list(get_list(prog and 5)) != length_list(get_list(vprog and 5)):
+            display "Verification Error: enum count mismatch after translation"
+            return 1
+
+    if dry_run == 1:
+        set msg to string_concat("Verified/converted " and input_path)
+        set msg to string_concat(msg and string_concat(" -> lang=" and resolved_lang))
+        display msg
+        return 0
+
+    if in_place == 1:
+        set okw to write_file_content(input_path and prose)
+        display string_concat("Converted in place: " and input_path)
+        return 0
+    if string_length(out_path) > 0:
+        set okw to write_file_content(out_path and prose)
+        display string_concat("Converted -> " and out_path)
+        return 0
+    set okd to display_string(prose)
+    return 0
+
 define main:
     set arg_count to get_argument_count()
     if arg_count < 2:
-        display "Usage: epc <filename.ep> or epc test <filename.ep>"
+        display "Usage: epc <filename.ep> or epc test|check|to-prose <filename.ep>"
         return 1
         
     set first_arg to get_argument(1)
+    if "to-prose" equals first_arg:
+        return run_epc_to_prose(arg_count)
     if "--list-languages" equals first_arg:
         display "Supported ErnosPlain Languages (10):"
         display "  en  English            (default)"
@@ -315,7 +919,8 @@ define main:
     set all_trait_impls to create_list()
     set all_constants to create_list()
     set parsed_files to create_list()
-    set status to parse_all_modules(input_path and lang_override and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants)
+    set private_map to create_map()
+    set status to parse_all_modules(input_path and lang_override and parsed_files and all_functions and all_externals and all_struct_defs and all_enum_defs and all_method_defs and all_trait_defs and all_trait_impls and all_constants and private_map)
     if status != 0:
         return 1
         
@@ -350,16 +955,22 @@ define main:
     set ok to append_list(program_ast and all_trait_impls)
     set ok to append_list(program_ast and all_constants)
     
+    if check_private_visibility(program_ast and private_map) == 0:
+        return 1
+
+    set root_src to read_file_content(input_path)
+    set root_lang to i18n_detect_source_lang(root_src and lang_override)
+
     # Semantic checking (hard errors) before codegen.
     set check_ok to check_program(program_ast)
     if check_ok == 0:
-        display "Compilation failed: semantic errors."
+        display i18n_localized_fail_msg(root_lang and "semantic")
         return 1
 
     if check_only == 1:
         set safety_ok to validate_program_safety(program_ast)
         if safety_ok == 0:
-            display "Compilation failed: ownership/safety errors."
+            display i18n_localized_fail_msg(root_lang and "safety")
             return 1
         display "Check passed: no errors."
         return 0

@@ -53,6 +53,9 @@ fn expr_contains_var(expr: &Expr, var_name: &str) -> bool {
         ExprNode::ListLiteral(elements) => {
             elements.iter().any(|el| expr_contains_var(el, var_name))
         }
+        ExprNode::MapLiteral(entries) => {
+            entries.iter().any(|(k, v)| expr_contains_var(k, var_name) || expr_contains_var(v, var_name))
+        }
         _ => false,
     }
 }
@@ -118,7 +121,7 @@ fn stmt_contains_non_primitive_usage(stmt: &Stmt, param_name: &str, prim_params:
             if !is_primitive_op_expr(iterable, param_name, prim_params) { return true; }
             body.iter().any(|s| stmt_contains_non_primitive_usage(s, param_name, prim_params))
         }
-        StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) => {
+        StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
             !is_primitive_op_expr(expr, param_name, prim_params)
         }
         StmtNode::Send(expr, body) => {
@@ -186,6 +189,7 @@ pub struct Codegen {
     is_async_func: bool,
     current_async_func_locals: std::collections::HashSet<String>,
     await_counter: usize,
+    match_counter: usize,
     trait_impls: std::collections::HashSet<(String, String)>,
 }
 
@@ -213,6 +217,7 @@ impl Codegen {
             is_async_func: false,
             current_async_func_locals: std::collections::HashSet::new(),
             await_counter: 0,
+            match_counter: 0,
             trait_impls: std::collections::HashSet::new(),
         }
     }
@@ -281,6 +286,11 @@ impl Codegen {
                     count += self.count_awaits_in_expr(f_expr);
                 }
             }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    count += self.count_awaits_in_expr(k) + self.count_awaits_in_expr(v);
+                }
+            }
             _ => {}
         }
         count
@@ -290,7 +300,7 @@ impl Codegen {
         let mut count = 0;
         for stmt in stmts {
             match &stmt.node {
-                StmtNode::Set(_, expr, _) | StmtNode::ExprStmt(expr) | StmtNode::Display(expr) | StmtNode::Return(expr) => {
+                StmtNode::Set(_, expr, _) | StmtNode::ExprStmt(expr) | StmtNode::Display(expr) | StmtNode::Return(expr) | StmtNode::MatchGuard(expr) => {
                     count += self.count_awaits_in_expr(expr);
                 }
                 StmtNode::If(cond, then_branch, else_branch) => {
@@ -356,6 +366,12 @@ impl Codegen {
                     self.emit_yields_for_expr(arg, var_types)?;
                 }
             }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    self.emit_yields_for_expr(k, var_types)?;
+                    self.emit_yields_for_expr(v, var_types)?;
+                }
+            }
             ExprNode::StructCreate(_, fields) => {
                 for (_, f_expr) in fields {
                     self.emit_yields_for_expr(f_expr, var_types)?;
@@ -368,7 +384,7 @@ impl Codegen {
 
     fn emit_yields_for_statement(&mut self, stmt: &Stmt, var_types: &HashMap<String, Type>) -> Result<(), String> {
         match &stmt.node {
-            StmtNode::Set(_, expr, _) | StmtNode::ExprStmt(expr) | StmtNode::Display(expr) | StmtNode::Return(expr) => {
+            StmtNode::Set(_, expr, _) | StmtNode::ExprStmt(expr) | StmtNode::Display(expr) | StmtNode::Return(expr) | StmtNode::MatchGuard(expr) => {
                 self.emit_yields_for_expr(expr, var_types)?;
             }
             StmtNode::If(cond, then_branch, else_branch) => {
@@ -420,15 +436,23 @@ impl Codegen {
                     Type::Int
                 } else if self.enum_defs.contains_key(name) {
                     Type::Enum(name.clone())
-                } else {
+                } else if self.struct_defs.contains_key(name) {
                     Type::Struct(name.clone())
+                } else {
+                    Type::Int
                 }
             }
             TypeAnnotation::Generic(name, _) => {
-                if self.enum_defs.contains_key(name) {
+                if name == "List" {
+                    Type::List
+                } else if name == "Map" {
+                    Type::Map
+                } else if self.enum_defs.contains_key(name) {
                     Type::Enum(name.clone())
-                } else {
+                } else if self.struct_defs.contains_key(name) {
                     Type::Struct(name.clone())
+                } else {
+                    Type::Int
                 }
             }
         }
@@ -574,6 +598,12 @@ impl Codegen {
         self.func_return_types.insert("string_to_list".to_string(), Type::List);
         self.func_return_types.insert("char_at".to_string(), Type::Int);
         self.func_return_types.insert("char_from_code".to_string(), Type::DynStr);
+        self.func_return_types.insert("utf8_length".to_string(), Type::Int);
+        self.func_return_types.insert("byte_length".to_string(), Type::Int);
+        self.func_return_types.insert("utf8_substring".to_string(), Type::DynStr);
+        self.func_return_types.insert("utf8_char_at".to_string(), Type::DynStr);
+        self.func_return_types.insert("utf8_codepoint_at".to_string(), Type::Int);
+        self.func_return_types.insert("utf8_from_codepoint".to_string(), Type::DynStr);
         self.func_return_types.insert("ep_abs".to_string(), Type::Int);
         self.func_return_types.insert("string_to_int".to_string(), Type::Int);
         self.func_return_types.insert("ep_random_int".to_string(), Type::Int);
@@ -788,7 +818,7 @@ impl Codegen {
     fn collect_field_accesses_stmts(&self, param_name: &str, stmts: &[Stmt], fields: &mut Vec<String>) {
         for stmt in stmts {
             match &stmt.node {
-                StmtNode::Display(e) | StmtNode::ExprStmt(e) | StmtNode::Return(e) => {
+                StmtNode::Display(e) | StmtNode::ExprStmt(e) | StmtNode::Return(e) | StmtNode::MatchGuard(e) => {
                     self.collect_field_accesses_expr(param_name, e, fields);
                 }
                 StmtNode::Set(_, expr, _) => {
@@ -887,6 +917,8 @@ impl Codegen {
                         }
                     }
                     if name == "string_length" || name == "get_character" || name == "char_at" ||
+                       name == "utf8_length" || name == "byte_length" || name == "utf8_substring" ||
+                       name == "utf8_char_at" || name == "utf8_codepoint_at" ||
                        name == "string_contains" || name == "string_index_of" || name == "string_replace" ||
                        name == "string_upper" || name == "string_lower" || name == "string_trim" ||
                        name == "string_split" || name == "string_to_list" || name == "json_get_string" || name == "json_get_int" ||
@@ -931,6 +963,12 @@ impl Codegen {
                         scan_expr(el, var_types);
                     }
                 }
+                ExprNode::MapLiteral(entries) => {
+                    for (k, v) in entries {
+                        scan_expr(k, var_types);
+                        scan_expr(v, var_types);
+                    }
+                }
                 _ => {}
             }
         }
@@ -954,7 +992,7 @@ impl Codegen {
                         scan_expr(iterable, var_types);
                         scan_stmts(body, var_types);
                     }
-                    StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) => {
+                    StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
                         scan_expr(expr, var_types);
                     }
                     StmtNode::Send(expr, body) => {
@@ -1075,31 +1113,11 @@ impl Codegen {
                     if let Type::Enum(enum_name) = &enum_type {
                          if let Some(ed) = self.enum_defs.get(enum_name).cloned() {
                             for (variant_name, bindings, body) in arms {
-                                if let Some((_, fields)) = ed.variants.iter().find(|(vn, _)| vn == variant_name) {
+                                let first_v = variant_name.split('\x1f').next().unwrap_or(variant_name.as_str());
+                                if let Some((_, fields)) = ed.variants.iter().find(|(vn, _)| vn == first_v) {
                                     for (i, binding) in bindings.iter().enumerate() {
                                         if i < fields.len() {
-                                            let t = match &fields[i].1 {
-                                                TypeAnnotation::Int => Type::Int,
-                                                TypeAnnotation::Float => Type::Float,
-                                                TypeAnnotation::Bool => Type::Bool,
-                                                TypeAnnotation::Str => Type::Str,
-                                                TypeAnnotation::DynStr => Type::DynStr,
-                                                TypeAnnotation::List => Type::List,
-                                                TypeAnnotation::UserDefined(n) => {
-                                                    if self.enum_defs.contains_key(n) {
-                                                        Type::Enum(n.clone())
-                                                    } else {
-                                                        Type::Struct(n.clone())
-                                                    }
-                                                }
-                                                TypeAnnotation::Generic(n, _) => {
-                                                    if self.enum_defs.contains_key(n) {
-                                                        Type::Enum(n.clone())
-                                                    } else {
-                                                        Type::Struct(n.clone())
-                                                    }
-                                                }
-                                            };
+                                            let t = self.type_annotation_to_type(&fields[i].1);
                                             var_types.insert(binding.clone(), t);
                                         }
                                     }
@@ -1197,16 +1215,7 @@ impl Codegen {
                     if let Some(sd) = self.struct_defs.get(&struct_name) {
                         for (fname, ftype, _) in &sd.fields {
                             if fname == field_name {
-                                return match ftype {
-                                    TypeAnnotation::Int => Type::Int,
-                                    TypeAnnotation::Float => Type::Float,
-                                    TypeAnnotation::Bool => Type::Bool,
-                                    TypeAnnotation::Str => Type::Str,
-                                    TypeAnnotation::DynStr => Type::DynStr,
-                                    TypeAnnotation::List => Type::List,
-                                    TypeAnnotation::UserDefined(name) => Type::Struct(name.clone()),
-                                    TypeAnnotation::Generic(name, _) => Type::Struct(name.clone()),
-                                };
+                                return self.type_annotation_to_type(ftype);
                             }
                         }
                     }
@@ -1249,6 +1258,7 @@ impl Codegen {
             ExprNode::Closure(_, _) => Type::Int, // closure is a function pointer (long long)
             ExprNode::Await(inner) => self.infer_type(inner, var_types),
             ExprNode::ListLiteral(_) => Type::List,
+            ExprNode::MapLiteral(_) => Type::Map,
         }
     }
 
@@ -1338,9 +1348,115 @@ impl Codegen {
                 for e in elements { self.check_expr_reads(e, var_types, owner_states)?; }
                 Ok(())
             }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    self.check_expr_reads(k, var_types, owner_states)?;
+                    self.check_expr_reads(v, var_types, owner_states)?;
+                }
+                Ok(())
+            }
             ExprNode::Await(inner) => {
                 self.check_expr_reads(inner, var_types, owner_states)?;
                 Ok(())
+            }
+        }
+    }
+
+    fn nll_collect_reads_expr(expr: &Expr, pos: usize, last_read: &mut HashMap<String, usize>) {
+        Self::collect_identifiers_in_expr(expr, &mut |name| {
+            let entry = last_read.entry(name.to_string()).or_insert(0);
+            if pos > *entry {
+                *entry = pos;
+            }
+        });
+    }
+
+    fn nll_collect_reads_stmts(stmts: &[Stmt], pos: &mut usize, last_read: &mut HashMap<String, usize>) {
+        for stmt in stmts {
+            *pos += 1;
+            let cur = *pos;
+            match &stmt.node {
+                StmtNode::Set(_, expr, _) => Self::nll_collect_reads_expr(expr, cur, last_read),
+                StmtNode::Return(e) | StmtNode::Display(e) | StmtNode::ExprStmt(e) | StmtNode::MatchGuard(e) => {
+                    Self::nll_collect_reads_expr(e, cur, last_read);
+                }
+                StmtNode::Send(c, v) => {
+                    Self::nll_collect_reads_expr(c, cur, last_read);
+                    Self::nll_collect_reads_expr(v, cur, last_read);
+                }
+                StmtNode::Spawn(_, args) => {
+                    for a in args {
+                        Self::nll_collect_reads_expr(a, cur, last_read);
+                    }
+                }
+                StmtNode::FieldSet(o, _, v) => {
+                    Self::nll_collect_reads_expr(o, cur, last_read);
+                    Self::nll_collect_reads_expr(v, cur, last_read);
+                }
+                StmtNode::If(c, tb, eb) => {
+                    Self::nll_collect_reads_expr(c, cur, last_read);
+                    Self::nll_collect_reads_stmts(tb, pos, last_read);
+                    if let Some(e) = eb {
+                        Self::nll_collect_reads_stmts(e, pos, last_read);
+                    }
+                }
+                StmtNode::RepeatWhile(c, body) => {
+                    Self::nll_collect_reads_expr(c, cur, last_read);
+                    Self::nll_collect_reads_stmts(body, pos, last_read);
+                    let loop_end = *pos;
+                    for v in last_read.values_mut() {
+                        if *v >= cur {
+                            *v = loop_end;
+                        }
+                    }
+                }
+                StmtNode::ForEach(_, it, body) => {
+                    Self::nll_collect_reads_expr(it, cur, last_read);
+                    Self::nll_collect_reads_stmts(body, pos, last_read);
+                    let loop_end = *pos;
+                    for v in last_read.values_mut() {
+                        if *v >= cur {
+                            *v = loop_end;
+                        }
+                    }
+                }
+                StmtNode::Match(e, arms) => {
+                    Self::nll_collect_reads_expr(e, cur, last_read);
+                    for (_, _, body) in arms {
+                        Self::nll_collect_reads_stmts(body, pos, last_read);
+                    }
+                }
+                StmtNode::Break | StmtNode::Continue => {}
+            }
+        }
+    }
+
+    fn nll_expire_borrows(
+        cur_pos: usize,
+        borrows: &mut HashMap<String, String>,
+        borrow_counts: &mut HashMap<String, usize>,
+        borrow_births: &mut HashMap<String, usize>,
+        last_read: &HashMap<String, usize>,
+    ) {
+        let expired: Vec<(String, String)> = borrows
+            .iter()
+            .filter_map(|(b, target)| {
+                let born = *borrow_births.get(b).unwrap_or(&0);
+                let lu = *last_read.get(b).unwrap_or(&0);
+                if lu > born && cur_pos > lu {
+                    Some((b.clone(), target.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (b, target) in expired {
+            borrows.remove(&b);
+            borrow_births.remove(&b);
+            if let Some(c) = borrow_counts.get_mut(&target) {
+                if *c > 0 {
+                    *c -= 1;
+                }
             }
         }
     }
@@ -1353,13 +1469,20 @@ impl Codegen {
         owner_states: &mut HashMap<String, OwnerState>,
         borrows: &mut HashMap<String, String>,
         borrow_counts: &mut HashMap<String, usize>,
+        borrow_births: &mut HashMap<String, usize>,
+        last_read: &HashMap<String, usize>,
+        pos: &mut usize,
     ) -> Result<(), String> {
         for stmt in stmts {
+            *pos += 1;
+            let cur_pos = *pos;
+            Self::nll_expire_borrows(cur_pos, borrows, borrow_counts, borrow_births, last_read);
             match &stmt.node {
                 StmtNode::Set(name, expr, _type_ann) => {
                     self.check_expr_reads(expr, var_types, owner_states)?;
 
                     if let Some(old_target) = borrows.remove(name) {
+                        borrow_births.remove(name);
                         if let Some(count) = borrow_counts.get_mut(&old_target) {
                             if *count > 0 {
                                 *count -= 1;
@@ -1374,6 +1497,7 @@ impl Codegen {
                                     return Err(format!("Safety Error: Cannot borrow moved variable: {}", target));
                                 }
                                 borrows.insert(name.clone(), target.clone());
+                                borrow_births.insert(name.clone(), cur_pos);
                                 *borrow_counts.entry(target.clone()).or_insert(0) += 1;
                             } else {
                                 return Err("Safety Error: Expected identifier in borrow expression".to_string());
@@ -1488,6 +1612,7 @@ impl Codegen {
                     let mut then_owner_states = owner_states.clone();
                     let mut then_borrows = borrows.clone();
                     let mut then_borrow_counts = borrow_counts.clone();
+                    let mut then_births = borrow_births.clone();
 
                     self.check_safety_stmts(
                         func,
@@ -1496,11 +1621,15 @@ impl Codegen {
                         &mut then_owner_states,
                         &mut then_borrows,
                         &mut then_borrow_counts,
+                        &mut then_births,
+                        last_read,
+                        pos,
                     )?;
 
                     let mut else_owner_states = owner_states.clone();
                     let mut else_borrows = borrows.clone();
                     let mut else_borrow_counts = borrow_counts.clone();
+                    let mut else_births = borrow_births.clone();
 
                     if let Some(eb) = else_branch {
                         self.check_safety_stmts(
@@ -1510,6 +1639,9 @@ impl Codegen {
                             &mut else_owner_states,
                             &mut else_borrows,
                             &mut else_borrow_counts,
+                            &mut else_births,
+                            last_read,
+                            pos,
                         )?;
                     }
 
@@ -1522,12 +1654,18 @@ impl Codegen {
                         }
                     }
 
-                    // Merge borrows
+                    // Merge borrows & birth positions
                     for (k, v) in then_borrows {
                         borrows.insert(k, v);
                     }
                     for (k, v) in else_borrows {
                         borrows.insert(k, v);
+                    }
+                    for (k, v) in then_births {
+                        borrow_births.insert(k, v);
+                    }
+                    for (k, v) in else_births {
+                        borrow_births.insert(k, v);
                     }
 
                     // Merge borrow counts
@@ -1556,6 +1694,9 @@ impl Codegen {
                         owner_states,
                         borrows,
                         borrow_counts,
+                        borrow_births,
+                        last_read,
+                        pos,
                     )?;
 
                     for (var_name, start_state) in start_owner_states {
@@ -1582,6 +1723,9 @@ impl Codegen {
                         owner_states,
                         borrows,
                         borrow_counts,
+                        borrow_births,
+                        last_read,
+                        pos,
                     )?;
 
                     for (var_name, start_state) in start_owner_states {
@@ -1607,6 +1751,7 @@ impl Codegen {
                         let mut arm_owner_states = owner_states.clone();
                         let mut arm_borrows = borrows.clone();
                         let mut arm_borrow_counts = borrow_counts.clone();
+                        let mut arm_births = borrow_births.clone();
                         self.check_safety_stmts(
                             func,
                             body,
@@ -1614,6 +1759,9 @@ impl Codegen {
                             &mut arm_owner_states,
                             &mut arm_borrows,
                             &mut arm_borrow_counts,
+                            &mut arm_births,
+                            last_read,
+                            pos,
                         )?;
                         // Merge: if moved in any arm, mark as moved
                         for (var_name, state) in owner_states.iter_mut() {
@@ -1624,7 +1772,7 @@ impl Codegen {
                     }
                 }
                 StmtNode::Break | StmtNode::Continue => {}
-                StmtNode::ExprStmt(expr) => {
+                StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
                     self.check_expr_reads(expr, var_types, owner_states)?;
                 }
             }
@@ -1812,26 +1960,51 @@ impl Codegen {
             StmtNode::Match(match_expr, arms) => {
                 let expr_str = self.gen_expr(match_expr, var_types)?;
                 let enum_type = self.infer_type(match_expr, var_types);
+                let has_guards = arms.iter().any(|(_, _, body)| {
+                    matches!(body.first().map(|s| &s.node), Some(StmtNode::MatchGuard(_)))
+                });
+                let hit_var = if has_guards {
+                    self.match_counter += 1;
+                    format!("_match_hit_{}", self.match_counter)
+                } else {
+                    String::new()
+                };
+
                 if let Type::Enum(enum_name) = enum_type {
                     let c_enum = Self::mangle_c_ident(&enum_name);
                     self.out.push_str("    {\n");
                     self.out.push_str(&format!("        EpEnum_{}* _match_ptr = (EpEnum_{}*){};\n", c_enum, c_enum, expr_str));
                     self.out.push_str("        long long _match_tag = _match_ptr->tag;\n");
+                    if has_guards {
+                        self.out.push_str(&format!("        int {} = 0;\n", hit_var));
+                    }
 
                     let ed = self.enum_defs.get(&enum_name).cloned();
                     for (arm_idx, (variant_name, bindings, body)) in arms.iter().enumerate() {
                         let is_wildcard = variant_name == "_" || variant_name == "default";
-                        if is_wildcard {
+                        let cond_str = if is_wildcard {
+                            "1".to_string()
+                        } else {
+                            let parts: Vec<String> = variant_name
+                                .split('\x1f')
+                                .map(|sub| format!("_match_tag == EP_TAG_{}_{}", c_enum, Self::mangle_c_ident(sub)))
+                                .collect();
+                            parts.join(" || ")
+                        };
+                        if has_guards {
+                            self.out.push_str(&format!("        if (!{} && ({})) {{\n", hit_var, cond_str));
+                        } else if is_wildcard {
                             let header = if arm_idx == 0 { "if (1)" } else { "else" };
                             self.out.push_str(&format!("        {} {{\n", header));
                         } else {
                             let keyword = if arm_idx == 0 { "if" } else { "else if" };
-                            self.out.push_str(&format!("        {} (_match_tag == EP_TAG_{}_{}) {{\n", keyword, c_enum, Self::mangle_c_ident(variant_name)));
+                            self.out.push_str(&format!("        {} ({}) {{\n", keyword, cond_str));
                         }
 
                         if !is_wildcard {
+                            let first_sub = variant_name.split('\x1f').next().unwrap_or(variant_name.as_str());
                             if let Some(ref ed) = ed {
-                                if let Some((_, fields)) = ed.variants.iter().find(|(vn, _)| vn == variant_name) {
+                                if let Some((_, fields)) = ed.variants.iter().find(|(vn, _)| vn == first_sub) {
                                     for (j, binding) in bindings.iter().enumerate() {
                                         if j < fields.len() {
                                             self.out.push_str(&format!("            long long {} = _match_ptr->data{};\n", Self::sanitize_c_name(binding), j));
@@ -1841,25 +2014,49 @@ impl Codegen {
                             }
                         }
 
-                        for s in body {
-                            self.gen_statement(s, var_types)?;
+                        if let Some(Stmt { node: StmtNode::MatchGuard(guard_expr), .. }) = body.first() {
+                            let guard_c = self.gen_expr(guard_expr, var_types)?;
+                            self.out.push_str(&format!("            if ({}) {{\n", guard_c));
+                            self.out.push_str(&format!("                {} = 1;\n", hit_var));
+                            for s in &body[1..] {
+                                self.gen_statement(s, var_types)?;
+                            }
+                            self.out.push_str("            }\n");
+                        } else {
+                            if has_guards {
+                                self.out.push_str(&format!("            {} = 1;\n", hit_var));
+                            }
+                            for s in body {
+                                self.gen_statement(s, var_types)?;
+                            }
                         }
                         self.out.push_str("        }\n");
                     }
 
-                    // Exhaustive match check: warn about missing variants (skip if wildcard present)
+                    // Exhaustive match check: warn about missing variants (skip if unconditional wildcard present)
                     if let Some(ref ed) = ed {
-                        let matched_variants: Vec<&String> = arms.iter().map(|(vn, _, _)| vn).collect();
-                        let has_wildcard = matched_variants.iter().any(|vn| vn.as_str() == "_" || vn.as_str() == "default");
+                        let mut unconditional_variants: Vec<&str> = Vec::new();
+                        let mut has_wildcard = false;
+                        for (vn, _, body) in arms {
+                            let is_guarded = matches!(body.first().map(|s| &s.node), Some(StmtNode::MatchGuard(_)));
+                            if !is_guarded {
+                                for sub in vn.split('\x1f') {
+                                    if sub == "_" || sub == "default" {
+                                        has_wildcard = true;
+                                    } else {
+                                        unconditional_variants.push(sub);
+                                    }
+                                }
+                            }
+                        }
                         if !has_wildcard {
-                            let missing: Vec<&String> = ed.variants.iter()
-                                .map(|(vn, _)| vn)
-                                .filter(|vn| !matched_variants.contains(vn))
+                            let missing: Vec<&str> = ed.variants.iter()
+                                .map(|(vn, _)| vn.as_str())
+                                .filter(|vn| !unconditional_variants.contains(vn))
                                 .collect();
                             if !missing.is_empty() {
-                                let missing_names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
-                                eprintln!("\x1b[1;33mWarning\x1b[0m: Non-exhaustive check on '{}' — missing variants: {}", 
-                                    enum_name, missing_names.join(", "));
+                                eprintln!("\x1b[1;33mWarning\x1b[0m: Non-exhaustive check on '{}' — missing variants: {}",
+                                    enum_name, missing.join(", "));
                             }
                         }
                     }
@@ -1870,17 +2067,47 @@ impl Codegen {
                     self.out.push_str("    {\n");
                     self.out.push_str(&format!("        const char* _match_val = (const char*){};\n", expr_str));
                     self.out.push_str("        if (_match_val) {\n");
+                    if has_guards {
+                        self.out.push_str(&format!("        int {} = 0;\n", hit_var));
+                    }
                     for (arm_idx, (pattern, _bindings, body)) in arms.iter().enumerate() {
-                        if pattern == "_" || pattern == "default" {
+                        let is_wildcard = pattern == "_" || pattern == "default";
+                        let cond_str = if is_wildcard {
+                            "1".to_string()
+                        } else {
+                            let parts: Vec<String> = pattern
+                                .split('\x1f')
+                                .map(|sub| {
+                                    let escaped = sub.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+                                    format!("strcmp(_match_val, \"{}\") == 0", escaped)
+                                })
+                                .collect();
+                            parts.join(" || ")
+                        };
+                        if has_guards {
+                            self.out.push_str(&format!("        if (!{} && ({})) {{\n", hit_var, cond_str));
+                        } else if is_wildcard {
                             let header = if arm_idx == 0 { "if (1)" } else { "else" };
                             self.out.push_str(&format!("        {} {{\n", header));
                         } else {
                             let keyword = if arm_idx == 0 { "if" } else { "else if" };
-                            let escaped = pattern.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
-                            self.out.push_str(&format!("        {} (strcmp(_match_val, \"{}\") == 0) {{\n", keyword, escaped));
+                            self.out.push_str(&format!("        {} ({}) {{\n", keyword, cond_str));
                         }
-                        for s in body {
-                            self.gen_statement(s, var_types)?;
+                        if let Some(Stmt { node: StmtNode::MatchGuard(guard_expr), .. }) = body.first() {
+                            let guard_c = self.gen_expr(guard_expr, var_types)?;
+                            self.out.push_str(&format!("            if ({}) {{\n", guard_c));
+                            self.out.push_str(&format!("                {} = 1;\n", hit_var));
+                            for s in &body[1..] {
+                                self.gen_statement(s, var_types)?;
+                            }
+                            self.out.push_str("            }\n");
+                        } else {
+                            if has_guards {
+                                self.out.push_str(&format!("            {} = 1;\n", hit_var));
+                            }
+                            for s in body {
+                                self.gen_statement(s, var_types)?;
+                            }
                         }
                         self.out.push_str("        }\n");
                     }
@@ -1890,16 +2117,44 @@ impl Codegen {
                     // Integer matching via ==
                     self.out.push_str("    {\n");
                     self.out.push_str(&format!("        long long _match_val = {};\n", expr_str));
+                    if has_guards {
+                        self.out.push_str(&format!("        int {} = 0;\n", hit_var));
+                    }
                     for (arm_idx, (pattern, _bindings, body)) in arms.iter().enumerate() {
-                        if pattern == "_" || pattern == "default" {
+                        let is_wildcard = pattern == "_" || pattern == "default";
+                        let cond_str = if is_wildcard {
+                            "1".to_string()
+                        } else {
+                            let parts: Vec<String> = pattern
+                                .split('\x1f')
+                                .map(|sub| format!("_match_val == {}", sub))
+                                .collect();
+                            parts.join(" || ")
+                        };
+                        if has_guards {
+                            self.out.push_str(&format!("        if (!{} && ({})) {{\n", hit_var, cond_str));
+                        } else if is_wildcard {
                             let header = if arm_idx == 0 { "if (1)" } else { "else" };
                             self.out.push_str(&format!("        {} {{\n", header));
                         } else {
                             let keyword = if arm_idx == 0 { "if" } else { "else if" };
-                            self.out.push_str(&format!("        {} (_match_val == {}) {{\n", keyword, pattern));
+                            self.out.push_str(&format!("        {} ({}) {{\n", keyword, cond_str));
                         }
-                        for s in body {
-                            self.gen_statement(s, var_types)?;
+                        if let Some(Stmt { node: StmtNode::MatchGuard(guard_expr), .. }) = body.first() {
+                            let guard_c = self.gen_expr(guard_expr, var_types)?;
+                            self.out.push_str(&format!("            if ({}) {{\n", guard_c));
+                            self.out.push_str(&format!("                {} = 1;\n", hit_var));
+                            for s in &body[1..] {
+                                self.gen_statement(s, var_types)?;
+                            }
+                            self.out.push_str("            }\n");
+                        } else {
+                            if has_guards {
+                                self.out.push_str(&format!("            {} = 1;\n", hit_var));
+                            }
+                            for s in body {
+                                self.gen_statement(s, var_types)?;
+                            }
                         }
                         self.out.push_str("        }\n");
                     }
@@ -2015,6 +2270,7 @@ impl Codegen {
                     }
                 }
             }
+            StmtNode::MatchGuard(_) => {}
         }
         Ok(())
     }
@@ -2692,6 +2948,19 @@ impl Codegen {
                 parts.push(format!(" ep_gc_pop_roots(1); _ll_{}; }})", ll_id));
                 Ok(parts.join(""))
             }
+            ExprNode::MapLiteral(entries) => {
+                let ml_id = self.spawn_index;
+                self.spawn_index += 1;
+                let mut parts = Vec::new();
+                parts.push(format!("({{ long long _ml_{0} = create_map(); ep_gc_push_root(&_ml_{0});", ml_id));
+                for (k, v) in entries {
+                    let k_str = self.gen_expr(k, var_types)?;
+                    let v_str = self.gen_expr(v, var_types)?;
+                    parts.push(format!(" map_insert(_ml_{}, (long long)({}), (long long)({}));", ml_id, k_str, v_str));
+                }
+                parts.push(format!(" ep_gc_pop_roots(1); _ml_{}; }})", ml_id));
+                Ok(parts.join(""))
+            }
         }
     }
 }
@@ -2703,7 +2972,7 @@ impl Codegen {
     fn collect_identifiers_in_stmts(stmts: &[Stmt], callback: &mut dyn FnMut(&String)) {
         for stmt in stmts {
             match &stmt.node {
-                StmtNode::Set(_, expr, _) | StmtNode::ExprStmt(expr) | StmtNode::Return(expr) | StmtNode::Display(expr) => {
+                StmtNode::Set(_, expr, _) | StmtNode::ExprStmt(expr) | StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::MatchGuard(expr) => {
                     Self::collect_identifiers_in_expr(expr, callback);
                 }
                 StmtNode::FieldSet(obj, _, val) => {
@@ -2771,6 +3040,12 @@ impl Codegen {
             ExprNode::ListLiteral(elems) => {
                 for e in elems { Self::collect_identifiers_in_expr(e, callback); }
             }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    Self::collect_identifiers_in_expr(k, callback);
+                    Self::collect_identifiers_in_expr(v, callback);
+                }
+            }
             ExprNode::Closure(_, body) => {
                 Self::collect_identifiers_in_stmts(body, callback);
             }
@@ -2821,6 +3096,11 @@ impl Codegen {
 
             let mut borrows = HashMap::new();
             let mut borrow_counts = HashMap::new();
+            let mut borrow_births = HashMap::new();
+            let mut last_read = HashMap::new();
+            let mut pre_pos = 0usize;
+            Self::nll_collect_reads_stmts(&func.body, &mut pre_pos, &mut last_read);
+            let mut run_pos = 0usize;
 
             self.check_safety_stmts(
                 func,
@@ -2829,6 +3109,9 @@ impl Codegen {
                 &mut owner_states,
                 &mut borrows,
                 &mut borrow_counts,
+                &mut borrow_births,
+                &last_read,
+                &mut run_pos,
             )?;
         }
 
@@ -2863,14 +3146,21 @@ impl Codegen {
             }
             let synth_func = Function {
                 name: format!("{}_{}", md.struct_name, md.name),
+                type_params: Vec::new(),
                 params: md.params.clone(),
                 return_type: md.return_type.clone(),
                 body: Vec::new(),
                 is_async: false,
+                is_private: false,
                 doc_comment: None,
             };
             let mut borrows = HashMap::new();
             let mut borrow_counts = HashMap::new();
+            let mut borrow_births = HashMap::new();
+            let mut last_read = HashMap::new();
+            let mut pre_pos = 0usize;
+            Self::nll_collect_reads_stmts(&md.body, &mut pre_pos, &mut last_read);
+            let mut run_pos = 0usize;
             self.check_safety_stmts(
                 &synth_func,
                 &md.body,
@@ -2878,6 +3168,9 @@ impl Codegen {
                 &mut owner_states,
                 &mut borrows,
                 &mut borrow_counts,
+                &mut borrow_births,
+                &last_read,
+                &mut run_pos,
             )?;
         }
 
@@ -2913,6 +3206,11 @@ impl Codegen {
                 }
                 let mut borrows = HashMap::new();
                 let mut borrow_counts = HashMap::new();
+                let mut borrow_births = HashMap::new();
+                let mut last_read = HashMap::new();
+                let mut pre_pos = 0usize;
+                Self::nll_collect_reads_stmts(&func.body, &mut pre_pos, &mut last_read);
+                let mut run_pos = 0usize;
                 self.check_safety_stmts(
                     func,
                     &func.body,
@@ -2920,6 +3218,9 @@ impl Codegen {
                     &mut owner_states,
                     &mut borrows,
                     &mut borrow_counts,
+                    &mut borrow_births,
+                    &last_read,
+                    &mut run_pos,
                 )?;
             }
         }

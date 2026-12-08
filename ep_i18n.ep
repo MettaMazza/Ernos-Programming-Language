@@ -741,6 +741,7 @@ define i18n_rewrite_chunks with chunk_kinds and chunk_texts and bucket_map and b
     set line_allows_inline_comma to 0
     set paren_depth to 0
     set bracket_depth to 0
+    set brace_depth to 0
 
     repeat while i < clen:
         set ck to get_list(chunk_kinds and i)
@@ -802,16 +803,24 @@ define i18n_rewrite_chunks with chunk_kinds and chunk_texts and bucket_map and b
                                 set in_type_pos to 0
                         else:
                             if ct equals ":" || ct equals ";":
-                                set at_stmt_start to 1 - expr_only
-                                set after_inline_comma to 0
-                                set prev_was_value to 0
-                                set after_dot to 0
-                                set expect_decl_name to 0
-                                set in_let_var to 0
-                                set just_saw_let_var to 0
-                                set in_type_pos to 0
-                                set in_sig_header to 0
-                                set line_allows_inline_comma to 0
+                                if ct equals ":" && brace_depth > 0:
+                                    set at_stmt_start to 0
+                                    set after_inline_comma to 0
+                                    set prev_was_value to 0
+                                    set after_dot to 0
+                                    set expect_decl_name to 0
+                                    set in_type_pos to 0
+                                else:
+                                    set at_stmt_start to 1 - expr_only
+                                    set after_inline_comma to 0
+                                    set prev_was_value to 0
+                                    set after_dot to 0
+                                    set expect_decl_name to 0
+                                    set in_let_var to 0
+                                    set just_saw_let_var to 0
+                                    set in_type_pos to 0
+                                    set in_sig_header to 0
+                                    set line_allows_inline_comma to 0
                             else:
                                 if ct equals "(":
                                     set paren_depth to paren_depth + 1
@@ -845,20 +854,33 @@ define i18n_rewrite_chunks with chunk_kinds and chunk_texts and bucket_map and b
                                                 set after_dot to 0
                                                 set in_type_pos to 0
                                             else:
-                                                if ct equals ",":
+                                                if ct equals "{":
+                                                    set brace_depth to brace_depth + 1
                                                     set prev_was_value to 0
-                                                    set after_comma to 1
                                                     set after_dot to 0
-                                                    set expect_decl_name to 0
                                                     set in_type_pos to 0
-                                                    if expr_only == 0 && paren_depth == 0 && bracket_depth == 0 && line_allows_inline_comma == 1:
-                                                        set at_stmt_start to 1
-                                                        set after_inline_comma to 1
                                                 else:
-                                                    set at_stmt_start to 0
-                                                    set prev_was_value to 0
-                                                    set after_dot to 0
-                                                    set in_type_pos to 0
+                                                    if ct equals "}":
+                                                        if brace_depth > 0:
+                                                            set brace_depth to brace_depth - 1
+                                                        set prev_was_value to 1
+                                                        set after_dot to 0
+                                                        set in_type_pos to 0
+                                                    else:
+                                                        if ct equals ",":
+                                                            set prev_was_value to 0
+                                                            set after_comma to 1
+                                                            set after_dot to 0
+                                                            set expect_decl_name to 0
+                                                            set in_type_pos to 0
+                                                            if expr_only == 0 && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && line_allows_inline_comma == 1:
+                                                                set at_stmt_start to 1
+                                                                set after_inline_comma to 1
+                                                        else:
+                                                            set at_stmt_start to 0
+                                                            set prev_was_value to 0
+                                                            set after_dot to 0
+                                                            set in_type_pos to 0
                         set i to i + 1
                     else:
                         # ck == 2: Word
@@ -1001,7 +1023,10 @@ define i18n_rewrite_chunks with chunk_kinds and chunk_texts and bucket_map and b
                                         else:
                                             set ok to append_list(parts and rep)
                                         set was_stmt to at_stmt_start
-                                        set at_stmt_start to 0
+                                        if rep equals "private":
+                                            set at_stmt_start to 1
+                                        else:
+                                            set at_stmt_start to 0
                                         set after_inline_comma to 0
                                         set after_comma to 0
                                         if matched_mode equals "6":
@@ -1114,3 +1139,39 @@ define i18n_normalize_source with source and lang_override:
         set li to li + 1
 
     return i18n_join(outb)
+
+# Detect active language code ("en", "es", ..., "ru") without normalizing source.
+define i18n_detect_source_lang with source and lang_override:
+    if string_length(lang_override) > 0:
+        set resolved to i18n_resolve_lang_code(i18n_utf8_lower(lang_override))
+        if string_length(resolved) > 0:
+            return resolved
+    set lines to i18n_split_lines(source)
+    set hdr_lang to i18n_detect_header_lang(lines)
+    if string_length(hdr_lang) > 0:
+        return hdr_lang
+    return i18n_detect_script(source)
+
+# Return localized compile-failure banner for self-hosted epc (English stays exact).
+define i18n_localized_fail_msg with lang and kind:
+    if lang equals "es":
+        return "Error de compilación: errores semánticos o de seguridad."
+    if lang equals "zh":
+        return "编译失败：存在语义或安全错误。"
+    if lang equals "hi":
+        return "संकलन विफल: प्रकार या सुरक्षा त्रुटियाँ मिलीं।"
+    if lang equals "pt":
+        return "Falha na compilação: erros semânticos ou de segurança."
+    if lang equals "fr":
+        return "Échec de la compilation : erreurs sémantiques ou de sécurité."
+    if lang equals "ar":
+        return "فشل الترجمة: توجد أخطاء دلالية أو أخطاء أمان."
+    if lang equals "de":
+        return "Kompilierung fehlgeschlagen: Semantik- oder Sicherheitsfehler."
+    if lang equals "ja":
+        return "コンパイル失敗：意味解析または安全性のエラーがあります。"
+    if lang equals "ru":
+        return "Ошибка компиляции: обнаружены ошибки типов или безопасности."
+    if kind equals "safety":
+        return "Compilation failed: ownership/safety errors."
+    return "Compilation failed: semantic errors."

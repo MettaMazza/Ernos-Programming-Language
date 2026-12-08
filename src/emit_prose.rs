@@ -625,34 +625,25 @@ impl<'a> ProseEmitter<'a> {
     fn emit_struct_def(&mut self, sd: &StructDef) {
         let e = self.e();
         let per = self.period();
-        // Generic structs or empty structs use classic `define structure` for lossless round-trip.
-        if !sd.type_params.is_empty() || sd.fields.is_empty() {
+        if sd.is_private {
+            self.out.push_str(e.private);
+            self.out.push(' ');
+        }
+        // Empty structs use classic `define structure` for lossless round-trip.
+        if sd.fields.is_empty() {
             self.out.push_str("define structure ");
             self.out.push_str(&sd.name);
             if !sd.type_params.is_empty() {
-                self.out.push_str(" of ");
-                self.out.push_str(&sd.type_params.join(" and "));
+                self.out.push('<');
+                self.out.push_str(&sd.type_params.join(", "));
+                self.out.push('>');
             }
             self.out.push_str(":\n");
-            if sd.fields.is_empty() {
-                self.out.push_str("    field _dummy as Int\n");
-            } else {
-                for (fname, ftype, default_val) in &sd.fields {
-                    self.out.push_str("    field ");
-                    self.out.push_str(fname);
-                    self.out.push_str(" as ");
-                    self.out.push_str(&fmt_classic_type(ftype));
-                    if let Some(def) = default_val {
-                        self.out.push_str(" default ");
-                        self.out.push_str(&self.fmt_expr(def, Prec::Lowest, ExprCtx::normal()));
-                    }
-                    self.out.push('\n');
-                }
-            }
+            self.out.push_str("    field _dummy as Int\n");
             return;
         }
 
-        // Prose form: `A Pastry has a name (Text), a price (Number), and a stock (Number).`
+        // Prose form: `A Pastry has a name (Text)...` / `A Box<T> has value (T).`
         if e.use_english_articles {
             self.out.push_str(cap_article(&sd.name));
         } else {
@@ -660,6 +651,11 @@ impl<'a> ProseEmitter<'a> {
         }
         self.out.push(' ');
         self.out.push_str(&sd.name);
+        if !sd.type_params.is_empty() {
+            self.out.push('<');
+            self.out.push_str(&sd.type_params.join(", "));
+            self.out.push('>');
+        }
         self.out.push(' ');
         self.out.push_str(e.struct_has);
         self.out.push(' ');
@@ -704,31 +700,24 @@ impl<'a> ProseEmitter<'a> {
     fn emit_enum_def(&mut self, ed: &EnumDef) {
         let e = self.e();
         let per = self.period();
-        if !ed.type_params.is_empty() || ed.variants.is_empty() {
+        if ed.is_private {
+            self.out.push_str(e.private);
+            self.out.push(' ');
+        }
+        if ed.variants.is_empty() {
             self.out.push_str("define choice ");
             self.out.push_str(&ed.name);
             if !ed.type_params.is_empty() {
-                self.out.push_str(" of ");
-                self.out.push_str(&ed.type_params.join(" and "));
+                self.out.push('<');
+                self.out.push_str(&ed.type_params.join(", "));
+                self.out.push('>');
             }
             self.out.push_str(":\n");
-            for (vname, fields) in &ed.variants {
-                self.out.push_str("    variant ");
-                self.out.push_str(vname);
-                if !fields.is_empty() {
-                    self.out.push_str(" with ");
-                    let fparts: Vec<String> = fields
-                        .iter()
-                        .map(|(fnm, fty)| format!("{} as {}", fnm, fmt_classic_type(fty)))
-                        .collect();
-                    self.out.push_str(&fparts.join(" and "));
-                }
-                self.out.push('\n');
-            }
             return;
         }
 
         // Prose form: `A Payment can be Cash, or Card with digits (Number).`
+        // Generic prose form: `A Option<T> can be Some with value (T) or None.`
         if e.use_english_articles {
             self.out.push_str(cap_article(&ed.name));
         } else {
@@ -736,6 +725,11 @@ impl<'a> ProseEmitter<'a> {
         }
         self.out.push(' ');
         self.out.push_str(&ed.name);
+        if !ed.type_params.is_empty() {
+            self.out.push('<');
+            self.out.push_str(&ed.type_params.join(", "));
+            self.out.push('>');
+        }
         self.out.push(' ');
         self.out.push_str(e.enum_can_be);
         self.out.push(' ');
@@ -914,6 +908,10 @@ impl<'a> ProseEmitter<'a> {
 
         // Guard: a helper literally named `start` (not `main`) must NOT become `To start.`
         // because `To start.` maps to `main`. Emit classic `define start ...:` instead.
+        if f.is_private {
+            self.out.push_str(e.private);
+            self.out.push(' ');
+        }
         if f.name.eq_ignore_ascii_case("start") {
             if f.is_async {
                 self.out.push_str(e.async_low);
@@ -987,6 +985,11 @@ impl<'a> ProseEmitter<'a> {
                 self.out.push(' ');
             }
             self.out.push_str(&f.name);
+            if !f.type_params.is_empty() {
+                self.out.push('<');
+                self.out.push_str(&f.type_params.join(", "));
+                self.out.push('>');
+            }
         }
         self.emit_prose_params(&f.params);
         if let Some(rt) = &f.return_type {
@@ -1369,6 +1372,7 @@ impl<'a> ProseEmitter<'a> {
             StmtNode::ExprStmt(expr) => {
                 self.emit_expr_stmt(expr, indent);
             }
+            StmtNode::MatchGuard(_) => {}
         }
     }
 
@@ -1500,7 +1504,7 @@ impl<'a> ProseEmitter<'a> {
         let e = self.e();
         let per = self.period();
         let is_enum_match = arms.iter().any(|(pat, bindings, _)| {
-            !bindings.is_empty() || self.enum_variants.contains(pat)
+            !bindings.is_empty() || pat.split('\x1f').any(|p| self.enum_variants.contains(p))
         });
 
         self.emit_indent(indent);
@@ -1516,23 +1520,40 @@ impl<'a> ProseEmitter<'a> {
                 arm_known.insert(b.clone());
             }
 
+            let (guard_opt, actual_body) = match body.first() {
+                Some(s) => match &s.node {
+                    StmtNode::MatchGuard(g) => (Some(g), &body[1..]),
+                    _ => (None, body.as_slice()),
+                },
+                None => (None, body.as_slice()),
+            };
+
             let is_wildcard = pat == "_" || pat == "default";
             let header = if is_wildcard {
                 e.otherwise.to_string()
             } else {
                 let mut h = format!("{} ", e.when);
-                h.push_str(&self.fmt_match_pattern(pat, bindings, is_enum_match));
+                let or_sep = format!(" {} ", e.or);
+                let formatted_pats: Vec<String> = pat
+                    .split('\x1f')
+                    .map(|p| self.fmt_match_pattern(p, bindings, is_enum_match))
+                    .collect();
+                h.push_str(&formatted_pats.join(&or_sep));
                 if !bindings.is_empty() {
                     h.push(' ');
                     h.push_str(e.with);
                     h.push(' ');
                     h.push_str(&bindings.join(&format!(" {} ", e.and)));
                 }
+                if let Some(g) = guard_opt {
+                    h.push_str(" if ");
+                    h.push_str(&self.fmt_expr(g, Prec::Lowest, ExprCtx::condition()));
+                }
                 h
             };
 
-            if body.len() == 1 && is_simple_inline_stmt(&body[0]) {
-                if let Some(inline) = self.try_format_inline_stmt(&body[0], &mut arm_known) {
+            if actual_body.len() == 1 && is_simple_inline_stmt(&actual_body[0]) {
+                if let Some(inline) = self.try_format_inline_stmt(&actual_body[0], &mut arm_known) {
                     if header.len() + inline.len() <= 76 && !inline.contains('\n') {
                         self.emit_indent(indent);
                         self.out.push_str(&header);
@@ -1549,7 +1570,7 @@ impl<'a> ProseEmitter<'a> {
             self.out.push_str(&header);
             self.out.push_str(per);
             self.out.push('\n');
-            self.emit_stmts(body, indent, &mut arm_known);
+            self.emit_stmts(actual_body, indent, &mut arm_known);
             self.emit_indent(indent);
             self.out.push_str(e.done);
             self.out.push_str(per);
@@ -2024,6 +2045,20 @@ impl<'a> ProseEmitter<'a> {
                     .collect();
                 (format!("[{}]", parts.join(", ")), Prec::Atom)
             }
+            ExprNode::MapLiteral(entries) => {
+                if entries.is_empty() {
+                    return ("{}".to_string(), Prec::Atom);
+                }
+                let parts: Vec<String> = entries
+                    .iter()
+                    .map(|(k, v)| {
+                        let ks = self.fmt_expr(k, Prec::Lowest, ctx.list_elem());
+                        let vs = self.fmt_expr(v, Prec::Lowest, ctx.list_elem());
+                        format!("{}: {}", ks, vs)
+                    })
+                    .collect();
+                (format!("{{{}}}", parts.join(", ")), Prec::Atom)
+            }
             ExprNode::StructCreate(name, fields) => {
                 if fields.is_empty() {
                     return (format!("{} {}", e.a_new, name), Prec::Atom);
@@ -2109,7 +2144,7 @@ impl<'a> ProseEmitter<'a> {
             ("length_list", [x]) if !self.is_untyped_param_expr(x) && !ctx.inside_plus_zero && !ctx.in_method_recv => {
                 return (format!("{} {}", e.length_of, self.fmt_call_operand(x)), Prec::Unary);
             }
-            ("string_length", [x]) if !self.is_untyped_param_expr(x) && !ctx.inside_plus_zero && !ctx.in_method_recv => {
+            ("utf8_length", [x]) if !self.is_untyped_param_expr(x) && !ctx.inside_plus_zero && !ctx.in_method_recv => {
                 return (format!("{} {}", e.length_of, self.fmt_call_operand(x)), Prec::Unary);
             }
             ("string_upper", [x]) if !ctx.in_method_recv => {
@@ -2601,6 +2636,7 @@ fn expr_contains_call(expr: &Expr, target: &str) -> bool {
             expr_contains_call(o, target) || args.iter().any(|a| expr_contains_call(a, target))
         }
         ExprNode::ListLiteral(xs) => xs.iter().any(|x| expr_contains_call(x, target)),
+        ExprNode::MapLiteral(es) => es.iter().any(|(k, v)| expr_contains_call(k, target) || expr_contains_call(v, target)),
         ExprNode::StructCreate(_, fs) => fs.iter().any(|(_, v)| expr_contains_call(v, target)),
         ExprNode::EnumCreate(_, _, args) => args.iter().any(|a| expr_contains_call(a, target)),
         _ => false,

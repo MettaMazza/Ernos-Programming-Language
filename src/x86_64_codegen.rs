@@ -362,6 +362,7 @@ impl X86_64Codegen {
             StmtNode::ExprStmt(expr) => {
                 self.gen_expr(expr, "rax", frame_size)?;
             }
+            StmtNode::MatchGuard(_) => {}
 
             StmtNode::Break => {
                 if let Some(ref lbl) = self.loop_break_label {
@@ -610,6 +611,26 @@ impl X86_64Codegen {
                 }
 
                 // Pop list pointer
+                self.emit("    pop rax");
+                if dest != "rax" {
+                    self.emit(&format!("    mov {}, rax", dest));
+                }
+            }
+
+            ExprNode::MapLiteral(entries) => {
+                let create_sym = self.sym("create_map");
+                self.emit(&format!("    call {}", create_sym));
+                self.emit("    push rax");
+                for (k, v) in entries {
+                    self.gen_expr(k, "rax", frame_size)?;
+                    self.emit("    push rax");
+                    self.gen_expr(v, "rax", frame_size)?;
+                    self.emit("    mov rdx, rax");
+                    self.emit("    pop rsi");
+                    self.emit("    mov rdi, [rsp]");
+                    let ins_sym = self.sym("map_insert");
+                    self.emit(&format!("    call {}", ins_sym));
+                }
                 self.emit("    pop rax");
                 if dest != "rax" {
                     self.emit(&format!("    mov {}, rax", dest));

@@ -373,6 +373,7 @@ impl NativeCodegen {
             StmtNode::ExprStmt(expr) => {
                 self.gen_expr(expr, "x0", frame_size)?;
             }
+            StmtNode::MatchGuard(_) => {}
 
             StmtNode::Break => {
                 if let Some(ref lbl) = self.loop_break_label {
@@ -631,6 +632,25 @@ impl NativeCodegen {
                 }
 
                 // Pop the list pointer into dest
+                self.emit("    ldr x0, [sp], #16");
+                if dest != "x0" {
+                    self.emit(&format!("    mov {}, x0", dest));
+                }
+            }
+
+            ExprNode::MapLiteral(entries) => {
+                let create_sym = self.sym("create_map");
+                self.emit(&format!("    bl {}", create_sym));
+                self.emit("    str x0, [sp, #-16]!");
+                for (k, v) in entries {
+                    self.gen_expr(k, "x1", frame_size)?;
+                    self.emit("    str x1, [sp, #-16]!");
+                    self.gen_expr(v, "x2", frame_size)?;
+                    self.emit("    ldr x1, [sp], #16");
+                    self.emit("    ldr x0, [sp]");
+                    let ins_sym = self.sym("map_insert");
+                    self.emit(&format!("    bl {}", ins_sym));
+                }
                 self.emit("    ldr x0, [sp], #16");
                 if dest != "x0" {
                     self.emit(&format!("    mov {}, x0", dest));

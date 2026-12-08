@@ -299,6 +299,7 @@ fn emit_stmt(out: &mut String, stmt: &StmtNode, depth: usize) {
             emit_expr(out, &expr.node);
             out.push_str(";\n");
         }
+        StmtNode::MatchGuard(_) => {}
 
         StmtNode::FieldSet(obj, field, val) => {
             indent(out, depth);
@@ -540,6 +541,22 @@ fn emit_expr(out: &mut String, expr: &ExprNode) {
                     out.push_str("); ");
                 }
                 out.push_str("_lit; })");
+            }
+        }
+
+        ExprNode::MapLiteral(entries) => {
+            if entries.is_empty() {
+                out.push_str("create_map()");
+            } else {
+                out.push_str("({ long long _ml = create_map(); ");
+                for (k, v) in entries {
+                    out.push_str("map_insert(_ml, (long long)(");
+                    emit_expr(out, &k.node);
+                    out.push_str("), (long long)(");
+                    emit_expr(out, &v.node);
+                    out.push_str(")); ");
+                }
+                out.push_str("_ml; })");
             }
         }
 

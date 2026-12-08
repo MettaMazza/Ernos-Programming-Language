@@ -48,8 +48,15 @@ pub enum MonoType {
     /// An unresolved type variable, to be unified
     Var(TypeVarId),
 
+    /// Named generic type parameter (e.g. `T`, `E`) — rigid inside its defining
+    /// function/struct/enum and instantiated to fresh Vars at every use/call site
+    TypeParam(String),
+
     /// Typed list: List(T) where T is the element type
     List(Box<MonoType>),
+
+    /// Typed map: Map(K, V)
+    Map(Box<MonoType>, Box<MonoType>),
 
     /// Function type: Fun(params, return_type)
     Fun(Vec<MonoType>, Box<MonoType>),
@@ -85,7 +92,9 @@ impl MonoType {
             MonoType::Any => "Any".to_string(),
             MonoType::Never => "Never".to_string(),
             MonoType::Var(id) => format!("?T{}", id),
-            MonoType::List(elem) => format!("List of {}", elem.display_name()),
+            MonoType::TypeParam(name) => name.clone(),
+            MonoType::List(elem) => format!("List<{}>", elem.display_name()),
+            MonoType::Map(k, v) => format!("Map<{}, {}>", k.display_name(), v.display_name()),
             MonoType::Fun(params, ret) => {
                 let params_str: Vec<String> = params.iter().map(|p| p.display_name()).collect();
                 format!("({}) -> {}", params_str.join(", "), ret.display_name())
@@ -134,11 +143,12 @@ impl MonoType {
             // Unresolved type variables — conservatively allow Send
             // (will be resolved before codegen; if it resolves to Ref, the
             //  borrow checker catches it via SEND_BORROW)
-            MonoType::Var(_) => true,
+            MonoType::Var(_) | MonoType::TypeParam(_) => true,
 
             // Owned containers: Send if the elements are Send
             // (prevents sending a List of borrowed references)
             MonoType::List(elem) => elem.is_send(),
+            MonoType::Map(k, v) => k.is_send() && v.is_send(),
 
             // Closures: ErnosPlain captures by value, so closures are Send
             MonoType::Fun(_, _) => true,
@@ -179,11 +189,11 @@ impl MonoType {
             // Any: conservatively Sync (might be a primitive at runtime)
             MonoType::Any => true,
 
-            // Unresolved type variables — conservatively Sync
-            MonoType::Var(_) => true,
+            // Unresolved type variables / generic type params — conservatively Sync
+            MonoType::Var(_) | MonoType::TypeParam(_) => true,
 
-            // Lists are NOT Sync — they are mutable containers
-            MonoType::List(_) => false,
+            // Lists and Maps are NOT Sync — they are mutable containers
+            MonoType::List(_) | MonoType::Map(_, _) => false,
 
             // Closures: not Sync (could capture mutable state)
             MonoType::Fun(_, _) => false,
@@ -258,6 +268,7 @@ impl Substitution {
                 }
             }
             MonoType::List(elem) => MonoType::List(Box::new(self.apply(elem))),
+            MonoType::Map(k, v) => MonoType::Map(Box::new(self.apply(k)), Box::new(self.apply(v))),
             MonoType::Fun(params, ret) => MonoType::Fun(
                 params.iter().map(|p| self.apply(p)).collect(),
                 Box::new(self.apply(ret)),
@@ -304,6 +315,7 @@ impl Substitution {
         match &resolved {
             MonoType::Var(id) => *id == var,
             MonoType::List(elem) => self.occurs_in(var, elem),
+            MonoType::Map(k, v) => self.occurs_in(var, k) || self.occurs_in(var, v),
             MonoType::Fun(params, ret) => {
                 params.iter().any(|p| self.occurs_in(var, p)) || self.occurs_in(var, ret)
             }
@@ -357,8 +369,17 @@ fn unify(subst: &mut Substitution, t1: &MonoType, t2: &MonoType, span: Span) -> 
         (MonoType::Var(id), _) => subst.bind(*id, &t2),
         (_, MonoType::Var(id)) => subst.bind(*id, &t1),
 
+        // Rigid generic type parameter (inside its own generic declaration)
+        (MonoType::TypeParam(a), MonoType::TypeParam(b)) if a == b => Ok(()),
+
         // Structural types
         (MonoType::List(e1), MonoType::List(e2)) => unify(subst, e1, e2, span),
+        (MonoType::Map(k1, v1), MonoType::Map(k2, v2)) => {
+            unify(subst, k1, k2, span)?;
+            unify(subst, v1, v2, span)
+        }
+        // Backwards compatibility with legacy untyped `create_map()` (typed as Int)
+        (MonoType::Map(_, _), MonoType::Int) | (MonoType::Int, MonoType::Map(_, _)) => Ok(()),
         
         (MonoType::Fun(p1, r1), MonoType::Fun(p2, r2)) => {
             if p1.len() != p2.len() {
@@ -423,10 +444,16 @@ pub struct TypeChecker {
     func_types: HashMap<String, (Vec<MonoType>, MonoType)>,
     /// Struct name → field definitions
     struct_defs: HashMap<String, Vec<(String, MonoType)>>,
+    /// Struct name → declared generic type parameters (e.g. ["T"])
+    struct_type_params: HashMap<String, Vec<String>>,
     /// Enum name → variant definitions
     enum_defs: HashMap<String, Vec<(String, Vec<(String, MonoType)>)>>,
+    /// Enum name → declared generic type parameters (e.g. ["T", "E"])
+    enum_type_params: HashMap<String, Vec<String>>,
     /// Variant name → enum name (quick lookup)
     variant_to_enum: HashMap<String, String>,
+    /// Active generic type parameter names in scope while lowering annotations
+    active_type_params: Vec<String>,
     /// Method (struct_name, method_name) → (param types, return type)
     method_types: HashMap<(String, String), (Vec<MonoType>, MonoType)>,
     /// Trait name → method signatures: (method_name, param_types, return_type)
@@ -453,8 +480,11 @@ impl TypeChecker {
             env: vec![HashMap::new()],
             func_types: HashMap::new(),
             struct_defs: HashMap::new(),
+            struct_type_params: HashMap::new(),
             enum_defs: HashMap::new(),
+            enum_type_params: HashMap::new(),
             variant_to_enum: HashMap::new(),
+            active_type_params: Vec::new(),
             method_types: HashMap::new(),
             trait_defs: HashMap::new(),
             trait_impls: std::collections::HashSet::new(),
@@ -473,32 +503,89 @@ impl TypeChecker {
     }
 
     /// Instantiate a function type scheme with fresh type variables.
-    /// This ensures each call site gets independent type variables,
-    /// preventing cross-call-site unification conflicts.
+    /// Replaces both `Var(id)` and `TypeParam(name)` so each call site gets
+    /// independent type variables (let-generalization + explicit `<T>` generics).
     fn instantiate(&mut self, param_types: &[MonoType], ret_type: &MonoType) -> (Vec<MonoType>, MonoType) {
-        // Collect all Var IDs in the signature
         let mut var_ids = std::collections::HashSet::new();
+        let mut tp_names = std::collections::HashSet::new();
         for pt in param_types {
             self.collect_vars(pt, &mut var_ids);
+            self.collect_type_params(pt, &mut tp_names);
         }
         self.collect_vars(ret_type, &mut var_ids);
+        self.collect_type_params(ret_type, &mut tp_names);
 
-        if var_ids.is_empty() {
-            // No type variables — no need to instantiate
+        if var_ids.is_empty() && tp_names.is_empty() {
             return (param_types.to_vec(), ret_type.clone());
         }
 
-        // Create a mapping from old Var IDs to fresh ones
         let mut mapping: HashMap<TypeVarId, MonoType> = HashMap::new();
         for id in var_ids {
             mapping.insert(id, self.fresh_var());
         }
+        let mut tp_mapping: HashMap<String, MonoType> = HashMap::new();
+        for name in tp_names {
+            tp_mapping.insert(name, self.fresh_var());
+        }
 
         let new_params: Vec<MonoType> = param_types.iter()
-            .map(|pt| self.substitute_vars(pt, &mapping))
+            .map(|pt| {
+                let s1 = self.substitute_vars(pt, &mapping);
+                self.substitute_type_params(&s1, &tp_mapping)
+            })
             .collect();
-        let new_ret = self.substitute_vars(ret_type, &mapping);
+        let s_ret = self.substitute_vars(ret_type, &mapping);
+        let new_ret = self.substitute_type_params(&s_ret, &tp_mapping);
         (new_params, new_ret)
+    }
+
+    fn collect_type_params(&self, ty: &MonoType, names: &mut std::collections::HashSet<String>) {
+        match ty {
+            MonoType::TypeParam(n) => { names.insert(n.clone()); }
+            MonoType::List(elem) => self.collect_type_params(elem, names),
+            MonoType::Map(k, v) => {
+                self.collect_type_params(k, names);
+                self.collect_type_params(v, names);
+            }
+            MonoType::Fun(params, ret) => {
+                for p in params { self.collect_type_params(p, names); }
+                self.collect_type_params(ret, names);
+            }
+            MonoType::Ref(inner) | MonoType::Future(inner) => self.collect_type_params(inner, names),
+            MonoType::Struct(_, args) | MonoType::Enum(_, args) => {
+                for a in args { self.collect_type_params(a, names); }
+            }
+            _ => {}
+        }
+    }
+
+    fn substitute_type_params(&self, ty: &MonoType, mapping: &HashMap<String, MonoType>) -> MonoType {
+        if mapping.is_empty() {
+            return ty.clone();
+        }
+        match ty {
+            MonoType::TypeParam(n) => mapping.get(n).cloned().unwrap_or_else(|| ty.clone()),
+            MonoType::List(elem) => MonoType::List(Box::new(self.substitute_type_params(elem, mapping))),
+            MonoType::Map(k, v) => MonoType::Map(
+                Box::new(self.substitute_type_params(k, mapping)),
+                Box::new(self.substitute_type_params(v, mapping)),
+            ),
+            MonoType::Fun(params, ret) => MonoType::Fun(
+                params.iter().map(|p| self.substitute_type_params(p, mapping)).collect(),
+                Box::new(self.substitute_type_params(ret, mapping)),
+            ),
+            MonoType::Ref(inner) => MonoType::Ref(Box::new(self.substitute_type_params(inner, mapping))),
+            MonoType::Future(inner) => MonoType::Future(Box::new(self.substitute_type_params(inner, mapping))),
+            MonoType::Struct(name, args) => MonoType::Struct(
+                name.clone(),
+                args.iter().map(|a| self.substitute_type_params(a, mapping)).collect(),
+            ),
+            MonoType::Enum(name, args) => MonoType::Enum(
+                name.clone(),
+                args.iter().map(|a| self.substitute_type_params(a, mapping)).collect(),
+            ),
+            _ => ty.clone(),
+        }
     }
 
     /// Collect all Var IDs in a MonoType
@@ -506,6 +593,10 @@ impl TypeChecker {
         match ty {
             MonoType::Var(id) => { ids.insert(*id); }
             MonoType::List(elem) => self.collect_vars(elem, ids),
+            MonoType::Map(k, v) => {
+                self.collect_vars(k, ids);
+                self.collect_vars(v, ids);
+            }
             MonoType::Fun(params, ret) => {
                 for p in params { self.collect_vars(p, ids); }
                 self.collect_vars(ret, ids);
@@ -530,6 +621,10 @@ impl TypeChecker {
                 }
             }
             MonoType::List(elem) => MonoType::List(Box::new(self.substitute_vars(elem, mapping))),
+            MonoType::Map(k, v) => MonoType::Map(
+                Box::new(self.substitute_vars(k, mapping)),
+                Box::new(self.substitute_vars(v, mapping)),
+            ),
             MonoType::Fun(params, ret) => {
                 let new_params: Vec<MonoType> = params.iter()
                     .map(|p| self.substitute_vars(p, mapping))
@@ -593,6 +688,8 @@ impl TypeChecker {
             TypeAnnotation::UserDefined(name) => {
                 if name == "Any" {
                     MonoType::Any
+                } else if self.active_type_params.iter().any(|tp| tp == name) {
+                    MonoType::TypeParam(name.clone())
                 } else if self.enum_defs.contains_key(name) {
                     MonoType::Enum(name.clone(), vec![])
                 } else {
@@ -601,7 +698,15 @@ impl TypeChecker {
             }
             TypeAnnotation::Generic(name, args) => {
                 let mono_args: Vec<MonoType> = args.iter().map(|a| self.annotation_to_mono(a)).collect();
-                if self.enum_defs.contains_key(name) {
+                if name == "List" {
+                    let elem = mono_args.into_iter().next().unwrap_or_else(|| self.fresh_var());
+                    MonoType::List(Box::new(elem))
+                } else if name == "Map" {
+                    let mut it = mono_args.into_iter();
+                    let k = it.next().unwrap_or_else(|| self.fresh_var());
+                    let v = it.next().unwrap_or_else(|| self.fresh_var());
+                    MonoType::Map(Box::new(k), Box::new(v))
+                } else if self.enum_defs.contains_key(name) {
                     MonoType::Enum(name.clone(), mono_args)
                 } else {
                     MonoType::Struct(name.clone(), mono_args)
@@ -624,11 +729,14 @@ impl TypeChecker {
     // ──────────────────────────────────────────
 
     fn register_declarations(&mut self, program: &Program) {
-        // Register struct definitions
+        // Register struct definitions (with active generic type params)
         for sd in &program.struct_defs {
+            self.struct_type_params.insert(sd.name.clone(), sd.type_params.clone());
+            self.active_type_params = sd.type_params.clone();
             let fields: Vec<(String, MonoType)> = sd.fields.iter()
                 .map(|(name, ann, _)| (name.clone(), self.annotation_to_mono(ann)))
                 .collect();
+            self.active_type_params.clear();
             self.struct_defs.insert(sd.name.clone(), fields);
         }
 
@@ -636,12 +744,14 @@ impl TypeChecker {
         // Pass 1: register enum names so annotation_to_mono can see them
         for ed in &program.enum_defs {
             self.enum_defs.insert(ed.name.clone(), vec![]);
+            self.enum_type_params.insert(ed.name.clone(), ed.type_params.clone());
             for (vname, _) in &ed.variants {
                 self.variant_to_enum.insert(vname.clone(), ed.name.clone());
             }
         }
-        // Pass 2: populate variant fields (now self-referential fields resolve correctly)
+        // Pass 2: populate variant fields (now self-referential & generic fields resolve correctly)
         for ed in &program.enum_defs {
+            self.active_type_params = ed.type_params.clone();
             let variants: Vec<(String, Vec<(String, MonoType)>)> = ed.variants.iter()
                 .map(|(vname, fields)| {
                     let mono_fields: Vec<(String, MonoType)> = fields.iter()
@@ -650,12 +760,13 @@ impl TypeChecker {
                     (vname.clone(), mono_fields)
                 })
                 .collect();
-            
+            self.active_type_params.clear();
             self.enum_defs.insert(ed.name.clone(), variants);
         }
 
-        // Register function signatures
+        // Register function signatures (with active generic type params)
         for func in &program.functions {
+            self.active_type_params = func.type_params.clone();
             let param_types: Vec<MonoType> = func.params.iter()
                 .map(|(_, is_borrowed, ann)| {
                     let base = if let Some(a) = ann {
@@ -676,7 +787,7 @@ impl TypeChecker {
             } else {
                 self.fresh_var()
             };
-            
+            self.active_type_params.clear();
             self.func_types.insert(func.name.clone(), (param_types, ret_type));
         }
 
@@ -874,6 +985,12 @@ impl TypeChecker {
         self.func_types.insert("string_to_list".into(), (vec![MonoType::Str], MonoType::List(Box::new(MonoType::Int))));
         self.func_types.insert("char_at".into(), (vec![MonoType::Str, MonoType::Int], MonoType::Int));
         self.func_types.insert("char_from_code".into(), (vec![MonoType::Int], MonoType::DynStr));
+        self.func_types.insert("utf8_length".into(), (vec![MonoType::Str], MonoType::Int));
+        self.func_types.insert("byte_length".into(), (vec![MonoType::Str], MonoType::Int));
+        self.func_types.insert("utf8_substring".into(), (vec![MonoType::Str, MonoType::Int, MonoType::Int], MonoType::DynStr));
+        self.func_types.insert("utf8_char_at".into(), (vec![MonoType::Str, MonoType::Int], MonoType::DynStr));
+        self.func_types.insert("utf8_codepoint_at".into(), (vec![MonoType::Str, MonoType::Int], MonoType::Int));
+        self.func_types.insert("utf8_from_codepoint".into(), (vec![MonoType::Int], MonoType::DynStr));
         self.func_types.insert("string_contains".into(), (vec![MonoType::Str, MonoType::Str], MonoType::Int));
         self.func_types.insert("string_index_of".into(), (vec![MonoType::Str, MonoType::Str], MonoType::Int));
         self.func_types.insert("string_replace".into(), (vec![MonoType::Str, MonoType::Str, MonoType::Str], MonoType::DynStr));
@@ -1193,6 +1310,7 @@ impl TypeChecker {
 
     fn check_function(&mut self, func: &Function) {
         self.push_scope();
+        let saved_tps = std::mem::replace(&mut self.active_type_params, func.type_params.clone());
 
         // Bind parameters
         if let Some((param_types, _)) = self.func_types.get(&func.name).cloned() {
@@ -1213,6 +1331,7 @@ impl TypeChecker {
         }
 
         self.current_return_type = saved_ret;
+        self.active_type_params = saved_tps;
         self.pop_scope();
     }
 
@@ -1448,17 +1567,28 @@ impl TypeChecker {
                 let match_type = self.check_expr(expr);
                 let resolved = self.subst.apply(&match_type);
                 
-                if let MonoType::Enum(enum_name, _) = &resolved {
+                if let MonoType::Enum(enum_name, enum_args) = &resolved {
                     if let Some(variants) = self.enum_defs.get(enum_name).cloned() {
-                        // Exhaustiveness check: collect matched variant names
-                        let matched_variants: Vec<&str> = arms.iter()
-                            .map(|(vn, _, _)| vn.as_str())
-                            .collect();
-                        let has_wildcard = matched_variants.contains(&"_") || matched_variants.contains(&"default");
+                        // Exhaustiveness check: only unguarded arms provide unconditional coverage,
+                        // and or-patterns (`A\x1fB`) cover each constituent variant.
+                        let mut unconditional_variants: Vec<&str> = Vec::new();
+                        let mut has_unconditional_wildcard = false;
+                        for (vn, _, body) in arms {
+                            let is_guarded = matches!(body.first().map(|s| &s.node), Some(StmtNode::MatchGuard(_)));
+                            if !is_guarded {
+                                for sub in vn.split('\x1f') {
+                                    if sub == "_" || sub == "default" {
+                                        has_unconditional_wildcard = true;
+                                    } else {
+                                        unconditional_variants.push(sub);
+                                    }
+                                }
+                            }
+                        }
 
-                        if !has_wildcard {
+                        if !has_unconditional_wildcard {
                             for (vname, _) in &variants {
-                                if !matched_variants.contains(&vname.as_str()) {
+                                if !unconditional_variants.contains(&vname.as_str()) {
                                     self.warnings.push(TypeError::with_hint(
                                         format!("Non-exhaustive match: variant '{}' of enum '{}' is not handled",
                                             vname, enum_name),
@@ -1469,22 +1599,35 @@ impl TypeChecker {
                             }
                         }
 
+                        // Build type-param substitution for generic enums (e.g. Option<Int> -> {T: Int})
+                        let mut enum_tp_map = HashMap::new();
+                        if let Some(tps) = self.enum_type_params.get(enum_name).cloned() {
+                            for (tp, arg) in tps.iter().zip(enum_args.iter()) {
+                                enum_tp_map.insert(tp.clone(), arg.clone());
+                            }
+                        }
+
                         for (variant_name, bindings, body) in arms {
-                            // Validate variant exists (skip wildcard)
-                            if variant_name != "_" && variant_name != "default" {
-                                if !variants.iter().any(|(vn, _)| vn == variant_name) {
-                                    self.error(
-                                        format!("'{}' is not a variant of enum '{}'", variant_name, enum_name),
-                                        stmt.span,
-                                    );
+                            let sub_pats: Vec<&str> = variant_name.split('\x1f').collect();
+                            for sub in &sub_pats {
+                                // Validate each constituent variant exists (skip wildcard)
+                                if *sub != "_" && *sub != "default" {
+                                    if !variants.iter().any(|(vn, _)| vn == sub) {
+                                        self.error(
+                                            format!("'{}' is not a variant of enum '{}'", sub, enum_name),
+                                            stmt.span,
+                                        );
+                                    }
                                 }
                             }
                             // Pattern bindings and arm-body `set`s define into the
                             // function scope (function-scoped language; no block scope).
-                            if let Some((_, fields)) = variants.iter().find(|(vn, _)| vn == variant_name) {
+                            let first_sub = sub_pats.first().copied().unwrap_or(variant_name.as_str());
+                            if let Some((_, fields)) = variants.iter().find(|(vn, _)| vn == first_sub) {
                                 for (i, binding) in bindings.iter().enumerate() {
                                     if i < fields.len() {
-                                        self.define(binding.clone(), fields[i].1.clone());
+                                        let bound_ty = self.substitute_type_params(&fields[i].1, &enum_tp_map);
+                                        self.define(binding.clone(), bound_ty);
                                     }
                                 }
                             }
@@ -1545,6 +1688,9 @@ impl TypeChecker {
 
             StmtNode::ExprStmt(expr) => {
                 let _t = self.check_expr(expr);
+            }
+            StmtNode::MatchGuard(cond) => {
+                let _t = self.check_expr(cond);
             }
         }
     }
@@ -1608,8 +1754,15 @@ impl TypeChecker {
                 if let Some(ty) = self.lookup(name) {
                     ty
                 } else if let Some(enum_name) = self.variant_to_enum.get(name).cloned() {
-                    // Bare enum variant (no data)
-                    MonoType::Enum(enum_name, vec![])
+                    // Bare enum variant (no data) — instantiate fresh type vars for generic enums (e.g. None -> Option<?T>)
+                    let fresh_args: Vec<MonoType> = self.enum_type_params
+                        .get(&enum_name)
+                        .cloned()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|_| self.fresh_var())
+                        .collect();
+                    MonoType::Enum(enum_name, fresh_args)
                 } else if self.func_types.contains_key(name)
                     || self.closure_names.contains(name)
                     || self.struct_defs.contains_key(name)
@@ -1841,10 +1994,16 @@ impl TypeChecker {
                 let obj_type = self.check_expr(obj);
                 let resolved = self.subst.apply(&obj_type);
                 
-                if let MonoType::Struct(struct_name, _) = &resolved {
+                if let MonoType::Struct(struct_name, struct_args) = &resolved {
                     if let Some(fields) = self.struct_defs.get(struct_name).cloned() {
                         if let Some((_, field_type)) = fields.iter().find(|(n, _)| n == field_name) {
-                            return field_type.clone();
+                            let mut tp_map = HashMap::new();
+                            if let Some(tps) = self.struct_type_params.get(struct_name).cloned() {
+                                for (tp, arg) in tps.iter().zip(struct_args.iter()) {
+                                    tp_map.insert(tp.clone(), arg.clone());
+                                }
+                            }
+                            return self.substitute_type_params(field_type, &tp_map);
                         } else {
                             self.error(
                                 format!("Struct '{}' has no field '{}'", struct_name, field_name),
@@ -1857,15 +2016,25 @@ impl TypeChecker {
             }
 
             ExprNode::StructCreate(struct_name, field_exprs) => {
+                let mut type_args = Vec::new();
+                let mut tp_map = HashMap::new();
+                if let Some(tps) = self.struct_type_params.get(struct_name).cloned() {
+                    for tp in &tps {
+                        let fv = self.fresh_var();
+                        tp_map.insert(tp.clone(), fv.clone());
+                        type_args.push(fv);
+                    }
+                }
                 if let Some(fields) = self.struct_defs.get(struct_name).cloned() {
                     for (fname, fexpr) in field_exprs {
                         let expr_type = self.check_expr(fexpr);
-                        if let Some((_, expected_type)) = fields.iter().find(|(n, _)| n == fname) {
-                            if let Err(_) = unify(&mut self.subst, &expr_type, expected_type, fexpr.span) {
+                        if let Some((_, raw_expected)) = fields.iter().find(|(n, _)| n == fname) {
+                            let expected_type = self.substitute_type_params(raw_expected, &tp_map);
+                            if let Err(_) = unify(&mut self.subst, &expr_type, &expected_type, fexpr.span) {
                                 self.error(
                                     format!("Field '{}' of '{}': expected {}, found {}",
                                         fname, struct_name,
-                                        self.subst.apply(expected_type).display_name(),
+                                        self.subst.apply(&expected_type).display_name(),
                                         self.subst.apply(&expr_type).display_name()),
                                     fexpr.span,
                                 );
@@ -1886,7 +2055,7 @@ impl TypeChecker {
                         expr.span,
                     );
                 }
-                MonoType::Struct(struct_name.clone(), vec![])
+                MonoType::Struct(struct_name.clone(), type_args)
             }
 
             ExprNode::EnumCreate(enum_name, variant_name, args) => {
@@ -1895,8 +2064,18 @@ impl TypeChecker {
                 } else {
                     enum_name.clone()
                 };
+
+                let mut type_args = Vec::new();
+                let mut tp_map = HashMap::new();
+                if let Some(tps) = self.enum_type_params.get(&actual_enum).cloned() {
+                    for tp in &tps {
+                        let fv = self.fresh_var();
+                        tp_map.insert(tp.clone(), fv.clone());
+                        type_args.push(fv);
+                    }
+                }
                 
-                // Type check variant args against declared field types
+                // Type check variant args against declared field types (instantiated for generics)
                 let variant_fields = self.enum_defs.get(&actual_enum)
                     .and_then(|variants| variants.iter().find(|(vn, _)| vn == variant_name))
                     .map(|(_, fields)| fields.clone());
@@ -1912,12 +2091,13 @@ impl TypeChecker {
                     for (i, arg) in args.iter().enumerate() {
                         let arg_type = self.check_expr(arg);
                         if i < fields.len() {
-                            let (ref field_name, ref expected_type) = fields[i];
-                            if let Err(_) = unify(&mut self.subst, &arg_type, expected_type, arg.span) {
+                            let (ref field_name, ref raw_expected) = fields[i];
+                            let expected_type = self.substitute_type_params(raw_expected, &tp_map);
+                            if let Err(_) = unify(&mut self.subst, &arg_type, &expected_type, arg.span) {
                                 self.error(
                                     format!("Enum variant '{}::{}', field '{}': expected {}, found {}",
                                         actual_enum, variant_name, field_name,
-                                        self.subst.apply(expected_type).display_name(),
+                                        self.subst.apply(&expected_type).display_name(),
                                         self.subst.apply(&arg_type).display_name()),
                                     arg.span,
                                 );
@@ -1931,7 +2111,7 @@ impl TypeChecker {
                     }
                 }
                 
-                MonoType::Enum(actual_enum, vec![])
+                MonoType::Enum(actual_enum, type_args)
             }
 
             ExprNode::MethodCall(obj, method_name, args) => {
@@ -2064,6 +2244,43 @@ impl TypeChecker {
                     }
                 }
                 MonoType::List(Box::new(self.subst.apply(&elem_var)))
+            }
+
+            ExprNode::MapLiteral(entries) => {
+                let key_var = self.fresh_var();
+                let val_var = self.fresh_var();
+                for (k, v) in entries {
+                    let kt = self.check_expr(k);
+                    if unify(&mut self.subst, &key_var, &kt, k.span).is_err() {
+                        let prev = self.subst.apply(&key_var);
+                        let found = self.subst.apply(&kt);
+                        self.error_with_hint(
+                            format!(
+                                "Map keys have conflicting types: {} and {}",
+                                prev.display_name(), found.display_name()
+                            ),
+                            k.span,
+                            "All keys of a map literal must share one type.".into(),
+                        );
+                    }
+                    let vt = self.check_expr(v);
+                    if unify(&mut self.subst, &val_var, &vt, v.span).is_err() {
+                        let prev = self.subst.apply(&val_var);
+                        let found = self.subst.apply(&vt);
+                        self.error_with_hint(
+                            format!(
+                                "Map values have conflicting types: {} and {}",
+                                prev.display_name(), found.display_name()
+                            ),
+                            v.span,
+                            "All values of a map literal must share one type.".into(),
+                        );
+                    }
+                }
+                MonoType::Map(
+                    Box::new(self.subst.apply(&key_var)),
+                    Box::new(self.subst.apply(&val_var)),
+                )
             }
         }
     }

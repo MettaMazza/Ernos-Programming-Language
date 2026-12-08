@@ -1,0 +1,823 @@
+# ErnosPlain Self-Hosted Multilingual Fluid Prose Emitter (`epc to-prose`)
+# Converts a parsed ErnosPlain AST into Fluid Prose in any of the 10 supported
+# human languages (en, es, zh, hi, pt, fr, ar, de, ja, ru) with zero Rust dependency.
+
+define ep_pe_word with prof and key:
+    if map_contains(prof and key) == 1:
+        return string_concat(map_get_val(prof and key) and "")
+    return key
+
+define ep_pe_indent with n:
+    set s to ""
+    set i to 0
+    repeat while i < n:
+        set s to string_concat(s and "    ")
+        set i to i + 1
+    return s
+
+define ep_pe_join_chunks with chunks:
+    set n to length_list(chunks)
+    if n == 0:
+        return ""
+    if n == 1:
+        return string_concat(get_list(chunks and 0) and "")
+    set cur to chunks
+    repeat while length_list(cur) > 1:
+        set nxt to create_list()
+        set m to length_list(cur)
+        set i to 0
+        repeat while i < m:
+            if i + 1 < m:
+                set merged to string_concat(get_list(cur and i) and get_list(cur and i + 1))
+                set ok to append_list(nxt and merged)
+            else:
+                set ok to append_list(nxt and get_list(cur and i))
+            set i to i + 2
+        set cur to nxt
+    return string_concat(get_list(cur and 0) and "")
+
+define ep_pe_escape_str with s:
+    set txt to string_concat(s and "")
+    set n to string_length(txt)
+    set out to create_list()
+    set i to 0
+    repeat while i < n:
+        set ch to get_character(txt and i)
+        if ch == 92: # '\'
+            set ok to append_list(out and "\\\\")
+        else:
+            if ch == 34: # '"'
+                set ok to append_list(out and "\\\"")
+            else:
+                if ch == 10: # '\n'
+                    set ok to append_list(out and "\\n")
+                else:
+                    if ch == 13: # '\r'
+                        set ok to append_list(out and "\\r")
+                    else:
+                        if ch == 9: # '\t'
+                            set ok to append_list(out and "\\t")
+                        else:
+                            set ok to append_list(out and substring(txt and i and 1))
+        set i to i + 1
+    return ep_pe_join_chunks(out)
+
+define ep_pe_fmt_type with prof and tname:
+    set s to string_concat(tname and "")
+    if string_length(s) == 0:
+        return ""
+    if s equals "Int":
+        return ep_pe_word(prof and "type_int")
+    if s equals "Float":
+        return ep_pe_word(prof and "type_float")
+    if s equals "Bool":
+        return ep_pe_word(prof and "type_bool")
+    if s equals "Str" || s equals "DynStr":
+        return ep_pe_word(prof and "type_str")
+    if s equals "List":
+        return ep_pe_word(prof and "type_list")
+    # Preserve generic syntax e.g. Option<Int> -> Option<Number>
+    set n to string_length(s)
+    set lt to 0 - 1
+    set i to 0
+    repeat while i < n:
+        if get_character(s and i) == 60 && lt < 0:
+            set lt to i
+        set i to i + 1
+    if lt > 0 && get_character(s and n - 1) == 62:
+        set base to substring(s and 0 and lt)
+        set inner to substring(s and lt + 1 and n - lt - 2)
+        set parts to create_list()
+        set start to 0
+        set depth to 0
+        set j to 0
+        set in_len to string_length(inner)
+        repeat while j < in_len:
+            set c to get_character(inner and j)
+            if c == 60:
+                set depth to depth + 1
+            if c == 62:
+                set depth to depth - 1
+            if c == 44 && depth == 0:
+                set ok to append_list(parts and string_trim(substring(inner and start and j - start)))
+                set start to j + 1
+            set j to j + 1
+        set ok to append_list(parts and string_trim(substring(inner and start and in_len - start)))
+        set res to string_concat(base and "<")
+        set pi to 0
+        repeat while pi < length_list(parts):
+            if pi > 0:
+                set res to string_concat(res and ", ")
+            set res to string_concat(res and ep_pe_fmt_type(prof and get_list(parts and pi)))
+            set pi to pi + 1
+        return string_concat(res and ">")
+    return s
+
+define ep_pe_fmt_type_params with tps:
+    if tps == 0:
+        return ""
+    set n to length_list(tps)
+    if n == 0:
+        return ""
+    set s to "<"
+    set i to 0
+    repeat while i < n:
+        if i > 0:
+            set s to string_concat(s and ", ")
+        set s to string_concat(s and get_list(tps and i))
+        set i to i + 1
+    return string_concat(s and ">")
+
+define ep_pe_fmt_params with prof and params:
+    set n to length_list(params)
+    if n == 0:
+        return ""
+    set w_and to ep_pe_word(prof and "and")
+    set w_as to ep_pe_word(prof and "as")
+    set w_borrow to ep_pe_word(prof and "borrow")
+    set res to ""
+    set i to 0
+    repeat while i < n:
+        if i > 0:
+            set res to string_concat(res and " ")
+            set res to string_concat(res and w_and)
+            set res to string_concat(res and " ")
+        set pn to get_list(params and i)
+        set pname to string_concat(get_list(pn and 0) and "")
+        set is_b to get_list(pn and 1)
+        if is_b == 1:
+            set res to string_concat(res and w_borrow)
+            set res to string_concat(res and " ")
+        set res to string_concat(res and pname)
+        if length_list(pn) > 2:
+            set pty to string_concat(get_list(pn and 2) and "")
+            if string_length(pty) > 0:
+                set res to string_concat(res and " ")
+                set res to string_concat(res and w_as)
+                set res to string_concat(res and " ")
+                set res to string_concat(res and ep_pe_fmt_type(prof and pty))
+        set i to i + 1
+    return res
+
+define ep_pe_fmt_expr with prof and expr and prec:
+    if expr == 0:
+        return "0"
+    set t to get_list(expr and 0)
+    if t == 1: # INT
+        return int_to_string(get_list(expr and 1))
+    if t == 42: # FLOAT
+        return string_concat(get_list(expr and 1) and "")
+    if t == 31: # BOOL
+        if get_list(expr and 1) == 1:
+            return ep_pe_word(prof and "yes")
+        return ep_pe_word(prof and "no")
+    if t == 2: # STR
+        set esc to ep_pe_escape_str(get_list(expr and 1))
+        return string_concat("\"" and string_concat(esc and "\""))
+    if t == 3: # IDENT
+        return string_concat(get_list(expr and 1) and "")
+    if t == 17: # CHANNEL
+        return ep_pe_word(prof and "channel")
+    if t == 18: # RECEIVE
+        return string_concat(ep_pe_word(prof and "receive_from") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
+    if t == 20: # BORROW
+        return string_concat(ep_pe_word(prof and "borrow") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
+    if t == 21: # AWAIT
+        return string_concat(ep_pe_word(prof and "await") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
+    if t == 33: # TRY
+        return string_concat(ep_pe_word(prof and "try") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
+    if t == 32: # NOT
+        return string_concat(ep_pe_word(prof and "not") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
+    if t == 43: # NEG
+        return string_concat("-" and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5))
+    if t == 22: # FIELD_ACCESS
+        set obj_s to ep_pe_fmt_expr(prof and get_list(expr and 1) and 6)
+        set fname to string_concat(get_list(expr and 2) and "")
+        return string_concat(obj_s and string_concat("." and fname))
+    if t == 25: # METHOD_CALL
+        set obj_s to ep_pe_fmt_expr(prof and get_list(expr and 1) and 6)
+        set mname to string_concat(get_list(expr and 2) and "")
+        set args to get_list(expr and 3)
+        set s to string_concat(obj_s and string_concat("." and string_concat(mname and "(")))
+        set i to 0
+        repeat while i < length_list(args):
+            if i > 0:
+                set s to string_concat(s and ", ")
+            set s to string_concat(s and ep_pe_fmt_expr(prof and get_list(args and i) and 0))
+            set i to i + 1
+        return string_concat(s and ")")
+    if t == 6: # CALL
+        set cname to string_concat(get_list(expr and 1) and "")
+        set args to get_list(expr and 2)
+        if cname equals "create_list" && length_list(args) == 0:
+            return ep_pe_word(prof and "empty_list")
+        if cname equals "create_map" && length_list(args) == 0:
+            return ep_pe_word(prof and "empty_map")
+        set s to string_concat(cname and "(")
+        set i to 0
+        repeat while i < length_list(args):
+            if i > 0:
+                set s to string_concat(s and ", ")
+            set s to string_concat(s and ep_pe_fmt_expr(prof and get_list(args and i) and 0))
+            set i to i + 1
+        return string_concat(s and ")")
+    if t == 35: # LIST_LIT
+        set els to get_list(expr and 1)
+        if length_list(els) == 0:
+            return ep_pe_word(prof and "empty_list")
+        set s to "["
+        set i to 0
+        repeat while i < length_list(els):
+            if i > 0:
+                set s to string_concat(s and ", ")
+            set s to string_concat(s and ep_pe_fmt_expr(prof and get_list(els and i) and 0))
+            set i to i + 1
+        return string_concat(s and "]")
+    if t == 44: # MAP_LIT
+        set entries to get_list(expr and 1)
+        if length_list(entries) == 0:
+            return "{}"
+        set s to "{"
+        set i to 0
+        repeat while i < length_list(entries):
+            if i > 0:
+                set s to string_concat(s and ", ")
+            set pair to get_list(entries and i)
+            set ks to ep_pe_fmt_expr(prof and get_list(pair and 0) and 0)
+            set vs to ep_pe_fmt_expr(prof and get_list(pair and 1) and 0)
+            set s to string_concat(s and string_concat(ks and string_concat(": " and vs)))
+            set i to i + 1
+        return string_concat(s and "}")
+    if t == 24: # STRUCT_CREATE
+        set sname to string_concat(get_list(expr and 1) and "")
+        set fvals to get_list(expr and 2)
+        set s to string_concat(ep_pe_word(prof and "a_new") and string_concat(" " and sname))
+        if length_list(fvals) > 0:
+            set s to string_concat(s and string_concat(" " and string_concat(ep_pe_word(prof and "with") and " ")))
+            set w_is to ep_pe_word(prof and "is")
+            set w_and to ep_pe_word(prof and "and")
+            set i to 0
+            repeat while i < length_list(fvals):
+                if i > 0:
+                    set s to string_concat(s and string_concat(" " and string_concat(w_and and " ")))
+                set fp to get_list(fvals and i)
+                set fn to string_concat(get_list(fp and 0) and "")
+                set fv to ep_pe_fmt_expr(prof and get_list(fp and 1) and 2)
+                set s to string_concat(s and string_concat(fn and string_concat(" " and string_concat(w_is and string_concat(" " and fv)))))
+                set i to i + 1
+        return s
+    if t == 26: # ENUM_CREATE
+        set vname to string_concat(get_list(expr and 1) and "")
+        set args to get_list(expr and 2)
+        if length_list(args) == 0:
+            return vname
+        set s to string_concat(vname and string_concat(" " and string_concat(ep_pe_word(prof and "with") and " ")))
+        set w_and to ep_pe_word(prof and "and")
+        set i to 0
+        repeat while i < length_list(args):
+            if i > 0:
+                set s to string_concat(s and string_concat(" " and string_concat(w_and and " ")))
+            set s to string_concat(s and ep_pe_fmt_expr(prof and get_list(args and i) and 2))
+            set i to i + 1
+        return s
+    if t == 34: # CLOSURE
+        set cparams to get_list(expr and 1)
+        set cbody to get_list(expr and 2)
+        set s to string_concat(ep_pe_word(prof and "given") and " ")
+        set w_and to ep_pe_word(prof and "and")
+        set i to 0
+        repeat while i < length_list(cparams):
+            if i > 0:
+                set s to string_concat(s and string_concat(" " and string_concat(w_and and " ")))
+            set cp to get_list(cparams and i)
+            set s to string_concat(s and get_list(cp and 0))
+            set i to i + 1
+        set body_s to "0"
+        if length_list(cbody) > 0:
+            set fs to get_list(cbody and 0)
+            if get_list(fs and 0) == 8 || get_list(fs and 0) == 36:
+                set body_s to ep_pe_fmt_expr(prof and get_list(fs and 1) and 0)
+        return string_concat(s and string_concat(": " and string_concat(ep_pe_word(prof and "give_back_low") and string_concat(" " and body_s))))
+    if t == 4: # BINARY
+        set op to get_list(expr and 2)
+        set my_p to 3
+        set op_s to "+"
+        if op == 2:
+            set op_s to "-"
+        if op == 3:
+            set op_s to "*"
+            set my_p to 4
+        if op == 4:
+            set op_s to "/"
+            set my_p to 4
+        if op == 5:
+            set op_s to "%"
+            set my_p to 4
+        set ls to ep_pe_fmt_expr(prof and get_list(expr and 1) and my_p)
+        set rs to ep_pe_fmt_expr(prof and get_list(expr and 3) and my_p + 1)
+        set out_s to string_concat(ls and string_concat(" " and string_concat(op_s and string_concat(" " and rs))))
+        if my_p < prec:
+            return string_concat("(" and string_concat(out_s and ")"))
+        return out_s
+    if t == 5: # COMP
+        set op to get_list(expr and 2)
+        set op_s to "=="
+        if op == 1:
+            set op_s to "<"
+        if op == 2:
+            set op_s to ">"
+        if op == 4:
+            set op_s to "!="
+        if op == 5:
+            set op_s to "<="
+        if op == 6:
+            set op_s to ">="
+        set ls to ep_pe_fmt_expr(prof and get_list(expr and 1) and 3)
+        set rs to ep_pe_fmt_expr(prof and get_list(expr and 3) and 3)
+        set out_s to string_concat(ls and string_concat(" " and string_concat(op_s and string_concat(" " and rs))))
+        if 2 < prec:
+            return string_concat("(" and string_concat(out_s and ")"))
+        return out_s
+    if t == 14: # LOGICAL
+        set op to get_list(expr and 2)
+        set op_s to "&&"
+        set my_p to 1
+        if op == 2:
+            set op_s to "||"
+            set my_p to 0
+        set ls to ep_pe_fmt_expr(prof and get_list(expr and 1) and my_p + 1)
+        set rs to ep_pe_fmt_expr(prof and get_list(expr and 3) and my_p + 1)
+        set out_s to string_concat(ls and string_concat(" " and string_concat(op_s and string_concat(" " and rs))))
+        if my_p < prec:
+            return string_concat("(" and string_concat(out_s and ")"))
+        return out_s
+    return "0"
+
+define ep_pe_emit_stmts with prof and stmts and indent and out and known:
+    set ind to ep_pe_indent(indent)
+    set per to ep_pe_word(prof and "_period")
+    set w_let to ep_pe_word(prof and "let")
+    set w_be to ep_pe_word(prof and "be")
+    set w_chg to ep_pe_word(prof and "change")
+    set w_to to ep_pe_word(prof and "to_assign")
+    set w_say to ep_pe_word(prof and "say")
+    set w_ret to ep_pe_word(prof and "give_back")
+    set w_if to ep_pe_word(prof and "if")
+    set w_elif to ep_pe_word(prof and "otherwise_if")
+    set w_else to ep_pe_word(prof and "otherwise")
+    set w_while to ep_pe_word(prof and "repeat_while")
+    set w_for to ep_pe_word(prof and "for_each")
+    set w_in to ep_pe_word(prof and "in")
+    set w_stop to ep_pe_word(prof and "stop")
+    set w_skip to ep_pe_word(prof and "skip")
+    set w_chk to ep_pe_word(prof and "check")
+    set w_when to ep_pe_word(prof and "when")
+    set w_with to ep_pe_word(prof and "with")
+    set w_and to ep_pe_word(prof and "and")
+    set w_or to ep_pe_word(prof and "or")
+    set w_spawn to ep_pe_word(prof and "spawn")
+    set w_send to ep_pe_word(prof and "send")
+    set w_tchan to ep_pe_word(prof and "to_chan")
+
+    set n to length_list(stmts)
+    set i to 0
+    repeat while i < n:
+        set stmt to get_list(stmts and i)
+        set t to get_list(stmt and 0)
+        if t == 7: # SET
+            set vname to string_concat(get_list(stmt and 1) and "")
+            set rhs_e to get_list(stmt and 2)
+            set is_block_clos to 0
+            if rhs_e != 0 && get_list(rhs_e and 0) == 34:
+                set cb to get_list(rhs_e and 2)
+                if length_list(cb) > 1:
+                    set is_block_clos to 1
+                else:
+                    if length_list(cb) == 1 && get_list(get_list(cb and 0) and 0) != 8 && get_list(get_list(cb and 0) and 0) != 36:
+                        set is_block_clos to 1
+            if is_block_clos == 1:
+                set cparams to get_list(rhs_e and 1)
+                set cbody to get_list(rhs_e and 2)
+                set c_hdr to string_concat(ep_pe_word(prof and "given") and " ")
+                set ci to 0
+                repeat while ci < length_list(cparams):
+                    if ci > 0:
+                        set c_hdr to string_concat(c_hdr and string_concat(" " and string_concat(w_and and " ")))
+                    set c_hdr to string_concat(c_hdr and get_list(get_list(cparams and ci) and 0))
+                    set ci to ci + 1
+                if map_contains(known and vname) == 1:
+                    set line to string_concat(ind and string_concat(w_chg and string_concat(" " and string_concat(vname and string_concat(" " and string_concat(w_to and string_concat(" " and string_concat(c_hdr and ":\n"))))))))
+                else:
+                    set okk to map_insert(known and vname and 1)
+                    set line to string_concat(ind and string_concat(w_let and string_concat(" " and string_concat(vname and string_concat(" " and string_concat(w_be and string_concat(" " and string_concat(c_hdr and ":\n"))))))))
+                set ok to append_list(out and line)
+                set ck to create_map()
+                set ci2 to 0
+                repeat while ci2 < length_list(cparams):
+                    set okck to map_insert(ck and string_concat(get_list(get_list(cparams and ci2) and 0) and "") and 1)
+                    set ci2 to ci2 + 1
+                set okcb to ep_pe_emit_stmts(prof and cbody and indent + 1 and out and ck)
+            else:
+                set rhs to ep_pe_fmt_expr(prof and rhs_e and 0)
+                if map_contains(known and vname) == 1:
+                    set line to string_concat(ind and string_concat(w_chg and string_concat(" " and string_concat(vname and string_concat(" " and string_concat(w_to and string_concat(" " and string_concat(rhs and string_concat(per and "\n")))))))))
+                else:
+                    set okk to map_insert(known and vname and 1)
+                    set line to string_concat(ind and string_concat(w_let and string_concat(" " and string_concat(vname and string_concat(" " and string_concat(w_be and string_concat(" " and string_concat(rhs and string_concat(per and "\n")))))))))
+                set ok to append_list(out and line)
+        if t == 23: # FIELD_SET
+            set obj_s to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 6)
+            set fname to string_concat(get_list(stmt and 2) and "")
+            set val_s to ep_pe_fmt_expr(prof and get_list(stmt and 3) and 0)
+            set lhs to string_concat(obj_s and string_concat("." and fname))
+            set line to string_concat(ind and string_concat(w_chg and string_concat(" " and string_concat(lhs and string_concat(" " and string_concat(w_to and string_concat(" " and string_concat(val_s and string_concat(per and "\n")))))))))
+            set ok to append_list(out and line)
+        if t == 9: # DISPLAY
+            set es to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set line to string_concat(ind and string_concat(w_say and string_concat(" " and string_concat(es and string_concat(per and "\n")))))
+            set ok to append_list(out and line)
+        if t == 8: # RETURN
+            set es to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set line to string_concat(ind and string_concat(w_ret and string_concat(" " and string_concat(es and string_concat(per and "\n")))))
+            set ok to append_list(out and line)
+        if t == 29: # BREAK
+            set ok to append_list(out and string_concat(ind and string_concat(w_stop and string_concat(per and "\n"))))
+        if t == 30: # CONTINUE
+            set ok to append_list(out and string_concat(ind and string_concat(w_skip and string_concat(per and "\n"))))
+        if t == 36: # EXPR_STMT
+            set es to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set ok to append_list(out and string_concat(ind and string_concat(es and string_concat(per and "\n"))))
+        if t == 15: # SPAWN
+            set fn to string_concat(get_list(stmt and 1) and "")
+            set args to get_list(stmt and 2)
+            set call_s to string_concat(fn and "(")
+            set ai to 0
+            repeat while ai < length_list(args):
+                if ai > 0:
+                    set call_s to string_concat(call_s and ", ")
+                set call_s to string_concat(call_s and ep_pe_fmt_expr(prof and get_list(args and ai) and 0))
+                set ai to ai + 1
+            set call_s to string_concat(call_s and ")")
+            set ok to append_list(out and string_concat(ind and string_concat(w_spawn and string_concat(" " and string_concat(call_s and string_concat(per and "\n"))))))
+        if t == 16: # SEND
+            set ch_s to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set vl_s to ep_pe_fmt_expr(prof and get_list(stmt and 2) and 0)
+            set line to string_concat(ind and string_concat(w_send and string_concat(" " and string_concat(vl_s and string_concat(" " and string_concat(w_tchan and string_concat(" " and string_concat(ch_s and string_concat(per and "\n")))))))))
+            set ok to append_list(out and line)
+        if t == 10: # IF
+            set cs to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set ok to append_list(out and string_concat(ind and string_concat(w_if and string_concat(" " and string_concat(cs and ":\n")))))
+            set ok2 to ep_pe_emit_stmts(prof and get_list(stmt and 2) and indent + 1 and out and known)
+            set eb to get_list(stmt and 3)
+            if eb != 0 && length_list(eb) > 0:
+                set ok to append_list(out and string_concat(ind and string_concat(w_else and ":\n")))
+                set ok3 to ep_pe_emit_stmts(prof and eb and indent + 1 and out and known)
+        if t == 11: # REPEAT_WHILE
+            set cs to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set ok to append_list(out and string_concat(ind and string_concat(w_while and string_concat(" " and string_concat(cs and ":\n")))))
+            set ok2 to ep_pe_emit_stmts(prof and get_list(stmt and 2) and indent + 1 and out and known)
+        if t == 28: # FOR_EACH
+            set lv to string_concat(get_list(stmt and 1) and "")
+            set it_s to ep_pe_fmt_expr(prof and get_list(stmt and 2) and 0)
+            set okk to map_insert(known and lv and 1)
+            set line to string_concat(ind and string_concat(w_for and string_concat(" " and string_concat(lv and string_concat(" " and string_concat(w_in and string_concat(" " and string_concat(it_s and ":\n"))))))))
+            set ok to append_list(out and line)
+            set ok2 to ep_pe_emit_stmts(prof and get_list(stmt and 3) and indent + 1 and out and known)
+        if t == 27: # MATCH
+            set ms to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set ok to append_list(out and string_concat(ind and string_concat(w_chk and string_concat(" " and string_concat(ms and ":\n")))))
+            set arms to get_list(stmt and 2)
+            set ind2 to ep_pe_indent(indent + 1)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set arm to get_list(arms and ai)
+                set pat to string_concat(get_list(arm and 0) and "")
+                set binds to get_list(arm and 1)
+                set abody to get_list(arm and 2)
+                set pkind to 27
+                if length_list(arm) > 3:
+                    set pkind to get_list(arm and 3)
+                set is_w to 0
+                if pkind != 25 && pkind != 26 && (pat equals "_" || pat equals "default"):
+                    set is_w to 1
+                if is_w == 1:
+                    set ok to append_list(out and string_concat(ind2 and string_concat(w_else and ":\n")))
+                    set ok2 to ep_pe_emit_stmts(prof and abody and indent + 2 and out and known)
+                else:
+                    set subs to ck_split_or_pat(pat)
+                    set pat_s to ""
+                    set si to 0
+                    repeat while si < length_list(subs):
+                        if si > 0:
+                            set pat_s to string_concat(pat_s and string_concat(" " and string_concat(w_or and " ")))
+                        set sv to get_list(subs and si)
+                        if pkind == 26:
+                            set pat_s to string_concat(pat_s and string_concat("\"" and string_concat(ep_pe_escape_str(sv) and "\"")))
+                        else:
+                            set pat_s to string_concat(pat_s and sv)
+                        set si to si + 1
+                    set hdr to string_concat(ind2 and string_concat(w_when and string_concat(" " and pat_s)))
+                    if length_list(binds) > 0:
+                        set hdr to string_concat(hdr and string_concat(" " and string_concat(w_with and " ")))
+                        set bi to 0
+                        repeat while bi < length_list(binds):
+                            if bi > 0:
+                                set hdr to string_concat(hdr and string_concat(" " and string_concat(w_and and " ")))
+                            set bn to string_concat(get_list(binds and bi) and "")
+                            set okb to map_insert(known and bn and 1)
+                            set hdr to string_concat(hdr and bn)
+                            set bi to bi + 1
+                    set body_start to 0
+                    if length_list(abody) > 0 && get_list(get_list(abody and 0) and 0) == 45:
+                        set gstr to ep_pe_fmt_expr(prof and get_list(get_list(abody and 0) and 1) and 0)
+                        set hdr to string_concat(hdr and string_concat(" if " and gstr))
+                        set body_start to 1
+                    set ok to append_list(out and string_concat(hdr and ":\n"))
+                    if body_start == 1:
+                        set rest_body to create_list() + 0
+                        set ri to 1
+                        repeat while ri < length_list(abody):
+                            set okr to append_list(rest_body and get_list(abody and ri))
+                            set ri to ri + 1
+                        set ok2 to ep_pe_emit_stmts(prof and rest_body and indent + 2 and out and known)
+                    else:
+                        set ok2 to ep_pe_emit_stmts(prof and abody and indent + 2 and out and known)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+define ep_pe_emit_func with prof and func and out:
+    set name to string_concat(get_list(func and 1) and "")
+    set params to get_list(func and 2)
+    set body to get_list(func and 3)
+    set is_async to get_list(func and 4)
+    set ret_t to ""
+    if length_list(func) > 5:
+        set ret_t to string_concat(get_list(func and 5) and "")
+    set tps to 0
+    if length_list(func) > 6:
+        set tps to get_list(func and 6)
+    set is_priv to 0
+    if length_list(func) > 7:
+        set is_priv to get_list(func and 7)
+
+    set hdr to ""
+    if is_priv == 1:
+        set hdr to string_concat(ep_pe_word(prof and "private") and " ")
+    if name equals "main":
+        if is_async == 1:
+            set hdr to string_concat(hdr and string_concat(ep_pe_word(prof and "async") and string_concat(" " and ep_pe_word(prof and "to_start"))))
+        else:
+            set hdr to string_concat(hdr and ep_pe_word(prof and "to_start"))
+    else:
+        if name equals "start" || name equals "Start":
+            if is_async == 1:
+                set hdr to string_concat(hdr and string_concat(ep_pe_word(prof and "async_low") and " "))
+            set hdr to string_concat(hdr and string_concat(ep_pe_word(prof and "define") and string_concat(" " and name)))
+        else:
+            if is_async == 1:
+                set hdr to string_concat(hdr and string_concat(ep_pe_word(prof and "async") and " "))
+            set hdr to string_concat(hdr and string_concat(ep_pe_word(prof and "to_fn") and string_concat(" " and name)))
+        set hdr to string_concat(hdr and ep_pe_fmt_type_params(tps))
+    if length_list(params) > 0:
+        set hdr to string_concat(hdr and string_concat(" " and string_concat(ep_pe_word(prof and "with") and string_concat(" " and ep_pe_fmt_params(prof and params)))))
+    if string_length(ret_t) > 0:
+        set hdr to string_concat(hdr and string_concat(" " and string_concat(ep_pe_word(prof and "returning") and string_concat(" " and ep_pe_fmt_type(prof and ret_t)))))
+    set ok to append_list(out and string_concat(hdr and ":\n"))
+
+    set known to create_map()
+    set pi to 0
+    repeat while pi < length_list(params):
+        set okk to map_insert(known and string_concat(get_list(get_list(params and pi) and 0) and "") and 1)
+        set pi to pi + 1
+    set okb to ep_pe_emit_stmts(prof and body and 1 and out and known)
+    set ok2 to append_list(out and "\n")
+    return 0
+
+define ep_emit_prose_program with program and target_lang:
+    set prof to i18n_load_emit_profile(target_lang)
+    set out to create_list()
+    set per to ep_pe_word(prof and "_period")
+    set comma to ep_pe_word(prof and "_comma")
+    set def_hdr to ep_pe_word(prof and "_default_header")
+    if string_length(def_hdr) > 0:
+        set ok to append_list(out and string_concat(def_hdr and "\n\n"))
+
+    # 1. Imports
+    set imports to get_list(program and 1)
+    set i to 0
+    repeat while i < length_list(imports):
+        set imp to get_list(imports and i)
+        set ipath to string_concat(get_list(imp and 0) and "")
+        set ialias to string_concat(get_list(imp and 1) and "")
+        set line to string_concat(ep_pe_word(prof and "use") and string_concat(" \"" and string_concat(ep_pe_escape_str(ipath) and "\"")))
+        if string_length(ialias) > 0:
+            set line to string_concat(line and string_concat(" " and string_concat(ep_pe_word(prof and "as") and string_concat(" " and ialias))))
+        set ok to append_list(out and string_concat(line and string_concat(per and "\n")))
+        set i to i + 1
+    if length_list(imports) > 0:
+        set ok to append_list(out and "\n")
+
+    # 2. Externals
+    set exts to get_list(program and 2)
+    set i to 0
+    repeat while i < length_list(exts):
+        set ex to get_list(exts and i)
+        set line to string_concat(ep_pe_word(prof and "external_define") and string_concat(" " and string_concat(get_list(ex and 1) and "")))
+        set eparams to get_list(ex and 2)
+        if length_list(eparams) > 0:
+            set line to string_concat(line and string_concat(" " and string_concat(ep_pe_word(prof and "with") and string_concat(" " and ep_pe_fmt_params(prof and eparams)))))
+        set ert to string_concat(get_list(ex and 3) and "")
+        if string_length(ert) > 0:
+            set line to string_concat(line and string_concat(" " and string_concat(ep_pe_word(prof and "returning") and string_concat(" " and ep_pe_fmt_type(prof and ert)))))
+        set ok to append_list(out and string_concat(line and "\n"))
+        set i to i + 1
+    if length_list(exts) > 0:
+        set ok to append_list(out and "\n")
+
+    # 3. Top-level constants
+    if length_list(program) > 9:
+        set tcs to get_list(program and 9)
+        if length_list(tcs) > 0:
+            set tk to create_map()
+            set okc to ep_pe_emit_stmts(prof and tcs and 0 and out and tk)
+            set ok to append_list(out and "\n")
+
+    # 4. Structs
+    set sds to get_list(program and 4)
+    set i to 0
+    repeat while i < length_list(sds):
+        set sd to get_list(sds and i)
+        set sname to string_concat(get_list(sd and 1) and "")
+        set fields to get_list(sd and 2)
+        set stps to 0
+        if length_list(sd) > 3:
+            set stps to get_list(sd and 3)
+        set spriv to 0
+        if length_list(sd) > 4:
+            set spriv to get_list(sd and 4)
+        set line to ""
+        if spriv == 1:
+            set line to string_concat(ep_pe_word(prof and "private") and " ")
+        if length_list(fields) == 0:
+            set line to string_concat(line and string_concat("define structure " and string_concat(sname and string_concat(ep_pe_fmt_type_params(stps) and ":\n    field _dummy as Int\n\n"))))
+            set ok to append_list(out and line)
+        else:
+            set line to string_concat(line and string_concat(ep_pe_word(prof and "struct_a") and string_concat(" " and string_concat(sname and string_concat(ep_pe_fmt_type_params(stps) and string_concat(" " and string_concat(ep_pe_word(prof and "struct_has") and " ")))))))
+            set fi to 0
+            set flen to length_list(fields)
+            repeat while fi < flen:
+                if fi > 0:
+                    if fi == flen - 1:
+                        set line to string_concat(line and string_concat(comma and string_concat(ep_pe_word(prof and "and") and " ")))
+                    else:
+                        set line to string_concat(line and comma)
+                set fld to get_list(fields and fi)
+                set fn to string_concat(get_list(fld and 0) and "")
+                set ft to ep_pe_fmt_type(prof and get_list(fld and 1))
+                set line to string_concat(line and string_concat(fn and string_concat(" (" and string_concat(ft and ")"))))
+                if length_list(fld) > 2 && get_list(fld and 2) != 0:
+                    set line to string_concat(line and string_concat(" " and string_concat(ep_pe_word(prof and "is") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(fld and 2) and 0)))))
+                set fi to fi + 1
+            set ok to append_list(out and string_concat(line and string_concat(per and "\n\n")))
+        set i to i + 1
+
+    # 5. Enums
+    set eds to get_list(program and 5)
+    set i to 0
+    repeat while i < length_list(eds):
+        set ed to get_list(eds and i)
+        set ename to string_concat(get_list(ed and 1) and "")
+        set vs to get_list(ed and 2)
+        set etps to 0
+        if length_list(ed) > 3:
+            set etps to get_list(ed and 3)
+        set epriv to 0
+        if length_list(ed) > 4:
+            set epriv to get_list(ed and 4)
+        set line to ""
+        if epriv == 1:
+            set line to string_concat(ep_pe_word(prof and "private") and " ")
+        set line to string_concat(line and string_concat(ep_pe_word(prof and "enum_a") and string_concat(" " and string_concat(ename and string_concat(ep_pe_fmt_type_params(etps) and string_concat(" " and string_concat(ep_pe_word(prof and "enum_can_be") and " ")))))))
+        set vi to 0
+        set vlen to length_list(vs)
+        repeat while vi < vlen:
+            if vi > 0:
+                if vi == vlen - 1:
+                    set line to string_concat(line and string_concat(comma and string_concat(ep_pe_word(prof and "or") and " ")))
+                else:
+                    set line to string_concat(line and comma)
+            set v to get_list(vs and vi)
+            set vname to string_concat(get_list(v and 0) and "")
+            set vfields to get_list(v and 1)
+            set line to string_concat(line and vname)
+            if length_list(vfields) > 0:
+                set line to string_concat(line and string_concat(" " and string_concat(ep_pe_word(prof and "with") and " ")))
+                set vfi to 0
+                repeat while vfi < length_list(vfields):
+                    if vfi > 0:
+                        set line to string_concat(line and string_concat(" " and string_concat(ep_pe_word(prof and "and") and " ")))
+                    set vf to get_list(vfields and vfi)
+                    set vfn to string_concat(get_list(vf and 0) and "")
+                    set vft to ep_pe_fmt_type(prof and get_list(vf and 1))
+                    set line to string_concat(line and string_concat(vfn and string_concat(" (" and string_concat(vft and ")"))))
+                    set vfi to vfi + 1
+            set vi to vi + 1
+        set ok to append_list(out and string_concat(line and string_concat(per and "\n\n")))
+        set i to i + 1
+
+    # 6. Traits
+    set tds to get_list(program and 7)
+    set i to 0
+    repeat while i < length_list(tds):
+        set td to get_list(tds and i)
+        set ok to append_list(out and string_concat(ep_pe_word(prof and "define_trait") and string_concat(" " and string_concat(get_list(td and 1) and ":\n"))))
+        set sigs to get_list(td and 2)
+        set si to 0
+        repeat while si < length_list(sigs):
+            set sig to get_list(sigs and si)
+            set sline to string_concat("    " and string_concat(ep_pe_word(prof and "define") and string_concat(" " and string_concat(get_list(sig and 0) and ""))))
+            set sp to get_list(sig and 1)
+            if length_list(sp) > 0:
+                set sline to string_concat(sline and string_concat(" " and string_concat(ep_pe_word(prof and "with") and string_concat(" " and ep_pe_fmt_params(prof and sp)))))
+            set srt to string_concat(get_list(sig and 2) and "")
+            if string_length(srt) > 0:
+                set sline to string_concat(sline and string_concat(" " and string_concat(ep_pe_word(prof and "returning") and string_concat(" " and ep_pe_fmt_type(prof and srt)))))
+            set ok to append_list(out and string_concat(sline and "\n"))
+            set si to si + 1
+        set ok to append_list(out and "\n")
+        set i to i + 1
+
+    # 7. Methods
+    set mds to get_list(program and 6)
+    set i to 0
+    repeat while i < length_list(mds):
+        set md to get_list(mds and i)
+        set mname to string_concat(get_list(md and 1) and "")
+        set sname to string_concat(get_list(md and 2) and "")
+        set mparams to get_list(md and 3)
+        set mbody to get_list(md and 4)
+        set mrt to ""
+        if length_list(md) > 5:
+            set mrt to string_concat(get_list(md and 5) and "")
+        set mhdr to string_concat(ep_pe_word(prof and "to_fn") and string_concat(" " and string_concat(mname and string_concat(" " and string_concat(ep_pe_word(prof and "on") and string_concat(" " and sname))))))
+        if length_list(mparams) > 0:
+            set mhdr to string_concat(mhdr and string_concat(" " and string_concat(ep_pe_word(prof and "with") and string_concat(" " and ep_pe_fmt_params(prof and mparams)))))
+        if string_length(mrt) > 0:
+            set mhdr to string_concat(mhdr and string_concat(" " and string_concat(ep_pe_word(prof and "returning") and string_concat(" " and ep_pe_fmt_type(prof and mrt)))))
+        set ok to append_list(out and string_concat(mhdr and ":\n"))
+        set mk to create_map()
+        set okm to map_insert(mk and "self" and 1)
+        set pi to 0
+        repeat while pi < length_list(mparams):
+            set okm2 to map_insert(mk and string_concat(get_list(get_list(mparams and pi) and 0) and "") and 1)
+            set pi to pi + 1
+        set okb to ep_pe_emit_stmts(prof and mbody and 1 and out and mk)
+        set ok to append_list(out and "\n")
+        set i to i + 1
+
+    # 8. Trait Impls
+    set tis to get_list(program and 8)
+    set i to 0
+    repeat while i < length_list(tis):
+        set ti to get_list(tis and i)
+        set thdr to string_concat(ep_pe_word(prof and "implement") and string_concat(" " and string_concat(get_list(ti and 1) and string_concat(" " and string_concat(ep_pe_word(prof and "for_trait") and string_concat(" " and string_concat(get_list(ti and 2) and ":\n")))))))
+        set ok to append_list(out and thdr)
+        set tms to get_list(ti and 3)
+        set j to 0
+        repeat while j < length_list(tms):
+            set tm to get_list(tms and j)
+            set tmhdr to string_concat("    " and string_concat(ep_pe_word(prof and "define") and string_concat(" " and string_concat(get_list(tm and 1) and ""))))
+            set tmp to get_list(tm and 2)
+            if length_list(tmp) > 0:
+                set tmhdr to string_concat(tmhdr and string_concat(" " and string_concat(ep_pe_word(prof and "with") and string_concat(" " and ep_pe_fmt_params(prof and tmp)))))
+            if length_list(tm) > 5 && string_length(string_concat(get_list(tm and 5) and "")) > 0:
+                set tmhdr to string_concat(tmhdr and string_concat(" " and string_concat(ep_pe_word(prof and "returning") and string_concat(" " and ep_pe_fmt_type(prof and get_list(tm and 5))))))
+            set ok to append_list(out and string_concat(tmhdr and ":\n"))
+            set tmk to create_map()
+            set oktm to map_insert(tmk and "self" and 1)
+            set pi to 0
+            repeat while pi < length_list(tmp):
+                set oktm2 to map_insert(tmk and string_concat(get_list(get_list(tmp and pi) and 0) and "") and 1)
+                set pi to pi + 1
+            set okb to ep_pe_emit_stmts(prof and get_list(tm and 3) and 2 and out and tmk)
+            set j to j + 1
+        set ok to append_list(out and "\n")
+        set i to i + 1
+
+    # 9. Functions (helpers first, main last)
+    set funcs to get_list(program and 3)
+    set i to 0
+    repeat while i < length_list(funcs):
+        set fn to get_list(funcs and i)
+        if (string_concat(get_list(fn and 1) and "") equals "main") == 0:
+            set okf to ep_pe_emit_func(prof and fn and out)
+        set i to i + 1
+    set i to 0
+    repeat while i < length_list(funcs):
+        set fn to get_list(funcs and i)
+        if string_concat(get_list(fn and 1) and "") equals "main":
+            set okf to ep_pe_emit_func(prof and fn and out)
+        set i to i + 1
+
+    return ep_pe_join_chunks(out)

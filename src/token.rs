@@ -59,6 +59,7 @@ pub enum Token {
     False,
     Async,
     Await,
+    Private,
 
     // Operators
     Plus,
@@ -93,6 +94,8 @@ pub enum Token {
     RightParen,
     LeftBracket,
     RightBracket,
+    LeftBrace,
+    RightBrace,
     Comma,
     Period,
     Semicolon,

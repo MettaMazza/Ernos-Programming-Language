@@ -170,6 +170,11 @@ impl Diagnostic {
 
     /// Format the diagnostic for terminal output with ANSI colors
     pub fn render(&self) -> String {
+        self.render_in_lang("en")
+    }
+
+    /// Format the diagnostic using localized labels & phrases for the given language code.
+    pub fn render_in_lang(&self, lang: &str) -> String {
         let mut out = String::new();
         let reset = "\x1b[0m";
         let bold = "\x1b[1m";
@@ -177,12 +182,24 @@ impl Diagnostic {
         let blue = "\x1b[1;34m";
         let sev_color = self.severity.color_code();
 
+        let sev_label = if lang == "en" {
+            self.severity.label()
+        } else {
+            crate::i18n::localized_label(lang, self.severity.label())
+        };
+        let loc_msg = crate::i18n::localize_diagnostic(lang, &self.message);
+        let help_label = if lang == "en" {
+            "help"
+        } else {
+            crate::i18n::localized_label(lang, "hint")
+        };
+
         // Header: error[E0042]: message
-        out.push_str(&format!("{}{}", sev_color, self.severity.label()));
+        out.push_str(&format!("{}{}", sev_color, sev_label));
         if let Some(code) = &self.code {
             out.push_str(&format!("[{}]", code));
         }
-        out.push_str(&format!("{}: {}{}{}\n", reset, bold, self.message, reset));
+        out.push_str(&format!("{}: {}{}{}\n", reset, bold, loc_msg, reset));
 
         // Location: --> file:line:col
         if !self.file.is_empty() && self.line > 0 {
@@ -209,16 +226,18 @@ impl Diagnostic {
                 if !self.labels.is_empty() {
                     let label = &self.labels[0];
                     let label_spaces = " ".repeat(col_offset);
+                    let loc_lbl = crate::i18n::localize_diagnostic(lang, &label.message);
                     out.push_str(&format!(" {} {}|{}  {}{}{}{}\n",
-                        padding, blue, reset, label_spaces, sev_color, label.message, reset));
+                        padding, blue, reset, label_spaces, sev_color, loc_lbl, reset));
                 }
             }
 
             // Suggestion
             if let Some(suggestion) = &self.suggestion {
+                let loc_sugg = crate::i18n::localize_diagnostic(lang, suggestion);
                 out.push_str(&format!(" {} {}|{}\n", padding, blue, reset));
-                out.push_str(&format!(" {} {}={} {}help{}: {}\n",
-                    padding, blue, reset, bold, reset, suggestion));
+                out.push_str(&format!(" {} {}={} {}{}{}: {}\n",
+                    padding, blue, reset, bold, help_label, reset, loc_sugg));
             }
         }
 

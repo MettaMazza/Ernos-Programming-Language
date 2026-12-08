@@ -7,8 +7,14 @@
       "native_name": "English",
       "script": "latin",
       "cased": true,
-      "aliases": ["en", "eng", "english"],
-      "header_prefixes": ["language"],
+      "aliases": [
+        "en",
+        "eng",
+        "english"
+      ],
+      "header_prefixes": [
+        "language"
+      ],
       "default_header": "",
       "period": ".",
       "comma": ", ",
@@ -124,7 +130,8 @@
         "type_list": "List",
         "article_a": "a",
         "article_an": "an",
-        "use_english_articles": true
+        "use_english_articles": true,
+        "private": "Private"
       }
     },
     {
@@ -133,172 +140,813 @@
       "native_name": "Español",
       "script": "latin",
       "cased": true,
-      "aliases": ["es", "spa", "spanish", "espanol", "español", "castellano"],
-      "header_prefixes": ["idioma", "lenguaje", "language"],
+      "aliases": [
+        "es",
+        "spa",
+        "spanish",
+        "espanol",
+        "español",
+        "castellano"
+      ],
+      "header_prefixes": [
+        "idioma",
+        "lenguaje",
+        "language"
+      ],
       "default_header": "Idioma: español.",
       "period": ".",
       "comma": ", ",
       "rules": [
-        ["sino si", "Otherwise if", "stmt"],
-        ["sino", "Otherwise", "stmt"],
-        ["de lo contrario si", "Otherwise if", "stmt"],
-        ["de lo contrario", "Otherwise", "stmt"],
-        ["para empezar", "To start", "stmt"],
-        ["para cada", "For each", "stmt"],
-        ["por cada", "For each", "stmt"],
-        ["repetir mientras", "Repeat while", "stmt"],
-        ["cambiar el primer elemento de", "Change the first item of", "stmt"],
-        ["cambiar elemento", "Change item", "stmt"],
-        ["quitar el último elemento de", "Remove the last item from", "stmt"],
-        ["quitar el ultimo elemento de", "Remove the last item from", "stmt"],
-        ["quitar el elemento", "Remove the item", "stmt"],
-        ["quitar elemento", "Remove the item", "stmt"],
-        ["definir rasgo", "define trait", "stmt"],
-        ["definir externo", "external define", "stmt"],
-        ["asíncrono para", "Async To", "stmt"],
-        ["asincrono para", "Async To", "stmt"],
-        ["asíncrono definir", "async define", "stmt"],
-        ["asincrono definir", "async define", "stmt"],
-        ["definir", "define", "stmt"],
-        ["implementar", "implement", "stmt"],
-        ["estructura", "A", "stmt"],
-        ["opción", "A", "stmt"],
-        ["opcion", "A", "stmt"],
-        ["un", "A", "stmt"],
-        ["una", "A", "stmt"],
-        ["usar", "Use", "stmt"],
-        ["importar", "Use", "stmt"],
-        ["para", "To", "stmt"],
-        ["sea", "Let", "stmt"],
-        ["dejar", "Let", "stmt"],
-        ["establecer", "Let", "stmt"],
-        ["cambiar", "Change", "stmt"],
-        ["aumentar", "Increase", "stmt"],
-        ["incrementar", "Increase", "stmt"],
-        ["disminuir", "Decrease", "stmt"],
-        ["reducir", "Decrease", "stmt"],
-        ["decir", "Say", "stmt"],
-        ["mostrar", "Say", "stmt"],
-        ["imprimir", "Say", "stmt"],
-        ["devolver", "Give back", "stmt"],
-        ["retornar", "Give back", "stmt"],
-        ["si", "If", "stmt"],
-        ["repetir", "Repeat", "stmt"],
-        ["detener", "Stop", "stmt"],
-        ["romper", "Stop", "stmt"],
-        ["saltar", "Skip", "stmt"],
-        ["continuar", "Skip", "stmt"],
-        ["verificar", "Check", "stmt"],
-        ["comprobar", "Check", "stmt"],
-        ["cuando", "When", "stmt"],
-        ["agregar", "Append", "stmt"],
-        ["añadir", "Append", "stmt"],
-        ["escribir", "Write", "stmt"],
-        ["pedir", "Ask", "stmt"],
-        ["lanzar", "Spawn", "stmt"],
-        ["enviar", "Send", "stmt"],
-        ["fin", "Done", "stmt"],
-        ["terminar", "Done", "stmt"],
-        ["hecho", "Done", "stmt"],
-
-        ["es menor o igual que", "is at most", "infix"],
-        ["es mayor o igual que", "is at least", "infix"],
-        ["es diferente de", "is not", "infix"],
-        ["no es igual a", "is not", "infix"],
-        ["es divisible por", "is divisible by", "infix"],
-        ["es menor que", "is less than", "infix"],
-        ["es mayor que", "is greater than", "infix"],
-        ["es a lo sumo", "is at most", "infix"],
-        ["es al menos", "is at least", "infix"],
-        ["es igual a", "equals", "infix"],
-        ["no está vacío", "is not empty", "infix"],
-        ["no esta vacio", "is not empty", "infix"],
-        ["no está vacía", "is not empty", "infix"],
-        ["no esta vacia", "is not empty", "infix"],
-        ["está vacío", "is empty", "infix"],
-        ["esta vacio", "is empty", "infix"],
-        ["está vacía", "is empty", "infix"],
-        ["esta vacia", "is empty", "infix"],
-        ["es positivo", "is positive", "infix"],
-        ["es negativo", "is negative", "infix"],
-        ["es par", "is even", "infix"],
-        ["es impar", "is odd", "infix"],
-        ["es cero", "is zero", "infix"],
-        ["no es", "is not", "infix"],
-        ["puede ser", "can be", "infix"],
-        ["unido con", "joined with", "infix"],
-        ["al archivo", "to the file", "infix"],
-        ["y también", "and also", "infix"],
-        ["y tambien", "and also", "infix"],
-        ["o bien", "or else", "infix"],
-        ["igual a", "be", "infix"],
-        ["multiplicado por", "multiplied by", "infix"],
-        ["dividido por", "divided by", "infix"],
-        ["contiene", "contains", "infix"],
-        ["devolviendo", "returning", "infix"],
-        ["retornando", "returning", "infix"],
-        ["tiene", "has", "infix"],
-        ["sobre", "on", "infix"],
-        ["desde", "from", "infix"],
-        ["hacia", "to", "infix"],
-        ["para", "for", "infix"],
-        ["como", "as", "infix"],
-        ["con", "with", "infix"],
-        ["por", "by", "infix"],
-        ["módulo", "modulo", "infix"],
-        ["modulo", "modulo", "infix"],
-        ["más", "plus", "infix"],
-        ["menos", "minus", "infix"],
-        ["veces", "times", "infix"],
-        ["en", "in", "infix"],
-        ["de", "of", "infix"],
-        ["es", "is", "infix"],
-        ["a", "to", "infix"],
-        ["y", "and", "infix"],
-        ["o", "or", "infix"],
-
-        ["el primer elemento de", "the first item of", "prefix"],
-        ["el último elemento de", "the last item of", "prefix"],
-        ["el ultimo elemento de", "the last item of", "prefix"],
-        ["el elemento", "the item", "prefix"],
-        ["la longitud de", "the length of", "prefix"],
-        ["en mayúsculas de", "the uppercase of", "prefix"],
-        ["en mayusculas de", "the uppercase of", "prefix"],
-        ["en minúsculas de", "the lowercase of", "prefix"],
-        ["en minusculas de", "the lowercase of", "prefix"],
-        ["sin espacios de", "the trimmed of", "prefix"],
-        ["leer el archivo", "read the file", "prefix"],
-        ["una lista vacía", "an empty list", "prefix"],
-        ["una lista vacia", "an empty list", "prefix"],
-        ["un mapa vacío", "an empty map", "prefix"],
-        ["un mapa vacio", "an empty map", "prefix"],
-        ["un nuevo", "a new", "prefix"],
-        ["una nueva", "a new", "prefix"],
-        ["recibir de", "receive from", "prefix"],
-        ["prestar", "borrow", "prefix"],
-        ["esperar", "await", "prefix"],
-        ["intentar", "try", "prefix"],
-        ["dado", "given", "prefix"],
-        ["pedir", "ask", "prefix"],
-        ["no", "not", "prefix"],
-
-        ["mi", "my", "my_prefix"],
-        ["mí", "me", "any"],
-        ["canal", "channel", "any"],
-        ["rango", "range", "any"],
-        ["verdadero", "yes", "any"],
-        ["sí", "yes", "any"],
-        ["falso", "no", "any"],
-
-        ["Número", "Number", "type"],
-        ["Numero", "Number", "type"],
-        ["Entero", "Number", "type"],
-        ["Decimal", "Decimal", "type"],
-        ["Texto", "Text", "type"],
-        ["Cadena", "Text", "type"],
-        ["Bandera", "Flag", "type"],
-        ["Booleano", "Flag", "type"],
-        ["Lista", "List", "type"]
+        [
+          "sino si",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "sino",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "de lo contrario si",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "de lo contrario",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "para empezar",
+          "To start",
+          "stmt"
+        ],
+        [
+          "para cada",
+          "For each",
+          "stmt"
+        ],
+        [
+          "por cada",
+          "For each",
+          "stmt"
+        ],
+        [
+          "repetir mientras",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "cambiar el primer elemento de",
+          "Change the first item of",
+          "stmt"
+        ],
+        [
+          "cambiar elemento",
+          "Change item",
+          "stmt"
+        ],
+        [
+          "quitar el último elemento de",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "quitar el ultimo elemento de",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "quitar el elemento",
+          "Remove the item",
+          "stmt"
+        ],
+        [
+          "quitar elemento",
+          "Remove the item",
+          "stmt"
+        ],
+        [
+          "definir rasgo",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "definir externo",
+          "external define",
+          "stmt"
+        ],
+        [
+          "asíncrono para",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "asincrono para",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "asíncrono definir",
+          "async define",
+          "stmt"
+        ],
+        [
+          "asincrono definir",
+          "async define",
+          "stmt"
+        ],
+        [
+          "definir",
+          "define",
+          "stmt"
+        ],
+        [
+          "implementar",
+          "implement",
+          "stmt"
+        ],
+        [
+          "estructura",
+          "A",
+          "stmt"
+        ],
+        [
+          "opción",
+          "A",
+          "stmt"
+        ],
+        [
+          "opcion",
+          "A",
+          "stmt"
+        ],
+        [
+          "un",
+          "A",
+          "stmt"
+        ],
+        [
+          "una",
+          "A",
+          "stmt"
+        ],
+        [
+          "usar",
+          "Use",
+          "stmt"
+        ],
+        [
+          "importar",
+          "Use",
+          "stmt"
+        ],
+        [
+          "para",
+          "To",
+          "stmt"
+        ],
+        [
+          "sea",
+          "Let",
+          "stmt"
+        ],
+        [
+          "dejar",
+          "Let",
+          "stmt"
+        ],
+        [
+          "establecer",
+          "Let",
+          "stmt"
+        ],
+        [
+          "cambiar",
+          "Change",
+          "stmt"
+        ],
+        [
+          "aumentar",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "incrementar",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "disminuir",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "reducir",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "decir",
+          "Say",
+          "stmt"
+        ],
+        [
+          "mostrar",
+          "Say",
+          "stmt"
+        ],
+        [
+          "imprimir",
+          "Say",
+          "stmt"
+        ],
+        [
+          "devolver",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "retornar",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "si",
+          "If",
+          "stmt"
+        ],
+        [
+          "repetir",
+          "Repeat",
+          "stmt"
+        ],
+        [
+          "detener",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "romper",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "saltar",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "continuar",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "verificar",
+          "Check",
+          "stmt"
+        ],
+        [
+          "comprobar",
+          "Check",
+          "stmt"
+        ],
+        [
+          "cuando",
+          "When",
+          "stmt"
+        ],
+        [
+          "agregar",
+          "Append",
+          "stmt"
+        ],
+        [
+          "añadir",
+          "Append",
+          "stmt"
+        ],
+        [
+          "escribir",
+          "Write",
+          "stmt"
+        ],
+        [
+          "pedir",
+          "Ask",
+          "stmt"
+        ],
+        [
+          "lanzar",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "enviar",
+          "Send",
+          "stmt"
+        ],
+        [
+          "fin",
+          "Done",
+          "stmt"
+        ],
+        [
+          "terminar",
+          "Done",
+          "stmt"
+        ],
+        [
+          "hecho",
+          "Done",
+          "stmt"
+        ],
+        [
+          "es menor o igual que",
+          "is at most",
+          "infix"
+        ],
+        [
+          "es mayor o igual que",
+          "is at least",
+          "infix"
+        ],
+        [
+          "es diferente de",
+          "is not",
+          "infix"
+        ],
+        [
+          "no es igual a",
+          "is not",
+          "infix"
+        ],
+        [
+          "es divisible por",
+          "is divisible by",
+          "infix"
+        ],
+        [
+          "es menor que",
+          "is less than",
+          "infix"
+        ],
+        [
+          "es mayor que",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "es a lo sumo",
+          "is at most",
+          "infix"
+        ],
+        [
+          "es al menos",
+          "is at least",
+          "infix"
+        ],
+        [
+          "es igual a",
+          "equals",
+          "infix"
+        ],
+        [
+          "no está vacío",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "no esta vacio",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "no está vacía",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "no esta vacia",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "está vacío",
+          "is empty",
+          "infix"
+        ],
+        [
+          "esta vacio",
+          "is empty",
+          "infix"
+        ],
+        [
+          "está vacía",
+          "is empty",
+          "infix"
+        ],
+        [
+          "esta vacia",
+          "is empty",
+          "infix"
+        ],
+        [
+          "es positivo",
+          "is positive",
+          "infix"
+        ],
+        [
+          "es negativo",
+          "is negative",
+          "infix"
+        ],
+        [
+          "es par",
+          "is even",
+          "infix"
+        ],
+        [
+          "es impar",
+          "is odd",
+          "infix"
+        ],
+        [
+          "es cero",
+          "is zero",
+          "infix"
+        ],
+        [
+          "no es",
+          "is not",
+          "infix"
+        ],
+        [
+          "puede ser",
+          "can be",
+          "infix"
+        ],
+        [
+          "unido con",
+          "joined with",
+          "infix"
+        ],
+        [
+          "al archivo",
+          "to the file",
+          "infix"
+        ],
+        [
+          "y también",
+          "and also",
+          "infix"
+        ],
+        [
+          "y tambien",
+          "and also",
+          "infix"
+        ],
+        [
+          "o bien",
+          "or else",
+          "infix"
+        ],
+        [
+          "igual a",
+          "be",
+          "infix"
+        ],
+        [
+          "multiplicado por",
+          "multiplied by",
+          "infix"
+        ],
+        [
+          "dividido por",
+          "divided by",
+          "infix"
+        ],
+        [
+          "contiene",
+          "contains",
+          "infix"
+        ],
+        [
+          "devolviendo",
+          "returning",
+          "infix"
+        ],
+        [
+          "retornando",
+          "returning",
+          "infix"
+        ],
+        [
+          "tiene",
+          "has",
+          "infix"
+        ],
+        [
+          "sobre",
+          "on",
+          "infix"
+        ],
+        [
+          "desde",
+          "from",
+          "infix"
+        ],
+        [
+          "hacia",
+          "to",
+          "infix"
+        ],
+        [
+          "para",
+          "for",
+          "infix"
+        ],
+        [
+          "como",
+          "as",
+          "infix"
+        ],
+        [
+          "con",
+          "with",
+          "infix"
+        ],
+        [
+          "por",
+          "by",
+          "infix"
+        ],
+        [
+          "módulo",
+          "modulo",
+          "infix"
+        ],
+        [
+          "modulo",
+          "modulo",
+          "infix"
+        ],
+        [
+          "más",
+          "plus",
+          "infix"
+        ],
+        [
+          "menos",
+          "minus",
+          "infix"
+        ],
+        [
+          "veces",
+          "times",
+          "infix"
+        ],
+        [
+          "en",
+          "in",
+          "infix"
+        ],
+        [
+          "de",
+          "of",
+          "infix"
+        ],
+        [
+          "es",
+          "is",
+          "infix"
+        ],
+        [
+          "a",
+          "to",
+          "infix"
+        ],
+        [
+          "y",
+          "and",
+          "infix"
+        ],
+        [
+          "o",
+          "or",
+          "infix"
+        ],
+        [
+          "el primer elemento de",
+          "the first item of",
+          "prefix"
+        ],
+        [
+          "el último elemento de",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "el ultimo elemento de",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "el elemento",
+          "the item",
+          "prefix"
+        ],
+        [
+          "la longitud de",
+          "the length of",
+          "prefix"
+        ],
+        [
+          "en mayúsculas de",
+          "the uppercase of",
+          "prefix"
+        ],
+        [
+          "en mayusculas de",
+          "the uppercase of",
+          "prefix"
+        ],
+        [
+          "en minúsculas de",
+          "the lowercase of",
+          "prefix"
+        ],
+        [
+          "en minusculas de",
+          "the lowercase of",
+          "prefix"
+        ],
+        [
+          "sin espacios de",
+          "the trimmed of",
+          "prefix"
+        ],
+        [
+          "leer el archivo",
+          "read the file",
+          "prefix"
+        ],
+        [
+          "una lista vacía",
+          "an empty list",
+          "prefix"
+        ],
+        [
+          "una lista vacia",
+          "an empty list",
+          "prefix"
+        ],
+        [
+          "un mapa vacío",
+          "an empty map",
+          "prefix"
+        ],
+        [
+          "un mapa vacio",
+          "an empty map",
+          "prefix"
+        ],
+        [
+          "un nuevo",
+          "a new",
+          "prefix"
+        ],
+        [
+          "una nueva",
+          "a new",
+          "prefix"
+        ],
+        [
+          "recibir de",
+          "receive from",
+          "prefix"
+        ],
+        [
+          "prestar",
+          "borrow",
+          "prefix"
+        ],
+        [
+          "esperar",
+          "await",
+          "prefix"
+        ],
+        [
+          "intentar",
+          "try",
+          "prefix"
+        ],
+        [
+          "dado",
+          "given",
+          "prefix"
+        ],
+        [
+          "pedir",
+          "ask",
+          "prefix"
+        ],
+        [
+          "no",
+          "not",
+          "prefix"
+        ],
+        [
+          "mi",
+          "my",
+          "my_prefix"
+        ],
+        [
+          "mí",
+          "me",
+          "any"
+        ],
+        [
+          "canal",
+          "channel",
+          "any"
+        ],
+        [
+          "rango",
+          "range",
+          "any"
+        ],
+        [
+          "verdadero",
+          "yes",
+          "any"
+        ],
+        [
+          "sí",
+          "yes",
+          "any"
+        ],
+        [
+          "falso",
+          "no",
+          "any"
+        ],
+        [
+          "Número",
+          "Number",
+          "type"
+        ],
+        [
+          "Numero",
+          "Number",
+          "type"
+        ],
+        [
+          "Entero",
+          "Number",
+          "type"
+        ],
+        [
+          "Decimal",
+          "Decimal",
+          "type"
+        ],
+        [
+          "Texto",
+          "Text",
+          "type"
+        ],
+        [
+          "Cadena",
+          "Text",
+          "type"
+        ],
+        [
+          "Bandera",
+          "Flag",
+          "type"
+        ],
+        [
+          "Booleano",
+          "Flag",
+          "type"
+        ],
+        [
+          "Lista",
+          "List",
+          "type"
+        ],
+        [
+          "privado",
+          "private",
+          "stmt"
+        ],
+        [
+          "privada",
+          "private",
+          "stmt"
+        ]
       ],
       "emit": {
         "use": "Usar",
@@ -411,7 +1059,8 @@
         "type_list": "Lista",
         "article_a": "",
         "article_an": "",
-        "use_english_articles": false
+        "use_english_articles": false,
+        "private": "Privado"
       }
     },
     {
@@ -420,144 +1069,676 @@
       "native_name": "中文",
       "script": "han",
       "cased": false,
-      "aliases": ["zh", "zho", "cn", "chinese", "mandarin", "中文", "汉语", "漢語", "简体中文"],
-      "header_prefixes": ["语言", "語言", "language"],
+      "aliases": [
+        "zh",
+        "zho",
+        "cn",
+        "chinese",
+        "mandarin",
+        "中文",
+        "汉语",
+        "漢語",
+        "简体中文"
+      ],
+      "header_prefixes": [
+        "语言",
+        "語言",
+        "language"
+      ],
       "default_header": "语言: 中文。",
       "period": "。",
       "comma": "，",
       "rules": [
-        ["否则如果", "Otherwise if", "stmt"],
-        ["否则", "Otherwise", "stmt"],
-        ["重复 当", "Repeat while", "stmt"],
-        ["循环 当", "Repeat while", "stmt"],
-        ["更改 首项 自", "Change the first item of", "stmt"],
-        ["更改 项", "Change item", "stmt"],
-        ["移除 末项 自", "Remove the last item from", "stmt"],
-        ["移除 项", "Remove the item", "stmt"],
-        ["定义 特征", "define trait", "stmt"],
-        ["外部 定义", "external define", "stmt"],
-        ["异步 定义", "Async To", "stmt"],
-        ["开始", "To start", "stmt"],
-        ["结构", "A", "stmt"],
-        ["选项", "A", "stmt"],
-        ["使用", "Use", "stmt"],
-        ["导入", "Use", "stmt"],
-        ["定义", "To", "stmt"],
-        ["实现", "implement", "stmt"],
-        ["设", "Let", "stmt"],
-        ["令", "Let", "stmt"],
-        ["更改", "Change", "stmt"],
-        ["修改", "Change", "stmt"],
-        ["增加", "Increase", "stmt"],
-        ["减少", "Decrease", "stmt"],
-        ["显示", "Say", "stmt"],
-        ["打印", "Say", "stmt"],
-        ["输出", "Say", "stmt"],
-        ["说", "Say", "stmt"],
-        ["返回", "Give back", "stmt"],
-        ["如果", "If", "stmt"],
-        ["若", "If", "stmt"],
-        ["重复", "Repeat", "stmt"],
-        ["遍历", "For each", "stmt"],
-        ["对于每个", "For each", "stmt"],
-        ["停止", "Stop", "stmt"],
-        ["跳出", "Stop", "stmt"],
-        ["跳过", "Skip", "stmt"],
-        ["继续", "Skip", "stmt"],
-        ["检查", "Check", "stmt"],
-        ["匹配", "Check", "stmt"],
-        ["当为", "When", "stmt"],
-        ["添加", "Append", "stmt"],
-        ["写入", "Write", "stmt"],
-        ["让", "Ask", "stmt"],
-        ["启动", "Spawn", "stmt"],
-        ["发送", "Send", "stmt"],
-        ["结束", "Done", "stmt"],
-        ["完成", "Done", "stmt"],
-
-        ["小于等于", "is at most", "infix"],
-        ["大于等于", "is at least", "infix"],
-        ["不等于", "is not", "infix"],
-        ["不是", "is not", "infix"],
-        ["小于", "is less than", "infix"],
-        ["大于", "is greater than", "infix"],
-        ["至多", "is at most", "infix"],
-        ["至少", "is at least", "infix"],
-        ["等于", "equals", "infix"],
-        ["可整除", "is divisible by", "infix"],
-        ["不为空", "is not empty", "infix"],
-        ["为空", "is empty", "infix"],
-        ["是偶数", "is even", "infix"],
-        ["是奇数", "is odd", "infix"],
-        ["是正数", "is positive", "infix"],
-        ["是负数", "is negative", "infix"],
-        ["为零", "is zero", "infix"],
-        ["可以是", "can be", "infix"],
-        ["连接", "joined with", "infix"],
-        ["包含", "contains", "infix"],
-        ["到文件", "to the file", "infix"],
-        ["并且", "and also", "infix"],
-        ["或者", "or else", "infix"],
-        ["返回", "returning", "infix"],
-        ["拥有", "has", "infix"],
-        ["含有", "has", "infix"],
-        ["于类型", "on", "infix"],
-        ["针对", "for", "infix"],
-        ["作为", "as", "infix"],
-        ["参数", "with", "infix"],
-        ["带", "with", "infix"],
-        ["执行", "to", "infix"],
-        ["加", "plus", "infix"],
-        ["减", "minus", "infix"],
-        ["乘以", "multiplied by", "infix"],
-        ["除以", "divided by", "infix"],
-        ["取余", "modulo", "infix"],
-        ["次", "times", "infix"],
-        ["按", "by", "infix"],
-        ["自", "from", "infix"],
-        ["属于", "of", "infix"],
-        ["到", "to", "infix"],
-        ["在", "in", "infix"],
-        ["为", "be", "infix"],
-        ["是", "is", "infix"],
-        ["和", "and", "infix"],
-        ["与", "and", "infix"],
-        ["或", "or", "infix"],
-        ["的", "'s", "possessive"],
-
-        ["首项", "the first item of", "prefix"],
-        ["末项", "the last item of", "prefix"],
-        ["第项", "the item", "prefix"],
-        ["长度", "the length of", "prefix"],
-        ["大写", "the uppercase of", "prefix"],
-        ["小写", "the lowercase of", "prefix"],
-        ["修剪", "the trimmed of", "prefix"],
-        ["读取文件", "read the file", "prefix"],
-        ["空列表", "an empty list", "prefix"],
-        ["空映射", "an empty map", "prefix"],
-        ["新建", "a new", "prefix"],
-        ["接收自", "receive from", "prefix"],
-        ["借用", "borrow", "prefix"],
-        ["等待", "await", "prefix"],
-        ["尝试", "try", "prefix"],
-        ["给定", "given", "prefix"],
-        ["让", "ask", "prefix"],
-        ["非", "not", "prefix"],
-
-        ["我的", "my", "my_prefix"],
-        ["我", "me", "any"],
-        ["通道", "channel", "any"],
-        ["范围", "range", "any"],
-        ["真", "yes", "any"],
-        ["假", "no", "any"],
-
-        ["整数", "Number", "type"],
-        ["数字", "Number", "type"],
-        ["小数", "Decimal", "type"],
-        ["文本", "Text", "type"],
-        ["布尔", "Flag", "type"],
-        ["标志", "Flag", "type"],
-        ["列表", "List", "type"]
+        [
+          "否则如果",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "否则",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "重复 当",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "循环 当",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "更改 首项 自",
+          "Change the first item of",
+          "stmt"
+        ],
+        [
+          "更改 项",
+          "Change item",
+          "stmt"
+        ],
+        [
+          "移除 末项 自",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "移除 项",
+          "Remove the item",
+          "stmt"
+        ],
+        [
+          "定义 特征",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "外部 定义",
+          "external define",
+          "stmt"
+        ],
+        [
+          "异步 定义",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "开始",
+          "To start",
+          "stmt"
+        ],
+        [
+          "结构",
+          "A",
+          "stmt"
+        ],
+        [
+          "选项",
+          "A",
+          "stmt"
+        ],
+        [
+          "使用",
+          "Use",
+          "stmt"
+        ],
+        [
+          "导入",
+          "Use",
+          "stmt"
+        ],
+        [
+          "定义",
+          "To",
+          "stmt"
+        ],
+        [
+          "实现",
+          "implement",
+          "stmt"
+        ],
+        [
+          "设",
+          "Let",
+          "stmt"
+        ],
+        [
+          "令",
+          "Let",
+          "stmt"
+        ],
+        [
+          "更改",
+          "Change",
+          "stmt"
+        ],
+        [
+          "修改",
+          "Change",
+          "stmt"
+        ],
+        [
+          "增加",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "减少",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "显示",
+          "Say",
+          "stmt"
+        ],
+        [
+          "打印",
+          "Say",
+          "stmt"
+        ],
+        [
+          "输出",
+          "Say",
+          "stmt"
+        ],
+        [
+          "说",
+          "Say",
+          "stmt"
+        ],
+        [
+          "返回",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "如果",
+          "If",
+          "stmt"
+        ],
+        [
+          "若",
+          "If",
+          "stmt"
+        ],
+        [
+          "重复",
+          "Repeat",
+          "stmt"
+        ],
+        [
+          "遍历",
+          "For each",
+          "stmt"
+        ],
+        [
+          "对于每个",
+          "For each",
+          "stmt"
+        ],
+        [
+          "停止",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "跳出",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "跳过",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "继续",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "检查",
+          "Check",
+          "stmt"
+        ],
+        [
+          "匹配",
+          "Check",
+          "stmt"
+        ],
+        [
+          "当为",
+          "When",
+          "stmt"
+        ],
+        [
+          "添加",
+          "Append",
+          "stmt"
+        ],
+        [
+          "写入",
+          "Write",
+          "stmt"
+        ],
+        [
+          "让",
+          "Ask",
+          "stmt"
+        ],
+        [
+          "启动",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "发送",
+          "Send",
+          "stmt"
+        ],
+        [
+          "结束",
+          "Done",
+          "stmt"
+        ],
+        [
+          "完成",
+          "Done",
+          "stmt"
+        ],
+        [
+          "小于等于",
+          "is at most",
+          "infix"
+        ],
+        [
+          "大于等于",
+          "is at least",
+          "infix"
+        ],
+        [
+          "不等于",
+          "is not",
+          "infix"
+        ],
+        [
+          "不是",
+          "is not",
+          "infix"
+        ],
+        [
+          "小于",
+          "is less than",
+          "infix"
+        ],
+        [
+          "大于",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "至多",
+          "is at most",
+          "infix"
+        ],
+        [
+          "至少",
+          "is at least",
+          "infix"
+        ],
+        [
+          "等于",
+          "equals",
+          "infix"
+        ],
+        [
+          "可整除",
+          "is divisible by",
+          "infix"
+        ],
+        [
+          "不为空",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "为空",
+          "is empty",
+          "infix"
+        ],
+        [
+          "是偶数",
+          "is even",
+          "infix"
+        ],
+        [
+          "是奇数",
+          "is odd",
+          "infix"
+        ],
+        [
+          "是正数",
+          "is positive",
+          "infix"
+        ],
+        [
+          "是负数",
+          "is negative",
+          "infix"
+        ],
+        [
+          "为零",
+          "is zero",
+          "infix"
+        ],
+        [
+          "可以是",
+          "can be",
+          "infix"
+        ],
+        [
+          "连接",
+          "joined with",
+          "infix"
+        ],
+        [
+          "包含",
+          "contains",
+          "infix"
+        ],
+        [
+          "到文件",
+          "to the file",
+          "infix"
+        ],
+        [
+          "并且",
+          "and also",
+          "infix"
+        ],
+        [
+          "或者",
+          "or else",
+          "infix"
+        ],
+        [
+          "返回",
+          "returning",
+          "infix"
+        ],
+        [
+          "拥有",
+          "has",
+          "infix"
+        ],
+        [
+          "含有",
+          "has",
+          "infix"
+        ],
+        [
+          "于类型",
+          "on",
+          "infix"
+        ],
+        [
+          "针对",
+          "for",
+          "infix"
+        ],
+        [
+          "作为",
+          "as",
+          "infix"
+        ],
+        [
+          "参数",
+          "with",
+          "infix"
+        ],
+        [
+          "带",
+          "with",
+          "infix"
+        ],
+        [
+          "执行",
+          "to",
+          "infix"
+        ],
+        [
+          "加",
+          "plus",
+          "infix"
+        ],
+        [
+          "减",
+          "minus",
+          "infix"
+        ],
+        [
+          "乘以",
+          "multiplied by",
+          "infix"
+        ],
+        [
+          "除以",
+          "divided by",
+          "infix"
+        ],
+        [
+          "取余",
+          "modulo",
+          "infix"
+        ],
+        [
+          "次",
+          "times",
+          "infix"
+        ],
+        [
+          "按",
+          "by",
+          "infix"
+        ],
+        [
+          "自",
+          "from",
+          "infix"
+        ],
+        [
+          "属于",
+          "of",
+          "infix"
+        ],
+        [
+          "到",
+          "to",
+          "infix"
+        ],
+        [
+          "在",
+          "in",
+          "infix"
+        ],
+        [
+          "为",
+          "be",
+          "infix"
+        ],
+        [
+          "是",
+          "is",
+          "infix"
+        ],
+        [
+          "和",
+          "and",
+          "infix"
+        ],
+        [
+          "与",
+          "and",
+          "infix"
+        ],
+        [
+          "或",
+          "or",
+          "infix"
+        ],
+        [
+          "的",
+          "'s",
+          "possessive"
+        ],
+        [
+          "首项",
+          "the first item of",
+          "prefix"
+        ],
+        [
+          "末项",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "第项",
+          "the item",
+          "prefix"
+        ],
+        [
+          "长度",
+          "the length of",
+          "prefix"
+        ],
+        [
+          "大写",
+          "the uppercase of",
+          "prefix"
+        ],
+        [
+          "小写",
+          "the lowercase of",
+          "prefix"
+        ],
+        [
+          "修剪",
+          "the trimmed of",
+          "prefix"
+        ],
+        [
+          "读取文件",
+          "read the file",
+          "prefix"
+        ],
+        [
+          "空列表",
+          "an empty list",
+          "prefix"
+        ],
+        [
+          "空映射",
+          "an empty map",
+          "prefix"
+        ],
+        [
+          "新建",
+          "a new",
+          "prefix"
+        ],
+        [
+          "接收自",
+          "receive from",
+          "prefix"
+        ],
+        [
+          "借用",
+          "borrow",
+          "prefix"
+        ],
+        [
+          "等待",
+          "await",
+          "prefix"
+        ],
+        [
+          "尝试",
+          "try",
+          "prefix"
+        ],
+        [
+          "给定",
+          "given",
+          "prefix"
+        ],
+        [
+          "让",
+          "ask",
+          "prefix"
+        ],
+        [
+          "非",
+          "not",
+          "prefix"
+        ],
+        [
+          "我的",
+          "my",
+          "my_prefix"
+        ],
+        [
+          "我",
+          "me",
+          "any"
+        ],
+        [
+          "通道",
+          "channel",
+          "any"
+        ],
+        [
+          "范围",
+          "range",
+          "any"
+        ],
+        [
+          "真",
+          "yes",
+          "any"
+        ],
+        [
+          "假",
+          "no",
+          "any"
+        ],
+        [
+          "整数",
+          "Number",
+          "type"
+        ],
+        [
+          "数字",
+          "Number",
+          "type"
+        ],
+        [
+          "小数",
+          "Decimal",
+          "type"
+        ],
+        [
+          "文本",
+          "Text",
+          "type"
+        ],
+        [
+          "布尔",
+          "Flag",
+          "type"
+        ],
+        [
+          "标志",
+          "Flag",
+          "type"
+        ],
+        [
+          "列表",
+          "List",
+          "type"
+        ],
+        [
+          "私有",
+          "private",
+          "stmt"
+        ],
+        [
+          "私密",
+          "private",
+          "stmt"
+        ]
       ],
       "emit": {
         "use": "使用",
@@ -670,7 +1851,8 @@
         "type_list": "列表",
         "article_a": "",
         "article_an": "",
-        "use_english_articles": false
+        "use_english_articles": false,
+        "private": "私有"
       }
     },
     {
@@ -679,136 +1861,626 @@
       "native_name": "हिन्दी",
       "script": "devanagari",
       "cased": false,
-      "aliases": ["hi", "hin", "hindi", "हिंदी", "हिन्दी"],
-      "header_prefixes": ["भाषा", "language"],
+      "aliases": [
+        "hi",
+        "hin",
+        "hindi",
+        "हिंदी",
+        "हिन्दी"
+      ],
+      "header_prefixes": [
+        "भाषा",
+        "language"
+      ],
       "default_header": "भाषा: हिंदी।",
       "period": "।",
       "comma": ", ",
       "rules": [
-        ["वरना यदि", "Otherwise if", "stmt"],
-        ["अन्यथा यदि", "Otherwise if", "stmt"],
-        ["वरना", "Otherwise", "stmt"],
-        ["अन्यथा", "Otherwise", "stmt"],
-        ["दोहराओ जब तक", "Repeat while", "stmt"],
-        ["प्रत्येक के लिए", "For each", "stmt"],
-        ["हर एक के लिए", "For each", "stmt"],
-        ["पहला तत्व बदलो का", "Change the first item of", "stmt"],
-        ["तत्व बदलो", "Change item", "stmt"],
-        ["अंतिम तत्व हटाओ से", "Remove the last item from", "stmt"],
-        ["तत्व हटाओ", "Remove the item", "stmt"],
-        ["गुण परिभाषित करो", "define trait", "stmt"],
-        ["बाहरी परिभाषित करो", "external define", "stmt"],
-        ["असिंक परिभाषित करो", "Async To", "stmt"],
-        ["परिभाषित करो", "To", "stmt"],
-        ["शुरू करो", "To start", "stmt"],
-        ["मान लो", "Let", "stmt"],
-        ["वापस करो", "Give back", "stmt"],
-        ["लागू करो", "implement", "stmt"],
-        ["संरचना", "A", "stmt"],
-        ["विकल्प", "A", "stmt"],
-        ["उपयोग", "Use", "stmt"],
-        ["बनाओ", "To", "stmt"],
-        ["बदलो", "Change", "stmt"],
-        ["बढ़ाओ", "Increase", "stmt"],
-        ["घटाओ", "Decrease", "stmt"],
-        ["कहो", "Say", "stmt"],
-        ["दिखाओ", "Say", "stmt"],
-        ["छापो", "Say", "stmt"],
-        ["लौटाओ", "Give back", "stmt"],
-        ["यदि", "If", "stmt"],
-        ["अगर", "If", "stmt"],
-        ["दोहराओ", "Repeat", "stmt"],
-        ["रुको", "Stop", "stmt"],
-        ["छोड़ो", "Skip", "stmt"],
-        ["जांचो", "Check", "stmt"],
-        ["जाँचो", "Check", "stmt"],
-        ["जब", "When", "stmt"],
-        ["जोड़ो", "Append", "stmt"],
-        ["लिखो", "Write", "stmt"],
-        ["पूछो", "Ask", "stmt"],
-        ["चलाओ", "Spawn", "stmt"],
-        ["भेजो", "Send", "stmt"],
-        ["समाप्त", "Done", "stmt"],
-        ["खत्म", "Done", "stmt"],
-
-        ["कम या बराबर है", "is at most", "infix"],
-        ["अधिक या बराबर है", "is at least", "infix"],
-        ["बराबर नहीं है", "is not", "infix"],
-        ["विभाज्य है", "is divisible by", "infix"],
-        ["हो सकता है", "can be", "infix"],
-        ["के रूप में", "as", "infix"],
-        ["अधिक है", "is greater than", "infix"],
-        ["कम है", "is less than", "infix"],
-        ["अधिकतम है", "is at most", "infix"],
-        ["न्यूनतम है", "is at least", "infix"],
-        ["बराबर है", "equals", "infix"],
-        ["नहीं है", "is not", "infix"],
-        ["खाली नहीं है", "is not empty", "infix"],
-        ["खाली है", "is empty", "infix"],
-        ["सम है", "is even", "infix"],
-        ["विषम है", "is odd", "infix"],
-        ["धनात्मक है", "is positive", "infix"],
-        ["ऋणात्मक है", "is negative", "infix"],
-        ["शून्य है", "is zero", "infix"],
-        ["जुड़ा साथ", "joined with", "infix"],
-        ["में शामिल", "contains", "infix"],
-        ["फ़ाइल में", "to the file", "infix"],
-        ["फाइल में", "to the file", "infix"],
-        ["और भी", "and also", "infix"],
-        ["या फिर", "or else", "infix"],
-        ["गुणा", "multiplied by", "infix"],
-        ["भाग", "divided by", "infix"],
-        ["शेष", "modulo", "infix"],
-        ["धन", "plus", "infix"],
-        ["ऋण", "minus", "infix"],
-        ["बार", "times", "infix"],
-        ["लौटाए", "returning", "infix"],
-        ["रखता", "has", "infix"],
-        ["के लिए", "for", "infix"],
-        ["साथ", "with", "infix"],
-        ["पर", "on", "infix"],
-        ["से", "from", "infix"],
-        ["द्वारा", "by", "infix"],
-        ["को", "to", "infix"],
-        ["का", "of", "infix"],
-        ["में", "in", "infix"],
-        ["है", "is", "infix"],
-        ["बने", "be", "infix"],
-        ["और", "and", "infix"],
-        ["या", "or", "infix"],
-
-        ["पहला तत्व का", "the first item of", "prefix"],
-        ["अंतिम तत्व का", "the last item of", "prefix"],
-        ["तत्व", "the item", "prefix"],
-        ["लंबाई का", "the length of", "prefix"],
-        ["बड़े अक्षर का", "the uppercase of", "prefix"],
-        ["छोटे अक्षर का", "the lowercase of", "prefix"],
-        ["कटा हुआ का", "the trimmed of", "prefix"],
-        ["फ़ाइल पढ़ो", "read the file", "prefix"],
-        ["फाइल पढ़ो", "read the file", "prefix"],
-        ["खाली सूची", "an empty list", "prefix"],
-        ["खाली नक्शा", "an empty map", "prefix"],
-        ["नया", "a new", "prefix"],
-        ["प्राप्त करो से", "receive from", "prefix"],
-        ["उधार", "borrow", "prefix"],
-        ["प्रतीक्षा", "await", "prefix"],
-        ["प्रयास", "try", "prefix"],
-        ["दिया", "given", "prefix"],
-        ["पूछो", "ask", "prefix"],
-        ["नहीं", "not", "prefix"],
-
-        ["मेरा", "my", "my_prefix"],
-        ["मैं", "me", "any"],
-        ["चैनल", "channel", "any"],
-        ["सीमा", "range", "any"],
-        ["सत्य", "yes", "any"],
-        ["असत्य", "no", "any"],
-
-        ["संख्या", "Number", "type"],
-        ["दशमलव", "Decimal", "type"],
-        ["पाठ", "Text", "type"],
-        ["ध्वज", "Flag", "type"],
-        ["सूची", "List", "type"]
+        [
+          "वरना यदि",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "अन्यथा यदि",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "वरना",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "अन्यथा",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "दोहराओ जब तक",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "प्रत्येक के लिए",
+          "For each",
+          "stmt"
+        ],
+        [
+          "हर एक के लिए",
+          "For each",
+          "stmt"
+        ],
+        [
+          "पहला तत्व बदलो का",
+          "Change the first item of",
+          "stmt"
+        ],
+        [
+          "तत्व बदलो",
+          "Change item",
+          "stmt"
+        ],
+        [
+          "अंतिम तत्व हटाओ से",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "तत्व हटाओ",
+          "Remove the item",
+          "stmt"
+        ],
+        [
+          "गुण परिभाषित करो",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "बाहरी परिभाषित करो",
+          "external define",
+          "stmt"
+        ],
+        [
+          "असिंक परिभाषित करो",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "परिभाषित करो",
+          "To",
+          "stmt"
+        ],
+        [
+          "शुरू करो",
+          "To start",
+          "stmt"
+        ],
+        [
+          "मान लो",
+          "Let",
+          "stmt"
+        ],
+        [
+          "वापस करो",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "लागू करो",
+          "implement",
+          "stmt"
+        ],
+        [
+          "संरचना",
+          "A",
+          "stmt"
+        ],
+        [
+          "विकल्प",
+          "A",
+          "stmt"
+        ],
+        [
+          "उपयोग",
+          "Use",
+          "stmt"
+        ],
+        [
+          "बनाओ",
+          "To",
+          "stmt"
+        ],
+        [
+          "बदलो",
+          "Change",
+          "stmt"
+        ],
+        [
+          "बढ़ाओ",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "घटाओ",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "कहो",
+          "Say",
+          "stmt"
+        ],
+        [
+          "दिखाओ",
+          "Say",
+          "stmt"
+        ],
+        [
+          "छापो",
+          "Say",
+          "stmt"
+        ],
+        [
+          "लौटाओ",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "यदि",
+          "If",
+          "stmt"
+        ],
+        [
+          "अगर",
+          "If",
+          "stmt"
+        ],
+        [
+          "दोहराओ",
+          "Repeat",
+          "stmt"
+        ],
+        [
+          "रुको",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "छोड़ो",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "जांचो",
+          "Check",
+          "stmt"
+        ],
+        [
+          "जाँचो",
+          "Check",
+          "stmt"
+        ],
+        [
+          "जब",
+          "When",
+          "stmt"
+        ],
+        [
+          "जोड़ो",
+          "Append",
+          "stmt"
+        ],
+        [
+          "लिखो",
+          "Write",
+          "stmt"
+        ],
+        [
+          "पूछो",
+          "Ask",
+          "stmt"
+        ],
+        [
+          "चलाओ",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "भेजो",
+          "Send",
+          "stmt"
+        ],
+        [
+          "समाप्त",
+          "Done",
+          "stmt"
+        ],
+        [
+          "खत्म",
+          "Done",
+          "stmt"
+        ],
+        [
+          "कम या बराबर है",
+          "is at most",
+          "infix"
+        ],
+        [
+          "अधिक या बराबर है",
+          "is at least",
+          "infix"
+        ],
+        [
+          "बराबर नहीं है",
+          "is not",
+          "infix"
+        ],
+        [
+          "विभाज्य है",
+          "is divisible by",
+          "infix"
+        ],
+        [
+          "हो सकता है",
+          "can be",
+          "infix"
+        ],
+        [
+          "के रूप में",
+          "as",
+          "infix"
+        ],
+        [
+          "अधिक है",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "कम है",
+          "is less than",
+          "infix"
+        ],
+        [
+          "अधिकतम है",
+          "is at most",
+          "infix"
+        ],
+        [
+          "न्यूनतम है",
+          "is at least",
+          "infix"
+        ],
+        [
+          "बराबर है",
+          "equals",
+          "infix"
+        ],
+        [
+          "नहीं है",
+          "is not",
+          "infix"
+        ],
+        [
+          "खाली नहीं है",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "खाली है",
+          "is empty",
+          "infix"
+        ],
+        [
+          "सम है",
+          "is even",
+          "infix"
+        ],
+        [
+          "विषम है",
+          "is odd",
+          "infix"
+        ],
+        [
+          "धनात्मक है",
+          "is positive",
+          "infix"
+        ],
+        [
+          "ऋणात्मक है",
+          "is negative",
+          "infix"
+        ],
+        [
+          "शून्य है",
+          "is zero",
+          "infix"
+        ],
+        [
+          "जुड़ा साथ",
+          "joined with",
+          "infix"
+        ],
+        [
+          "में शामिल",
+          "contains",
+          "infix"
+        ],
+        [
+          "फ़ाइल में",
+          "to the file",
+          "infix"
+        ],
+        [
+          "फाइल में",
+          "to the file",
+          "infix"
+        ],
+        [
+          "और भी",
+          "and also",
+          "infix"
+        ],
+        [
+          "या फिर",
+          "or else",
+          "infix"
+        ],
+        [
+          "गुणा",
+          "multiplied by",
+          "infix"
+        ],
+        [
+          "भाग",
+          "divided by",
+          "infix"
+        ],
+        [
+          "शेष",
+          "modulo",
+          "infix"
+        ],
+        [
+          "धन",
+          "plus",
+          "infix"
+        ],
+        [
+          "ऋण",
+          "minus",
+          "infix"
+        ],
+        [
+          "बार",
+          "times",
+          "infix"
+        ],
+        [
+          "लौटाए",
+          "returning",
+          "infix"
+        ],
+        [
+          "रखता",
+          "has",
+          "infix"
+        ],
+        [
+          "के लिए",
+          "for",
+          "infix"
+        ],
+        [
+          "साथ",
+          "with",
+          "infix"
+        ],
+        [
+          "पर",
+          "on",
+          "infix"
+        ],
+        [
+          "से",
+          "from",
+          "infix"
+        ],
+        [
+          "द्वारा",
+          "by",
+          "infix"
+        ],
+        [
+          "को",
+          "to",
+          "infix"
+        ],
+        [
+          "का",
+          "of",
+          "infix"
+        ],
+        [
+          "में",
+          "in",
+          "infix"
+        ],
+        [
+          "है",
+          "is",
+          "infix"
+        ],
+        [
+          "बने",
+          "be",
+          "infix"
+        ],
+        [
+          "और",
+          "and",
+          "infix"
+        ],
+        [
+          "या",
+          "or",
+          "infix"
+        ],
+        [
+          "पहला तत्व का",
+          "the first item of",
+          "prefix"
+        ],
+        [
+          "अंतिम तत्व का",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "तत्व",
+          "the item",
+          "prefix"
+        ],
+        [
+          "लंबाई का",
+          "the length of",
+          "prefix"
+        ],
+        [
+          "बड़े अक्षर का",
+          "the uppercase of",
+          "prefix"
+        ],
+        [
+          "छोटे अक्षर का",
+          "the lowercase of",
+          "prefix"
+        ],
+        [
+          "कटा हुआ का",
+          "the trimmed of",
+          "prefix"
+        ],
+        [
+          "फ़ाइल पढ़ो",
+          "read the file",
+          "prefix"
+        ],
+        [
+          "फाइल पढ़ो",
+          "read the file",
+          "prefix"
+        ],
+        [
+          "खाली सूची",
+          "an empty list",
+          "prefix"
+        ],
+        [
+          "खाली नक्शा",
+          "an empty map",
+          "prefix"
+        ],
+        [
+          "नया",
+          "a new",
+          "prefix"
+        ],
+        [
+          "प्राप्त करो से",
+          "receive from",
+          "prefix"
+        ],
+        [
+          "उधार",
+          "borrow",
+          "prefix"
+        ],
+        [
+          "प्रतीक्षा",
+          "await",
+          "prefix"
+        ],
+        [
+          "प्रयास",
+          "try",
+          "prefix"
+        ],
+        [
+          "दिया",
+          "given",
+          "prefix"
+        ],
+        [
+          "पूछो",
+          "ask",
+          "prefix"
+        ],
+        [
+          "नहीं",
+          "not",
+          "prefix"
+        ],
+        [
+          "मेरा",
+          "my",
+          "my_prefix"
+        ],
+        [
+          "मैं",
+          "me",
+          "any"
+        ],
+        [
+          "चैनल",
+          "channel",
+          "any"
+        ],
+        [
+          "सीमा",
+          "range",
+          "any"
+        ],
+        [
+          "सत्य",
+          "yes",
+          "any"
+        ],
+        [
+          "असत्य",
+          "no",
+          "any"
+        ],
+        [
+          "संख्या",
+          "Number",
+          "type"
+        ],
+        [
+          "दशमलव",
+          "Decimal",
+          "type"
+        ],
+        [
+          "पाठ",
+          "Text",
+          "type"
+        ],
+        [
+          "ध्वज",
+          "Flag",
+          "type"
+        ],
+        [
+          "सूची",
+          "List",
+          "type"
+        ],
+        [
+          "निजी",
+          "private",
+          "stmt"
+        ]
       ],
       "emit": {
         "use": "उपयोग",
@@ -921,7 +2593,8 @@
         "type_list": "सूची",
         "article_a": "",
         "article_an": "",
-        "use_english_articles": false
+        "use_english_articles": false,
+        "private": "निजी"
       }
     },
     {
@@ -930,154 +2603,723 @@
       "native_name": "Português",
       "script": "latin",
       "cased": true,
-      "aliases": ["pt", "por", "portuguese", "portugues", "português"],
-      "header_prefixes": ["idioma", "lingua", "língua", "language"],
+      "aliases": [
+        "pt",
+        "por",
+        "portuguese",
+        "portugues",
+        "português"
+      ],
+      "header_prefixes": [
+        "idioma",
+        "lingua",
+        "língua",
+        "language"
+      ],
       "default_header": "Idioma: português.",
       "period": ".",
       "comma": ", ",
       "rules": [
-        ["senão se", "Otherwise if", "stmt"],
-        ["senao se", "Otherwise if", "stmt"],
-        ["senão", "Otherwise", "stmt"],
-        ["senao", "Otherwise", "stmt"],
-        ["para começar", "To start", "stmt"],
-        ["para comecar", "To start", "stmt"],
-        ["para cada", "For each", "stmt"],
-        ["repetir enquanto", "Repeat while", "stmt"],
-        ["alterar o primeiro item de", "Change the first item of", "stmt"],
-        ["alterar item", "Change item", "stmt"],
-        ["remover o último item de", "Remove the last item from", "stmt"],
-        ["remover o ultimo item de", "Remove the last item from", "stmt"],
-        ["remover o item", "Remove the item", "stmt"],
-        ["definir traço", "define trait", "stmt"],
-        ["definir traco", "define trait", "stmt"],
-        ["definir externo", "external define", "stmt"],
-        ["assíncrono para", "Async To", "stmt"],
-        ["assincrono para", "Async To", "stmt"],
-        ["assíncrono definir", "async define", "stmt"],
-        ["definir", "define", "stmt"],
-        ["implementar", "implement", "stmt"],
-        ["estrutura", "A", "stmt"],
-        ["escolha", "A", "stmt"],
-        ["um", "A", "stmt"],
-        ["uma", "A", "stmt"],
-        ["usar", "Use", "stmt"],
-        ["importar", "Use", "stmt"],
-        ["para", "To", "stmt"],
-        ["seja", "Let", "stmt"],
-        ["alterar", "Change", "stmt"],
-        ["mudar", "Change", "stmt"],
-        ["aumentar", "Increase", "stmt"],
-        ["diminuir", "Decrease", "stmt"],
-        ["dizer", "Say", "stmt"],
-        ["mostrar", "Say", "stmt"],
-        ["exibir", "Say", "stmt"],
-        ["retornar", "Give back", "stmt"],
-        ["devolver", "Give back", "stmt"],
-        ["se", "If", "stmt"],
-        ["repetir", "Repeat", "stmt"],
-        ["parar", "Stop", "stmt"],
-        ["pular", "Skip", "stmt"],
-        ["continuar", "Skip", "stmt"],
-        ["verificar", "Check", "stmt"],
-        ["quando", "When", "stmt"],
-        ["adicionar", "Append", "stmt"],
-        ["escrever", "Write", "stmt"],
-        ["pedir", "Ask", "stmt"],
-        ["lançar", "Spawn", "stmt"],
-        ["lancar", "Spawn", "stmt"],
-        ["enviar", "Send", "stmt"],
-        ["fim", "Done", "stmt"],
-
-        ["é menor ou igual a", "is at most", "infix"],
-        ["é maior ou igual a", "is at least", "infix"],
-        ["é diferente de", "is not", "infix"],
-        ["não é igual a", "is not", "infix"],
-        ["é divisível por", "is divisible by", "infix"],
-        ["é menor que", "is less than", "infix"],
-        ["é maior que", "is greater than", "infix"],
-        ["é no máximo", "is at most", "infix"],
-        ["é no maximo", "is at most", "infix"],
-        ["é pelo menos", "is at least", "infix"],
-        ["é igual a", "equals", "infix"],
-        ["não está vazio", "is not empty", "infix"],
-        ["está vazio", "is empty", "infix"],
-        ["é positivo", "is positive", "infix"],
-        ["é negativo", "is negative", "infix"],
-        ["é par", "is even", "infix"],
-        ["é ímpar", "is odd", "infix"],
-        ["é zero", "is zero", "infix"],
-        ["não é", "is not", "infix"],
-        ["nao e", "is not", "infix"],
-        ["pode ser", "can be", "infix"],
-        ["junto com", "joined with", "infix"],
-        ["no arquivo", "to the file", "infix"],
-        ["e também", "and also", "infix"],
-        ["e tambem", "and also", "infix"],
-        ["ou então", "or else", "infix"],
-        ["ou entao", "or else", "infix"],
-        ["igual a", "be", "infix"],
-        ["multiplicado por", "multiplied by", "infix"],
-        ["dividido por", "divided by", "infix"],
-        ["contém", "contains", "infix"],
-        ["contem", "contains", "infix"],
-        ["retornando", "returning", "infix"],
-        ["tem", "has", "infix"],
-        ["sobre", "on", "infix"],
-        ["desde", "from", "infix"],
-        ["para", "for", "infix"],
-        ["como", "as", "infix"],
-        ["com", "with", "infix"],
-        ["por", "by", "infix"],
-        ["módulo", "modulo", "infix"],
-        ["modulo", "modulo", "infix"],
-        ["mais", "plus", "infix"],
-        ["menos", "minus", "infix"],
-        ["vezes", "times", "infix"],
-        ["em", "in", "infix"],
-        ["de", "of", "infix"],
-        ["é", "is", "infix"],
-        ["a", "to", "infix"],
-        ["e", "and", "infix"],
-        ["ou", "or", "infix"],
-
-        ["o primeiro item de", "the first item of", "prefix"],
-        ["o último item de", "the last item of", "prefix"],
-        ["o ultimo item de", "the last item of", "prefix"],
-        ["o item", "the item", "prefix"],
-        ["o tamanho de", "the length of", "prefix"],
-        ["em maiúsculas de", "the uppercase of", "prefix"],
-        ["em minúsculas de", "the lowercase of", "prefix"],
-        ["aparado de", "the trimmed of", "prefix"],
-        ["ler o arquivo", "read the file", "prefix"],
-        ["uma lista vazia", "an empty list", "prefix"],
-        ["um mapa vazio", "an empty map", "prefix"],
-        ["um novo", "a new", "prefix"],
-        ["uma nova", "a new", "prefix"],
-        ["receber de", "receive from", "prefix"],
-        ["emprestar", "borrow", "prefix"],
-        ["aguardar", "await", "prefix"],
-        ["tentar", "try", "prefix"],
-        ["dado", "given", "prefix"],
-        ["pedir", "ask", "prefix"],
-        ["não", "not", "prefix"],
-        ["nao", "not", "prefix"],
-
-        ["meu", "my", "my_prefix"],
-        ["mim", "me", "any"],
-        ["canal", "channel", "any"],
-        ["intervalo", "range", "any"],
-        ["verdadeiro", "yes", "any"],
-        ["sim", "yes", "any"],
-        ["falso", "no", "any"],
-
-        ["Número", "Number", "type"],
-        ["Numero", "Number", "type"],
-        ["Decimal", "Decimal", "type"],
-        ["Texto", "Text", "type"],
-        ["Bandeira", "Flag", "type"],
-        ["Booleano", "Flag", "type"],
-        ["Lista", "List", "type"]
+        [
+          "senão se",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "senao se",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "senão",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "senao",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "para começar",
+          "To start",
+          "stmt"
+        ],
+        [
+          "para comecar",
+          "To start",
+          "stmt"
+        ],
+        [
+          "para cada",
+          "For each",
+          "stmt"
+        ],
+        [
+          "repetir enquanto",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "alterar o primeiro item de",
+          "Change the first item of",
+          "stmt"
+        ],
+        [
+          "alterar item",
+          "Change item",
+          "stmt"
+        ],
+        [
+          "remover o último item de",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "remover o ultimo item de",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "remover o item",
+          "Remove the item",
+          "stmt"
+        ],
+        [
+          "definir traço",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "definir traco",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "definir externo",
+          "external define",
+          "stmt"
+        ],
+        [
+          "assíncrono para",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "assincrono para",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "assíncrono definir",
+          "async define",
+          "stmt"
+        ],
+        [
+          "definir",
+          "define",
+          "stmt"
+        ],
+        [
+          "implementar",
+          "implement",
+          "stmt"
+        ],
+        [
+          "estrutura",
+          "A",
+          "stmt"
+        ],
+        [
+          "escolha",
+          "A",
+          "stmt"
+        ],
+        [
+          "um",
+          "A",
+          "stmt"
+        ],
+        [
+          "uma",
+          "A",
+          "stmt"
+        ],
+        [
+          "usar",
+          "Use",
+          "stmt"
+        ],
+        [
+          "importar",
+          "Use",
+          "stmt"
+        ],
+        [
+          "para",
+          "To",
+          "stmt"
+        ],
+        [
+          "seja",
+          "Let",
+          "stmt"
+        ],
+        [
+          "alterar",
+          "Change",
+          "stmt"
+        ],
+        [
+          "mudar",
+          "Change",
+          "stmt"
+        ],
+        [
+          "aumentar",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "diminuir",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "dizer",
+          "Say",
+          "stmt"
+        ],
+        [
+          "mostrar",
+          "Say",
+          "stmt"
+        ],
+        [
+          "exibir",
+          "Say",
+          "stmt"
+        ],
+        [
+          "retornar",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "devolver",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "se",
+          "If",
+          "stmt"
+        ],
+        [
+          "repetir",
+          "Repeat",
+          "stmt"
+        ],
+        [
+          "parar",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "pular",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "continuar",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "verificar",
+          "Check",
+          "stmt"
+        ],
+        [
+          "quando",
+          "When",
+          "stmt"
+        ],
+        [
+          "adicionar",
+          "Append",
+          "stmt"
+        ],
+        [
+          "escrever",
+          "Write",
+          "stmt"
+        ],
+        [
+          "pedir",
+          "Ask",
+          "stmt"
+        ],
+        [
+          "lançar",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "lancar",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "enviar",
+          "Send",
+          "stmt"
+        ],
+        [
+          "fim",
+          "Done",
+          "stmt"
+        ],
+        [
+          "é menor ou igual a",
+          "is at most",
+          "infix"
+        ],
+        [
+          "é maior ou igual a",
+          "is at least",
+          "infix"
+        ],
+        [
+          "é diferente de",
+          "is not",
+          "infix"
+        ],
+        [
+          "não é igual a",
+          "is not",
+          "infix"
+        ],
+        [
+          "é divisível por",
+          "is divisible by",
+          "infix"
+        ],
+        [
+          "é menor que",
+          "is less than",
+          "infix"
+        ],
+        [
+          "é maior que",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "é no máximo",
+          "is at most",
+          "infix"
+        ],
+        [
+          "é no maximo",
+          "is at most",
+          "infix"
+        ],
+        [
+          "é pelo menos",
+          "is at least",
+          "infix"
+        ],
+        [
+          "é igual a",
+          "equals",
+          "infix"
+        ],
+        [
+          "não está vazio",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "está vazio",
+          "is empty",
+          "infix"
+        ],
+        [
+          "é positivo",
+          "is positive",
+          "infix"
+        ],
+        [
+          "é negativo",
+          "is negative",
+          "infix"
+        ],
+        [
+          "é par",
+          "is even",
+          "infix"
+        ],
+        [
+          "é ímpar",
+          "is odd",
+          "infix"
+        ],
+        [
+          "é zero",
+          "is zero",
+          "infix"
+        ],
+        [
+          "não é",
+          "is not",
+          "infix"
+        ],
+        [
+          "nao e",
+          "is not",
+          "infix"
+        ],
+        [
+          "pode ser",
+          "can be",
+          "infix"
+        ],
+        [
+          "junto com",
+          "joined with",
+          "infix"
+        ],
+        [
+          "no arquivo",
+          "to the file",
+          "infix"
+        ],
+        [
+          "e também",
+          "and also",
+          "infix"
+        ],
+        [
+          "e tambem",
+          "and also",
+          "infix"
+        ],
+        [
+          "ou então",
+          "or else",
+          "infix"
+        ],
+        [
+          "ou entao",
+          "or else",
+          "infix"
+        ],
+        [
+          "igual a",
+          "be",
+          "infix"
+        ],
+        [
+          "multiplicado por",
+          "multiplied by",
+          "infix"
+        ],
+        [
+          "dividido por",
+          "divided by",
+          "infix"
+        ],
+        [
+          "contém",
+          "contains",
+          "infix"
+        ],
+        [
+          "contem",
+          "contains",
+          "infix"
+        ],
+        [
+          "retornando",
+          "returning",
+          "infix"
+        ],
+        [
+          "tem",
+          "has",
+          "infix"
+        ],
+        [
+          "sobre",
+          "on",
+          "infix"
+        ],
+        [
+          "desde",
+          "from",
+          "infix"
+        ],
+        [
+          "para",
+          "for",
+          "infix"
+        ],
+        [
+          "como",
+          "as",
+          "infix"
+        ],
+        [
+          "com",
+          "with",
+          "infix"
+        ],
+        [
+          "por",
+          "by",
+          "infix"
+        ],
+        [
+          "módulo",
+          "modulo",
+          "infix"
+        ],
+        [
+          "modulo",
+          "modulo",
+          "infix"
+        ],
+        [
+          "mais",
+          "plus",
+          "infix"
+        ],
+        [
+          "menos",
+          "minus",
+          "infix"
+        ],
+        [
+          "vezes",
+          "times",
+          "infix"
+        ],
+        [
+          "em",
+          "in",
+          "infix"
+        ],
+        [
+          "de",
+          "of",
+          "infix"
+        ],
+        [
+          "é",
+          "is",
+          "infix"
+        ],
+        [
+          "a",
+          "to",
+          "infix"
+        ],
+        [
+          "e",
+          "and",
+          "infix"
+        ],
+        [
+          "ou",
+          "or",
+          "infix"
+        ],
+        [
+          "o primeiro item de",
+          "the first item of",
+          "prefix"
+        ],
+        [
+          "o último item de",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "o ultimo item de",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "o item",
+          "the item",
+          "prefix"
+        ],
+        [
+          "o tamanho de",
+          "the length of",
+          "prefix"
+        ],
+        [
+          "em maiúsculas de",
+          "the uppercase of",
+          "prefix"
+        ],
+        [
+          "em minúsculas de",
+          "the lowercase of",
+          "prefix"
+        ],
+        [
+          "aparado de",
+          "the trimmed of",
+          "prefix"
+        ],
+        [
+          "ler o arquivo",
+          "read the file",
+          "prefix"
+        ],
+        [
+          "uma lista vazia",
+          "an empty list",
+          "prefix"
+        ],
+        [
+          "um mapa vazio",
+          "an empty map",
+          "prefix"
+        ],
+        [
+          "um novo",
+          "a new",
+          "prefix"
+        ],
+        [
+          "uma nova",
+          "a new",
+          "prefix"
+        ],
+        [
+          "receber de",
+          "receive from",
+          "prefix"
+        ],
+        [
+          "emprestar",
+          "borrow",
+          "prefix"
+        ],
+        [
+          "aguardar",
+          "await",
+          "prefix"
+        ],
+        [
+          "tentar",
+          "try",
+          "prefix"
+        ],
+        [
+          "dado",
+          "given",
+          "prefix"
+        ],
+        [
+          "pedir",
+          "ask",
+          "prefix"
+        ],
+        [
+          "não",
+          "not",
+          "prefix"
+        ],
+        [
+          "nao",
+          "not",
+          "prefix"
+        ],
+        [
+          "meu",
+          "my",
+          "my_prefix"
+        ],
+        [
+          "mim",
+          "me",
+          "any"
+        ],
+        [
+          "canal",
+          "channel",
+          "any"
+        ],
+        [
+          "intervalo",
+          "range",
+          "any"
+        ],
+        [
+          "verdadeiro",
+          "yes",
+          "any"
+        ],
+        [
+          "sim",
+          "yes",
+          "any"
+        ],
+        [
+          "falso",
+          "no",
+          "any"
+        ],
+        [
+          "Número",
+          "Number",
+          "type"
+        ],
+        [
+          "Numero",
+          "Number",
+          "type"
+        ],
+        [
+          "Decimal",
+          "Decimal",
+          "type"
+        ],
+        [
+          "Texto",
+          "Text",
+          "type"
+        ],
+        [
+          "Bandeira",
+          "Flag",
+          "type"
+        ],
+        [
+          "Booleano",
+          "Flag",
+          "type"
+        ],
+        [
+          "Lista",
+          "List",
+          "type"
+        ],
+        [
+          "privado",
+          "private",
+          "stmt"
+        ],
+        [
+          "privada",
+          "private",
+          "stmt"
+        ]
       ],
       "emit": {
         "use": "Usar",
@@ -1190,7 +3432,8 @@
         "type_list": "Lista",
         "article_a": "",
         "article_an": "",
-        "use_english_articles": false
+        "use_english_articles": false,
+        "private": "Privado"
       }
     },
     {
@@ -1199,152 +3442,712 @@
       "native_name": "Français",
       "script": "latin",
       "cased": true,
-      "aliases": ["fr", "fra", "fre", "french", "francais", "français"],
-      "header_prefixes": ["langue", "language"],
+      "aliases": [
+        "fr",
+        "fra",
+        "fre",
+        "french",
+        "francais",
+        "français"
+      ],
+      "header_prefixes": [
+        "langue",
+        "language"
+      ],
       "default_header": "Langue: français.",
       "period": ".",
       "comma": ", ",
       "rules": [
-        ["sinon si", "Otherwise if", "stmt"],
-        ["sinon", "Otherwise", "stmt"],
-        ["pour commencer", "To start", "stmt"],
-        ["pour chaque", "For each", "stmt"],
-        ["répéter tant que", "Repeat while", "stmt"],
-        ["repeter tant que", "Repeat while", "stmt"],
-        ["changer le premier élément de", "Change the first item of", "stmt"],
-        ["changer élément", "Change item", "stmt"],
-        ["supprimer le dernier élément de", "Remove the last item from", "stmt"],
-        ["supprimer élément", "Remove the item", "stmt"],
-        ["définir trait", "define trait", "stmt"],
-        ["définir externe", "external define", "stmt"],
-        ["asynchrone pour", "Async To", "stmt"],
-        ["asynchrone définir", "async define", "stmt"],
-        ["définir", "define", "stmt"],
-        ["definir", "define", "stmt"],
-        ["implémenter", "implement", "stmt"],
-        ["implementer", "implement", "stmt"],
-        ["structure", "A", "stmt"],
-        ["choix", "A", "stmt"],
-        ["un", "A", "stmt"],
-        ["une", "A", "stmt"],
-        ["utiliser", "Use", "stmt"],
-        ["importer", "Use", "stmt"],
-        ["pour", "To", "stmt"],
-        ["soit", "Let", "stmt"],
-        ["changer", "Change", "stmt"],
-        ["augmenter", "Increase", "stmt"],
-        ["diminuer", "Decrease", "stmt"],
-        ["afficher", "Say", "stmt"],
-        ["dire", "Say", "stmt"],
-        ["imprimer", "Say", "stmt"],
-        ["retourner", "Give back", "stmt"],
-        ["renvoyer", "Give back", "stmt"],
-        ["si", "If", "stmt"],
-        ["répéter", "Repeat", "stmt"],
-        ["repeter", "Repeat", "stmt"],
-        ["arrêter", "Stop", "stmt"],
-        ["arreter", "Stop", "stmt"],
-        ["passer", "Skip", "stmt"],
-        ["continuer", "Skip", "stmt"],
-        ["vérifier", "Check", "stmt"],
-        ["verifier", "Check", "stmt"],
-        ["quand", "When", "stmt"],
-        ["ajouter", "Append", "stmt"],
-        ["écrire", "Write", "stmt"],
-        ["ecrire", "Write", "stmt"],
-        ["demander", "Ask", "stmt"],
-        ["lancer", "Spawn", "stmt"],
-        ["envoyer", "Send", "stmt"],
-        ["fin", "Done", "stmt"],
-
-        ["est inférieur ou égal à", "is at most", "infix"],
-        ["est supérieur ou égal à", "is at least", "infix"],
-        ["est différent de", "is not", "infix"],
-        ["est divisible par", "is divisible by", "infix"],
-        ["est inférieur à", "is less than", "infix"],
-        ["est inferieur a", "is less than", "infix"],
-        ["est supérieur à", "is greater than", "infix"],
-        ["est superieur a", "is greater than", "infix"],
-        ["est au plus", "is at most", "infix"],
-        ["est au moins", "is at least", "infix"],
-        ["est égal à", "equals", "infix"],
-        ["est egal a", "equals", "infix"],
-        ["est non vide", "is not empty", "infix"],
-        ["est vide", "is empty", "infix"],
-        ["est positif", "is positive", "infix"],
-        ["est négatif", "is negative", "infix"],
-        ["est pair", "is even", "infix"],
-        ["est impair", "is odd", "infix"],
-        ["est zéro", "is zero", "infix"],
-        ["est pas", "is not", "infix"],
-        ["peut être", "can be", "infix"],
-        ["peut etre", "can be", "infix"],
-        ["joint avec", "joined with", "infix"],
-        ["dans le fichier", "to the file", "infix"],
-        ["et aussi", "and also", "infix"],
-        ["ou sinon", "or else", "infix"],
-        ["égal à", "be", "infix"],
-        ["egal a", "be", "infix"],
-        ["multiplié par", "multiplied by", "infix"],
-        ["divisé par", "divided by", "infix"],
-        ["contient", "contains", "infix"],
-        ["retournant", "returning", "infix"],
-        ["possède", "has", "infix"],
-        ["sur", "on", "infix"],
-        ["depuis", "from", "infix"],
-        ["pour", "for", "infix"],
-        ["comme", "as", "infix"],
-        ["avec", "with", "infix"],
-        ["par", "by", "infix"],
-        ["modulo", "modulo", "infix"],
-        ["plus", "plus", "infix"],
-        ["moins", "minus", "infix"],
-        ["fois", "times", "infix"],
-        ["dans", "in", "infix"],
-        ["de", "of", "infix"],
-        ["est", "is", "infix"],
-        ["à", "to", "infix"],
-        ["a", "has", "infix"],
-        ["et", "and", "infix"],
-        ["ou", "or", "infix"],
-
-        ["le premier élément de", "the first item of", "prefix"],
-        ["le dernier élément de", "the last item of", "prefix"],
-        ["élément", "the item", "prefix"],
-        ["la longueur de", "the length of", "prefix"],
-        ["en majuscules de", "the uppercase of", "prefix"],
-        ["en minuscules de", "the lowercase of", "prefix"],
-        ["sans espaces de", "the trimmed of", "prefix"],
-        ["lire le fichier", "read the file", "prefix"],
-        ["une liste vide", "an empty list", "prefix"],
-        ["une carte vide", "an empty map", "prefix"],
-        ["un nouveau", "a new", "prefix"],
-        ["une nouvelle", "a new", "prefix"],
-        ["recevoir de", "receive from", "prefix"],
-        ["emprunter", "borrow", "prefix"],
-        ["attendre", "await", "prefix"],
-        ["essayer", "try", "prefix"],
-        ["étant donné", "given", "prefix"],
-        ["donné", "given", "prefix"],
-        ["demander", "ask", "prefix"],
-        ["non", "not", "prefix"],
-
-        ["mon", "my", "my_prefix"],
-        ["moi", "me", "any"],
-        ["canal", "channel", "any"],
-        ["plage", "range", "any"],
-        ["vrai", "yes", "any"],
-        ["oui", "yes", "any"],
-        ["faux", "no", "any"],
-
-        ["Nombre", "Number", "type"],
-        ["Entier", "Number", "type"],
-        ["Décimal", "Decimal", "type"],
-        ["Decimal", "Decimal", "type"],
-        ["Texte", "Text", "type"],
-        ["Drapeau", "Flag", "type"],
-        ["Booléen", "Flag", "type"],
-        ["Liste", "List", "type"]
+        [
+          "sinon si",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "sinon",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "pour commencer",
+          "To start",
+          "stmt"
+        ],
+        [
+          "pour chaque",
+          "For each",
+          "stmt"
+        ],
+        [
+          "répéter tant que",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "repeter tant que",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "changer le premier élément de",
+          "Change the first item of",
+          "stmt"
+        ],
+        [
+          "changer élément",
+          "Change item",
+          "stmt"
+        ],
+        [
+          "supprimer le dernier élément de",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "supprimer élément",
+          "Remove the item",
+          "stmt"
+        ],
+        [
+          "définir trait",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "définir externe",
+          "external define",
+          "stmt"
+        ],
+        [
+          "asynchrone pour",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "asynchrone définir",
+          "async define",
+          "stmt"
+        ],
+        [
+          "définir",
+          "define",
+          "stmt"
+        ],
+        [
+          "definir",
+          "define",
+          "stmt"
+        ],
+        [
+          "implémenter",
+          "implement",
+          "stmt"
+        ],
+        [
+          "implementer",
+          "implement",
+          "stmt"
+        ],
+        [
+          "structure",
+          "A",
+          "stmt"
+        ],
+        [
+          "choix",
+          "A",
+          "stmt"
+        ],
+        [
+          "un",
+          "A",
+          "stmt"
+        ],
+        [
+          "une",
+          "A",
+          "stmt"
+        ],
+        [
+          "utiliser",
+          "Use",
+          "stmt"
+        ],
+        [
+          "importer",
+          "Use",
+          "stmt"
+        ],
+        [
+          "pour",
+          "To",
+          "stmt"
+        ],
+        [
+          "soit",
+          "Let",
+          "stmt"
+        ],
+        [
+          "changer",
+          "Change",
+          "stmt"
+        ],
+        [
+          "augmenter",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "diminuer",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "afficher",
+          "Say",
+          "stmt"
+        ],
+        [
+          "dire",
+          "Say",
+          "stmt"
+        ],
+        [
+          "imprimer",
+          "Say",
+          "stmt"
+        ],
+        [
+          "retourner",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "renvoyer",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "si",
+          "If",
+          "stmt"
+        ],
+        [
+          "répéter",
+          "Repeat",
+          "stmt"
+        ],
+        [
+          "repeter",
+          "Repeat",
+          "stmt"
+        ],
+        [
+          "arrêter",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "arreter",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "passer",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "continuer",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "vérifier",
+          "Check",
+          "stmt"
+        ],
+        [
+          "verifier",
+          "Check",
+          "stmt"
+        ],
+        [
+          "quand",
+          "When",
+          "stmt"
+        ],
+        [
+          "ajouter",
+          "Append",
+          "stmt"
+        ],
+        [
+          "écrire",
+          "Write",
+          "stmt"
+        ],
+        [
+          "ecrire",
+          "Write",
+          "stmt"
+        ],
+        [
+          "demander",
+          "Ask",
+          "stmt"
+        ],
+        [
+          "lancer",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "envoyer",
+          "Send",
+          "stmt"
+        ],
+        [
+          "fin",
+          "Done",
+          "stmt"
+        ],
+        [
+          "est inférieur ou égal à",
+          "is at most",
+          "infix"
+        ],
+        [
+          "est supérieur ou égal à",
+          "is at least",
+          "infix"
+        ],
+        [
+          "est différent de",
+          "is not",
+          "infix"
+        ],
+        [
+          "est divisible par",
+          "is divisible by",
+          "infix"
+        ],
+        [
+          "est inférieur à",
+          "is less than",
+          "infix"
+        ],
+        [
+          "est inferieur a",
+          "is less than",
+          "infix"
+        ],
+        [
+          "est supérieur à",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "est superieur a",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "est au plus",
+          "is at most",
+          "infix"
+        ],
+        [
+          "est au moins",
+          "is at least",
+          "infix"
+        ],
+        [
+          "est égal à",
+          "equals",
+          "infix"
+        ],
+        [
+          "est egal a",
+          "equals",
+          "infix"
+        ],
+        [
+          "est non vide",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "est vide",
+          "is empty",
+          "infix"
+        ],
+        [
+          "est positif",
+          "is positive",
+          "infix"
+        ],
+        [
+          "est négatif",
+          "is negative",
+          "infix"
+        ],
+        [
+          "est pair",
+          "is even",
+          "infix"
+        ],
+        [
+          "est impair",
+          "is odd",
+          "infix"
+        ],
+        [
+          "est zéro",
+          "is zero",
+          "infix"
+        ],
+        [
+          "est pas",
+          "is not",
+          "infix"
+        ],
+        [
+          "peut être",
+          "can be",
+          "infix"
+        ],
+        [
+          "peut etre",
+          "can be",
+          "infix"
+        ],
+        [
+          "joint avec",
+          "joined with",
+          "infix"
+        ],
+        [
+          "dans le fichier",
+          "to the file",
+          "infix"
+        ],
+        [
+          "et aussi",
+          "and also",
+          "infix"
+        ],
+        [
+          "ou sinon",
+          "or else",
+          "infix"
+        ],
+        [
+          "égal à",
+          "be",
+          "infix"
+        ],
+        [
+          "egal a",
+          "be",
+          "infix"
+        ],
+        [
+          "multiplié par",
+          "multiplied by",
+          "infix"
+        ],
+        [
+          "divisé par",
+          "divided by",
+          "infix"
+        ],
+        [
+          "contient",
+          "contains",
+          "infix"
+        ],
+        [
+          "retournant",
+          "returning",
+          "infix"
+        ],
+        [
+          "possède",
+          "has",
+          "infix"
+        ],
+        [
+          "sur",
+          "on",
+          "infix"
+        ],
+        [
+          "depuis",
+          "from",
+          "infix"
+        ],
+        [
+          "pour",
+          "for",
+          "infix"
+        ],
+        [
+          "comme",
+          "as",
+          "infix"
+        ],
+        [
+          "avec",
+          "with",
+          "infix"
+        ],
+        [
+          "par",
+          "by",
+          "infix"
+        ],
+        [
+          "modulo",
+          "modulo",
+          "infix"
+        ],
+        [
+          "plus",
+          "plus",
+          "infix"
+        ],
+        [
+          "moins",
+          "minus",
+          "infix"
+        ],
+        [
+          "fois",
+          "times",
+          "infix"
+        ],
+        [
+          "dans",
+          "in",
+          "infix"
+        ],
+        [
+          "de",
+          "of",
+          "infix"
+        ],
+        [
+          "est",
+          "is",
+          "infix"
+        ],
+        [
+          "à",
+          "to",
+          "infix"
+        ],
+        [
+          "a",
+          "has",
+          "infix"
+        ],
+        [
+          "et",
+          "and",
+          "infix"
+        ],
+        [
+          "ou",
+          "or",
+          "infix"
+        ],
+        [
+          "le premier élément de",
+          "the first item of",
+          "prefix"
+        ],
+        [
+          "le dernier élément de",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "élément",
+          "the item",
+          "prefix"
+        ],
+        [
+          "la longueur de",
+          "the length of",
+          "prefix"
+        ],
+        [
+          "en majuscules de",
+          "the uppercase of",
+          "prefix"
+        ],
+        [
+          "en minuscules de",
+          "the lowercase of",
+          "prefix"
+        ],
+        [
+          "sans espaces de",
+          "the trimmed of",
+          "prefix"
+        ],
+        [
+          "lire le fichier",
+          "read the file",
+          "prefix"
+        ],
+        [
+          "une liste vide",
+          "an empty list",
+          "prefix"
+        ],
+        [
+          "une carte vide",
+          "an empty map",
+          "prefix"
+        ],
+        [
+          "un nouveau",
+          "a new",
+          "prefix"
+        ],
+        [
+          "une nouvelle",
+          "a new",
+          "prefix"
+        ],
+        [
+          "recevoir de",
+          "receive from",
+          "prefix"
+        ],
+        [
+          "emprunter",
+          "borrow",
+          "prefix"
+        ],
+        [
+          "attendre",
+          "await",
+          "prefix"
+        ],
+        [
+          "essayer",
+          "try",
+          "prefix"
+        ],
+        [
+          "étant donné",
+          "given",
+          "prefix"
+        ],
+        [
+          "donné",
+          "given",
+          "prefix"
+        ],
+        [
+          "demander",
+          "ask",
+          "prefix"
+        ],
+        [
+          "non",
+          "not",
+          "prefix"
+        ],
+        [
+          "mon",
+          "my",
+          "my_prefix"
+        ],
+        [
+          "moi",
+          "me",
+          "any"
+        ],
+        [
+          "canal",
+          "channel",
+          "any"
+        ],
+        [
+          "plage",
+          "range",
+          "any"
+        ],
+        [
+          "vrai",
+          "yes",
+          "any"
+        ],
+        [
+          "oui",
+          "yes",
+          "any"
+        ],
+        [
+          "faux",
+          "no",
+          "any"
+        ],
+        [
+          "Nombre",
+          "Number",
+          "type"
+        ],
+        [
+          "Entier",
+          "Number",
+          "type"
+        ],
+        [
+          "Décimal",
+          "Decimal",
+          "type"
+        ],
+        [
+          "Decimal",
+          "Decimal",
+          "type"
+        ],
+        [
+          "Texte",
+          "Text",
+          "type"
+        ],
+        [
+          "Drapeau",
+          "Flag",
+          "type"
+        ],
+        [
+          "Booléen",
+          "Flag",
+          "type"
+        ],
+        [
+          "Liste",
+          "List",
+          "type"
+        ],
+        [
+          "privé",
+          "private",
+          "stmt"
+        ],
+        [
+          "privée",
+          "private",
+          "stmt"
+        ]
       ],
       "emit": {
         "use": "Utiliser",
@@ -1457,7 +4260,8 @@
         "type_list": "Liste",
         "article_a": "",
         "article_an": "",
-        "use_english_articles": false
+        "use_english_articles": false,
+        "private": "Privé"
       }
     },
     {
@@ -1466,165 +4270,779 @@
       "native_name": "العربية",
       "script": "arabic",
       "cased": false,
-      "aliases": ["ar", "ara", "arabic", "العربية", "عربي", "العربيه"],
-      "header_prefixes": ["اللغة", "اللغه", "لغة", "language"],
+      "aliases": [
+        "ar",
+        "ara",
+        "arabic",
+        "العربية",
+        "عربي",
+        "العربيه"
+      ],
+      "header_prefixes": [
+        "اللغة",
+        "اللغه",
+        "لغة",
+        "language"
+      ],
       "default_header": "اللغة: العربية.",
       "period": ".",
       "comma": "، ",
       "rules": [
-        ["وإلا إذا", "Otherwise if", "stmt"],
-        ["والا اذا", "Otherwise if", "stmt"],
-        ["وإلا", "Otherwise", "stmt"],
-        ["والا", "Otherwise", "stmt"],
-        ["كرر طالما", "Repeat while", "stmt"],
-        ["غيّر أول عنصر من", "Change the first item of", "stmt"],
-        ["غير أول عنصر من", "Change the first item of", "stmt"],
-        ["غيّر عنصر", "Change item", "stmt"],
-        ["غير عنصر", "Change item", "stmt"],
-        ["احذف آخر عنصر من", "Remove the last item from", "stmt"],
-        ["احذف العنصر", "Remove the item", "stmt"],
-        ["عرّف سمة", "define trait", "stmt"],
-        ["عرف سمة", "define trait", "stmt"],
-        ["عرّف خارجي", "external define", "stmt"],
-        ["غير متزامن عرّف", "Async To", "stmt"],
-        ["غير متزامن عرف", "Async To", "stmt"],
-        ["ابدأ", "To start", "stmt"],
-        ["ابدا", "To start", "stmt"],
-        ["بنية", "A", "stmt"],
-        ["خيار", "A", "stmt"],
-        ["استخدم", "Use", "stmt"],
-        ["استورد", "Use", "stmt"],
-        ["عرّف", "To", "stmt"],
-        ["عرف", "To", "stmt"],
-        ["نفّذ", "implement", "stmt"],
-        ["نفذ", "implement", "stmt"],
-        ["ليكن", "Let", "stmt"],
-        ["اجعل", "Let", "stmt"],
-        ["غيّر", "Change", "stmt"],
-        ["غير", "Change", "stmt"],
-        ["زد", "Increase", "stmt"],
-        ["أنقص", "Decrease", "stmt"],
-        ["انقص", "Decrease", "stmt"],
-        ["اطبع", "Say", "stmt"],
-        ["قل", "Say", "stmt"],
-        ["اعرض", "Say", "stmt"],
-        ["أعد", "Give back", "stmt"],
-        ["اعد", "Give back", "stmt"],
-        ["أرجع", "Give back", "stmt"],
-        ["إذا", "If", "stmt"],
-        ["اذا", "If", "stmt"],
-        ["كرر", "Repeat", "stmt"],
-        ["لكل", "For each", "stmt"],
-        ["توقف", "Stop", "stmt"],
-        ["تخطّ", "Skip", "stmt"],
-        ["تخطى", "Skip", "stmt"],
-        ["تجاوز", "Skip", "stmt"],
-        ["افحص", "Check", "stmt"],
-        ["عندما", "When", "stmt"],
-        ["أضف", "Append", "stmt"],
-        ["اضف", "Append", "stmt"],
-        ["اكتب", "Write", "stmt"],
-        ["اطلب", "Ask", "stmt"],
-        ["أطلق", "Spawn", "stmt"],
-        ["اطلق", "Spawn", "stmt"],
-        ["أرسل", "Send", "stmt"],
-        ["ارسل", "Send", "stmt"],
-        ["انتهى", "Done", "stmt"],
-        ["تم", "Done", "stmt"],
-
-        ["أصغر أو يساوي", "is at most", "infix"],
-        ["أكبر أو يساوي", "is at least", "infix"],
-        ["يمكن أن يكون", "can be", "infix"],
-        ["يمكن ان يكون", "can be", "infix"],
-        ["قابل للقسمة على", "is divisible by", "infix"],
-        ["ليس فارغاً", "is not empty", "infix"],
-        ["ليس فارغا", "is not empty", "infix"],
-        ["أصغر من", "is less than", "infix"],
-        ["اصغر من", "is less than", "infix"],
-        ["أكبر من", "is greater than", "infix"],
-        ["اكبر من", "is greater than", "infix"],
-        ["على الأكثر", "is at most", "infix"],
-        ["على الأقل", "is at least", "infix"],
-        ["لا يساوي", "is not", "infix"],
-        ["ليس هو", "is not", "infix"],
-        ["فارغ", "is empty", "infix"],
-        ["موجب", "is positive", "infix"],
-        ["سالب", "is negative", "infix"],
-        ["زوجي", "is even", "infix"],
-        ["فردي", "is odd", "infix"],
-        ["صفر", "is zero", "infix"],
-        ["مدمج مع", "joined with", "infix"],
-        ["إلى الملف", "to the file", "infix"],
-        ["الى الملف", "to the file", "infix"],
-        ["وأيضاً", "and also", "infix"],
-        ["وايضا", "and also", "infix"],
-        ["أو بدلاً", "or else", "infix"],
-        ["او بدلا", "or else", "infix"],
-        ["مضروب في", "multiplied by", "infix"],
-        ["مقسوم على", "divided by", "infix"],
-        ["يحتوي", "contains", "infix"],
-        ["يرجع", "returning", "infix"],
-        ["يساوي", "equals", "infix"],
-        ["لها", "has", "infix"],
-        ["يمتلك", "has", "infix"],
-        ["بمقدار", "by", "infix"],
-        ["مرات", "times", "infix"],
-        ["باقي", "modulo", "infix"],
-        ["زائد", "plus", "infix"],
-        ["ناقص", "minus", "infix"],
-        ["لأجل", "for", "infix"],
-        ["كـ", "as", "infix"],
-        ["على", "on", "infix"],
-        ["من", "from", "infix"],
-        ["إلى", "to", "infix"],
-        ["الى", "to", "infix"],
-        ["مع", "with", "infix"],
-        ["في", "in", "infix"],
-        ["هو", "is", "infix"],
-        ["يصير", "be", "infix"],
-        ["تابعة", "of", "infix"],
-        ["أو", "or", "infix"],
-        ["او", "or", "infix"],
-        ["و", "and", "infix"],
-
-        ["أول عنصر من", "the first item of", "prefix"],
-        ["اول عنصر من", "the first item of", "prefix"],
-        ["آخر عنصر من", "the last item of", "prefix"],
-        ["اخر عنصر من", "the last item of", "prefix"],
-        ["العنصر", "the item", "prefix"],
-        ["طول", "the length of", "prefix"],
-        ["أحرف كبيرة من", "the uppercase of", "prefix"],
-        ["أحرف صغيرة من", "the lowercase of", "prefix"],
-        ["مشذب من", "the trimmed of", "prefix"],
-        ["اقرأ الملف", "read the file", "prefix"],
-        ["قائمة فارغة", "an empty list", "prefix"],
-        ["خريطة فارغة", "an empty map", "prefix"],
-        ["جديد", "a new", "prefix"],
-        ["استلم من", "receive from", "prefix"],
-        ["استعر", "borrow", "prefix"],
-        ["انتظر", "await", "prefix"],
-        ["جرّب", "try", "prefix"],
-        ["جرب", "try", "prefix"],
-        ["بمعطى", "given", "prefix"],
-        ["اطلب", "ask", "prefix"],
-        ["ليس", "not", "prefix"],
-
-        ["خاصتي", "my", "my_prefix"],
-        ["ذاتي", "me", "any"],
-        ["قناة", "channel", "any"],
-        ["نطاق", "range", "any"],
-        ["صحيح", "yes", "any"],
-        ["نعم", "yes", "any"],
-        ["خطأ", "no", "any"],
-        ["خطا", "no", "any"],
-
-        ["رقم", "Number", "type"],
-        ["عدد", "Number", "type"],
-        ["عشري", "Decimal", "type"],
-        ["نص", "Text", "type"],
-        ["علم", "Flag", "type"],
-        ["منطقي", "Flag", "type"],
-        ["قائمة", "List", "type"]
+        [
+          "وإلا إذا",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "والا اذا",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "وإلا",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "والا",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "كرر طالما",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "غيّر أول عنصر من",
+          "Change the first item of",
+          "stmt"
+        ],
+        [
+          "غير أول عنصر من",
+          "Change the first item of",
+          "stmt"
+        ],
+        [
+          "غيّر عنصر",
+          "Change item",
+          "stmt"
+        ],
+        [
+          "غير عنصر",
+          "Change item",
+          "stmt"
+        ],
+        [
+          "احذف آخر عنصر من",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "احذف العنصر",
+          "Remove the item",
+          "stmt"
+        ],
+        [
+          "عرّف سمة",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "عرف سمة",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "عرّف خارجي",
+          "external define",
+          "stmt"
+        ],
+        [
+          "غير متزامن عرّف",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "غير متزامن عرف",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "ابدأ",
+          "To start",
+          "stmt"
+        ],
+        [
+          "ابدا",
+          "To start",
+          "stmt"
+        ],
+        [
+          "بنية",
+          "A",
+          "stmt"
+        ],
+        [
+          "خيار",
+          "A",
+          "stmt"
+        ],
+        [
+          "استخدم",
+          "Use",
+          "stmt"
+        ],
+        [
+          "استورد",
+          "Use",
+          "stmt"
+        ],
+        [
+          "عرّف",
+          "To",
+          "stmt"
+        ],
+        [
+          "عرف",
+          "To",
+          "stmt"
+        ],
+        [
+          "نفّذ",
+          "implement",
+          "stmt"
+        ],
+        [
+          "نفذ",
+          "implement",
+          "stmt"
+        ],
+        [
+          "ليكن",
+          "Let",
+          "stmt"
+        ],
+        [
+          "اجعل",
+          "Let",
+          "stmt"
+        ],
+        [
+          "غيّر",
+          "Change",
+          "stmt"
+        ],
+        [
+          "غير",
+          "Change",
+          "stmt"
+        ],
+        [
+          "زد",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "أنقص",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "انقص",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "اطبع",
+          "Say",
+          "stmt"
+        ],
+        [
+          "قل",
+          "Say",
+          "stmt"
+        ],
+        [
+          "اعرض",
+          "Say",
+          "stmt"
+        ],
+        [
+          "أعد",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "اعد",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "أرجع",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "إذا",
+          "If",
+          "stmt"
+        ],
+        [
+          "اذا",
+          "If",
+          "stmt"
+        ],
+        [
+          "كرر",
+          "Repeat",
+          "stmt"
+        ],
+        [
+          "لكل",
+          "For each",
+          "stmt"
+        ],
+        [
+          "توقف",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "تخطّ",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "تخطى",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "تجاوز",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "افحص",
+          "Check",
+          "stmt"
+        ],
+        [
+          "عندما",
+          "When",
+          "stmt"
+        ],
+        [
+          "أضف",
+          "Append",
+          "stmt"
+        ],
+        [
+          "اضف",
+          "Append",
+          "stmt"
+        ],
+        [
+          "اكتب",
+          "Write",
+          "stmt"
+        ],
+        [
+          "اطلب",
+          "Ask",
+          "stmt"
+        ],
+        [
+          "أطلق",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "اطلق",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "أرسل",
+          "Send",
+          "stmt"
+        ],
+        [
+          "ارسل",
+          "Send",
+          "stmt"
+        ],
+        [
+          "انتهى",
+          "Done",
+          "stmt"
+        ],
+        [
+          "تم",
+          "Done",
+          "stmt"
+        ],
+        [
+          "أصغر أو يساوي",
+          "is at most",
+          "infix"
+        ],
+        [
+          "أكبر أو يساوي",
+          "is at least",
+          "infix"
+        ],
+        [
+          "يمكن أن يكون",
+          "can be",
+          "infix"
+        ],
+        [
+          "يمكن ان يكون",
+          "can be",
+          "infix"
+        ],
+        [
+          "قابل للقسمة على",
+          "is divisible by",
+          "infix"
+        ],
+        [
+          "ليس فارغاً",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "ليس فارغا",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "أصغر من",
+          "is less than",
+          "infix"
+        ],
+        [
+          "اصغر من",
+          "is less than",
+          "infix"
+        ],
+        [
+          "أكبر من",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "اكبر من",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "على الأكثر",
+          "is at most",
+          "infix"
+        ],
+        [
+          "على الأقل",
+          "is at least",
+          "infix"
+        ],
+        [
+          "لا يساوي",
+          "is not",
+          "infix"
+        ],
+        [
+          "ليس هو",
+          "is not",
+          "infix"
+        ],
+        [
+          "فارغ",
+          "is empty",
+          "infix"
+        ],
+        [
+          "موجب",
+          "is positive",
+          "infix"
+        ],
+        [
+          "سالب",
+          "is negative",
+          "infix"
+        ],
+        [
+          "زوجي",
+          "is even",
+          "infix"
+        ],
+        [
+          "فردي",
+          "is odd",
+          "infix"
+        ],
+        [
+          "صفر",
+          "is zero",
+          "infix"
+        ],
+        [
+          "مدمج مع",
+          "joined with",
+          "infix"
+        ],
+        [
+          "إلى الملف",
+          "to the file",
+          "infix"
+        ],
+        [
+          "الى الملف",
+          "to the file",
+          "infix"
+        ],
+        [
+          "وأيضاً",
+          "and also",
+          "infix"
+        ],
+        [
+          "وايضا",
+          "and also",
+          "infix"
+        ],
+        [
+          "أو بدلاً",
+          "or else",
+          "infix"
+        ],
+        [
+          "او بدلا",
+          "or else",
+          "infix"
+        ],
+        [
+          "مضروب في",
+          "multiplied by",
+          "infix"
+        ],
+        [
+          "مقسوم على",
+          "divided by",
+          "infix"
+        ],
+        [
+          "يحتوي",
+          "contains",
+          "infix"
+        ],
+        [
+          "يرجع",
+          "returning",
+          "infix"
+        ],
+        [
+          "يساوي",
+          "equals",
+          "infix"
+        ],
+        [
+          "لها",
+          "has",
+          "infix"
+        ],
+        [
+          "يمتلك",
+          "has",
+          "infix"
+        ],
+        [
+          "بمقدار",
+          "by",
+          "infix"
+        ],
+        [
+          "مرات",
+          "times",
+          "infix"
+        ],
+        [
+          "باقي",
+          "modulo",
+          "infix"
+        ],
+        [
+          "زائد",
+          "plus",
+          "infix"
+        ],
+        [
+          "ناقص",
+          "minus",
+          "infix"
+        ],
+        [
+          "لأجل",
+          "for",
+          "infix"
+        ],
+        [
+          "كـ",
+          "as",
+          "infix"
+        ],
+        [
+          "على",
+          "on",
+          "infix"
+        ],
+        [
+          "من",
+          "from",
+          "infix"
+        ],
+        [
+          "إلى",
+          "to",
+          "infix"
+        ],
+        [
+          "الى",
+          "to",
+          "infix"
+        ],
+        [
+          "مع",
+          "with",
+          "infix"
+        ],
+        [
+          "في",
+          "in",
+          "infix"
+        ],
+        [
+          "هو",
+          "is",
+          "infix"
+        ],
+        [
+          "يصير",
+          "be",
+          "infix"
+        ],
+        [
+          "تابعة",
+          "of",
+          "infix"
+        ],
+        [
+          "أو",
+          "or",
+          "infix"
+        ],
+        [
+          "او",
+          "or",
+          "infix"
+        ],
+        [
+          "و",
+          "and",
+          "infix"
+        ],
+        [
+          "أول عنصر من",
+          "the first item of",
+          "prefix"
+        ],
+        [
+          "اول عنصر من",
+          "the first item of",
+          "prefix"
+        ],
+        [
+          "آخر عنصر من",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "اخر عنصر من",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "العنصر",
+          "the item",
+          "prefix"
+        ],
+        [
+          "طول",
+          "the length of",
+          "prefix"
+        ],
+        [
+          "أحرف كبيرة من",
+          "the uppercase of",
+          "prefix"
+        ],
+        [
+          "أحرف صغيرة من",
+          "the lowercase of",
+          "prefix"
+        ],
+        [
+          "مشذب من",
+          "the trimmed of",
+          "prefix"
+        ],
+        [
+          "اقرأ الملف",
+          "read the file",
+          "prefix"
+        ],
+        [
+          "قائمة فارغة",
+          "an empty list",
+          "prefix"
+        ],
+        [
+          "خريطة فارغة",
+          "an empty map",
+          "prefix"
+        ],
+        [
+          "جديد",
+          "a new",
+          "prefix"
+        ],
+        [
+          "استلم من",
+          "receive from",
+          "prefix"
+        ],
+        [
+          "استعر",
+          "borrow",
+          "prefix"
+        ],
+        [
+          "انتظر",
+          "await",
+          "prefix"
+        ],
+        [
+          "جرّب",
+          "try",
+          "prefix"
+        ],
+        [
+          "جرب",
+          "try",
+          "prefix"
+        ],
+        [
+          "بمعطى",
+          "given",
+          "prefix"
+        ],
+        [
+          "اطلب",
+          "ask",
+          "prefix"
+        ],
+        [
+          "ليس",
+          "not",
+          "prefix"
+        ],
+        [
+          "خاصتي",
+          "my",
+          "my_prefix"
+        ],
+        [
+          "ذاتي",
+          "me",
+          "any"
+        ],
+        [
+          "قناة",
+          "channel",
+          "any"
+        ],
+        [
+          "نطاق",
+          "range",
+          "any"
+        ],
+        [
+          "صحيح",
+          "yes",
+          "any"
+        ],
+        [
+          "نعم",
+          "yes",
+          "any"
+        ],
+        [
+          "خطأ",
+          "no",
+          "any"
+        ],
+        [
+          "خطا",
+          "no",
+          "any"
+        ],
+        [
+          "رقم",
+          "Number",
+          "type"
+        ],
+        [
+          "عدد",
+          "Number",
+          "type"
+        ],
+        [
+          "عشري",
+          "Decimal",
+          "type"
+        ],
+        [
+          "نص",
+          "Text",
+          "type"
+        ],
+        [
+          "علم",
+          "Flag",
+          "type"
+        ],
+        [
+          "منطقي",
+          "Flag",
+          "type"
+        ],
+        [
+          "قائمة",
+          "List",
+          "type"
+        ],
+        [
+          "خاص",
+          "private",
+          "stmt"
+        ],
+        [
+          "خاصة",
+          "private",
+          "stmt"
+        ]
       ],
       "emit": {
         "use": "استخدم",
@@ -1737,7 +5155,8 @@
         "type_list": "قائمة",
         "article_a": "",
         "article_an": "",
-        "use_english_articles": false
+        "use_english_articles": false,
+        "private": "خاص"
       }
     },
     {
@@ -1746,155 +5165,721 @@
       "native_name": "Deutsch",
       "script": "latin",
       "cased": true,
-      "aliases": ["de", "deu", "ger", "german", "deutsch"],
-      "header_prefixes": ["sprache", "language"],
+      "aliases": [
+        "de",
+        "deu",
+        "ger",
+        "german",
+        "deutsch"
+      ],
+      "header_prefixes": [
+        "sprache",
+        "language"
+      ],
       "default_header": "Sprache: deutsch.",
       "period": ".",
       "comma": ", ",
       "rules": [
-        ["sonst wenn", "Otherwise if", "stmt"],
-        ["sonst", "Otherwise", "stmt"],
-        ["zum start", "To start", "stmt"],
-        ["für jedes", "For each", "stmt"],
-        ["fuer jedes", "For each", "stmt"],
-        ["wiederhole solange", "Repeat while", "stmt"],
-        ["ändere das erste element von", "Change the first item of", "stmt"],
-        ["ändere element", "Change item", "stmt"],
-        ["entferne das letzte element aus", "Remove the last item from", "stmt"],
-        ["entferne element", "Remove the item", "stmt"],
-        ["definiere merkmal", "define trait", "stmt"],
-        ["definiere extern", "external define", "stmt"],
-        ["asynchron definiere", "Async To", "stmt"],
-        ["gib zurück", "Give back", "stmt"],
-        ["gib zurueck", "Give back", "stmt"],
-        ["definiere", "To", "stmt"],
-        ["implementiere", "implement", "stmt"],
-        ["struktur", "A", "stmt"],
-        ["auswahl", "A", "stmt"],
-        ["ein", "A", "stmt"],
-        ["eine", "A", "stmt"],
-        ["benutze", "Use", "stmt"],
-        ["verwende", "Use", "stmt"],
-        ["importiere", "Use", "stmt"],
-        ["sei", "Let", "stmt"],
-        ["setze", "Let", "stmt"],
-        ["ändere", "Change", "stmt"],
-        ["aendere", "Change", "stmt"],
-        ["erhöhe", "Increase", "stmt"],
-        ["erhoehe", "Increase", "stmt"],
-        ["verringere", "Decrease", "stmt"],
-        ["sage", "Say", "stmt"],
-        ["zeige", "Say", "stmt"],
-        ["drucke", "Say", "stmt"],
-        ["rückgabe", "Give back", "stmt"],
-        ["wenn", "If", "stmt"],
-        ["wiederhole", "Repeat", "stmt"],
-        ["stoppe", "Stop", "stmt"],
-        ["abbrechen", "Stop", "stmt"],
-        ["überspringe", "Skip", "stmt"],
-        ["ueberspringe", "Skip", "stmt"],
-        ["prüfe", "Check", "stmt"],
-        ["pruefe", "Check", "stmt"],
-        ["falls", "When", "stmt"],
-        ["füge", "Append", "stmt"],
-        ["fuege", "Append", "stmt"],
-        ["schreibe", "Write", "stmt"],
-        ["frage", "Ask", "stmt"],
-        ["starte", "Spawn", "stmt"],
-        ["sende", "Send", "stmt"],
-        ["fertig", "Done", "stmt"],
-        ["ende", "Done", "stmt"],
-
-        ["ist kleiner oder gleich", "is at most", "infix"],
-        ["ist größer oder gleich", "is at least", "infix"],
-        ["ist ungleich", "is not", "infix"],
-        ["ist teilbar durch", "is divisible by", "infix"],
-        ["ist kleiner als", "is less than", "infix"],
-        ["ist größer als", "is greater than", "infix"],
-        ["ist groesser als", "is greater than", "infix"],
-        ["ist höchstens", "is at most", "infix"],
-        ["ist hoechstens", "is at most", "infix"],
-        ["ist mindestens", "is at least", "infix"],
-        ["ist gleich", "equals", "infix"],
-        ["ist nicht leer", "is not empty", "infix"],
-        ["ist leer", "is empty", "infix"],
-        ["ist positiv", "is positive", "infix"],
-        ["ist negativ", "is negative", "infix"],
-        ["ist gerade", "is even", "infix"],
-        ["ist ungerade", "is odd", "infix"],
-        ["ist null", "is zero", "infix"],
-        ["ist nicht", "is not", "infix"],
-        ["kleiner als", "is less than", "infix"],
-        ["größer als", "is greater than", "infix"],
-        ["groesser als", "is greater than", "infix"],
-        ["kann sein", "can be", "infix"],
-        ["verbunden mit", "joined with", "infix"],
-        ["in die datei", "to the file", "infix"],
-        ["und auch", "and also", "infix"],
-        ["oder sonst", "or else", "infix"],
-        ["multipliziert mit", "multiplied by", "infix"],
-        ["geteilt durch", "divided by", "infix"],
-        ["enthält", "contains", "infix"],
-        ["enthaelt", "contains", "infix"],
-        ["ergibt", "returning", "infix"],
-        ["hat", "has", "infix"],
-        ["auf", "on", "infix"],
-        ["aus", "from", "infix"],
-        ["für", "for", "infix"],
-        ["fuer", "for", "infix"],
-        ["als", "as", "infix"],
-        ["mit", "with", "infix"],
-        ["um", "by", "infix"],
-        ["modulo", "modulo", "infix"],
-        ["plus", "plus", "infix"],
-        ["minus", "minus", "infix"],
-        ["mal", "times", "infix"],
-        ["in", "in", "infix"],
-        ["von", "of", "infix"],
-        ["gleich", "be", "infix"],
-        ["ist", "is", "infix"],
-        ["zu", "to", "infix"],
-        ["an", "to", "infix"],
-        ["und", "and", "infix"],
-        ["oder", "or", "infix"],
-
-        ["das erste element von", "the first item of", "prefix"],
-        ["das letzte element von", "the last item of", "prefix"],
-        ["element", "the item", "prefix"],
-        ["die länge von", "the length of", "prefix"],
-        ["die laenge von", "the length of", "prefix"],
-        ["in großbuchstaben von", "the uppercase of", "prefix"],
-        ["in kleinbuchstaben von", "the lowercase of", "prefix"],
-        ["getrimmt von", "the trimmed of", "prefix"],
-        ["lies die datei", "read the file", "prefix"],
-        ["eine leere liste", "an empty list", "prefix"],
-        ["eine leere karte", "an empty map", "prefix"],
-        ["ein neues", "a new", "prefix"],
-        ["ein neuer", "a new", "prefix"],
-        ["empfange von", "receive from", "prefix"],
-        ["leihe", "borrow", "prefix"],
-        ["erwarte", "await", "prefix"],
-        ["versuche", "try", "prefix"],
-        ["gegeben", "given", "prefix"],
-        ["frage", "ask", "prefix"],
-        ["nicht", "not", "prefix"],
-
-        ["mein", "my", "my_prefix"],
-        ["mir", "me", "any"],
-        ["kanal", "channel", "any"],
-        ["bereich", "range", "any"],
-        ["wahr", "yes", "any"],
-        ["ja", "yes", "any"],
-        ["falsch", "no", "any"],
-        ["nein", "no", "any"],
-
-        ["Zahl", "Number", "type"],
-        ["Ganzzahl", "Number", "type"],
-        ["Dezimal", "Decimal", "type"],
-        ["Text", "Text", "type"],
-        ["Schalter", "Flag", "type"],
-        ["Wahrheitswert", "Flag", "type"],
-        ["Liste", "List", "type"]
+        [
+          "sonst wenn",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "sonst",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "zum start",
+          "To start",
+          "stmt"
+        ],
+        [
+          "für jedes",
+          "For each",
+          "stmt"
+        ],
+        [
+          "fuer jedes",
+          "For each",
+          "stmt"
+        ],
+        [
+          "wiederhole solange",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "ändere das erste element von",
+          "Change the first item of",
+          "stmt"
+        ],
+        [
+          "ändere element",
+          "Change item",
+          "stmt"
+        ],
+        [
+          "entferne das letzte element aus",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "entferne element",
+          "Remove the item",
+          "stmt"
+        ],
+        [
+          "definiere merkmal",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "definiere extern",
+          "external define",
+          "stmt"
+        ],
+        [
+          "asynchron definiere",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "gib zurück",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "gib zurueck",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "definiere",
+          "To",
+          "stmt"
+        ],
+        [
+          "implementiere",
+          "implement",
+          "stmt"
+        ],
+        [
+          "struktur",
+          "A",
+          "stmt"
+        ],
+        [
+          "auswahl",
+          "A",
+          "stmt"
+        ],
+        [
+          "ein",
+          "A",
+          "stmt"
+        ],
+        [
+          "eine",
+          "A",
+          "stmt"
+        ],
+        [
+          "benutze",
+          "Use",
+          "stmt"
+        ],
+        [
+          "verwende",
+          "Use",
+          "stmt"
+        ],
+        [
+          "importiere",
+          "Use",
+          "stmt"
+        ],
+        [
+          "sei",
+          "Let",
+          "stmt"
+        ],
+        [
+          "setze",
+          "Let",
+          "stmt"
+        ],
+        [
+          "ändere",
+          "Change",
+          "stmt"
+        ],
+        [
+          "aendere",
+          "Change",
+          "stmt"
+        ],
+        [
+          "erhöhe",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "erhoehe",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "verringere",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "sage",
+          "Say",
+          "stmt"
+        ],
+        [
+          "zeige",
+          "Say",
+          "stmt"
+        ],
+        [
+          "drucke",
+          "Say",
+          "stmt"
+        ],
+        [
+          "rückgabe",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "wenn",
+          "If",
+          "stmt"
+        ],
+        [
+          "wiederhole",
+          "Repeat",
+          "stmt"
+        ],
+        [
+          "stoppe",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "abbrechen",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "überspringe",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "ueberspringe",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "prüfe",
+          "Check",
+          "stmt"
+        ],
+        [
+          "pruefe",
+          "Check",
+          "stmt"
+        ],
+        [
+          "falls",
+          "When",
+          "stmt"
+        ],
+        [
+          "füge",
+          "Append",
+          "stmt"
+        ],
+        [
+          "fuege",
+          "Append",
+          "stmt"
+        ],
+        [
+          "schreibe",
+          "Write",
+          "stmt"
+        ],
+        [
+          "frage",
+          "Ask",
+          "stmt"
+        ],
+        [
+          "starte",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "sende",
+          "Send",
+          "stmt"
+        ],
+        [
+          "fertig",
+          "Done",
+          "stmt"
+        ],
+        [
+          "ende",
+          "Done",
+          "stmt"
+        ],
+        [
+          "ist kleiner oder gleich",
+          "is at most",
+          "infix"
+        ],
+        [
+          "ist größer oder gleich",
+          "is at least",
+          "infix"
+        ],
+        [
+          "ist ungleich",
+          "is not",
+          "infix"
+        ],
+        [
+          "ist teilbar durch",
+          "is divisible by",
+          "infix"
+        ],
+        [
+          "ist kleiner als",
+          "is less than",
+          "infix"
+        ],
+        [
+          "ist größer als",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "ist groesser als",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "ist höchstens",
+          "is at most",
+          "infix"
+        ],
+        [
+          "ist hoechstens",
+          "is at most",
+          "infix"
+        ],
+        [
+          "ist mindestens",
+          "is at least",
+          "infix"
+        ],
+        [
+          "ist gleich",
+          "equals",
+          "infix"
+        ],
+        [
+          "ist nicht leer",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "ist leer",
+          "is empty",
+          "infix"
+        ],
+        [
+          "ist positiv",
+          "is positive",
+          "infix"
+        ],
+        [
+          "ist negativ",
+          "is negative",
+          "infix"
+        ],
+        [
+          "ist gerade",
+          "is even",
+          "infix"
+        ],
+        [
+          "ist ungerade",
+          "is odd",
+          "infix"
+        ],
+        [
+          "ist null",
+          "is zero",
+          "infix"
+        ],
+        [
+          "ist nicht",
+          "is not",
+          "infix"
+        ],
+        [
+          "kleiner als",
+          "is less than",
+          "infix"
+        ],
+        [
+          "größer als",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "groesser als",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "kann sein",
+          "can be",
+          "infix"
+        ],
+        [
+          "verbunden mit",
+          "joined with",
+          "infix"
+        ],
+        [
+          "in die datei",
+          "to the file",
+          "infix"
+        ],
+        [
+          "und auch",
+          "and also",
+          "infix"
+        ],
+        [
+          "oder sonst",
+          "or else",
+          "infix"
+        ],
+        [
+          "multipliziert mit",
+          "multiplied by",
+          "infix"
+        ],
+        [
+          "geteilt durch",
+          "divided by",
+          "infix"
+        ],
+        [
+          "enthält",
+          "contains",
+          "infix"
+        ],
+        [
+          "enthaelt",
+          "contains",
+          "infix"
+        ],
+        [
+          "ergibt",
+          "returning",
+          "infix"
+        ],
+        [
+          "hat",
+          "has",
+          "infix"
+        ],
+        [
+          "auf",
+          "on",
+          "infix"
+        ],
+        [
+          "aus",
+          "from",
+          "infix"
+        ],
+        [
+          "für",
+          "for",
+          "infix"
+        ],
+        [
+          "fuer",
+          "for",
+          "infix"
+        ],
+        [
+          "als",
+          "as",
+          "infix"
+        ],
+        [
+          "mit",
+          "with",
+          "infix"
+        ],
+        [
+          "um",
+          "by",
+          "infix"
+        ],
+        [
+          "modulo",
+          "modulo",
+          "infix"
+        ],
+        [
+          "plus",
+          "plus",
+          "infix"
+        ],
+        [
+          "minus",
+          "minus",
+          "infix"
+        ],
+        [
+          "mal",
+          "times",
+          "infix"
+        ],
+        [
+          "in",
+          "in",
+          "infix"
+        ],
+        [
+          "von",
+          "of",
+          "infix"
+        ],
+        [
+          "gleich",
+          "be",
+          "infix"
+        ],
+        [
+          "ist",
+          "is",
+          "infix"
+        ],
+        [
+          "zu",
+          "to",
+          "infix"
+        ],
+        [
+          "an",
+          "to",
+          "infix"
+        ],
+        [
+          "und",
+          "and",
+          "infix"
+        ],
+        [
+          "oder",
+          "or",
+          "infix"
+        ],
+        [
+          "das erste element von",
+          "the first item of",
+          "prefix"
+        ],
+        [
+          "das letzte element von",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "element",
+          "the item",
+          "prefix"
+        ],
+        [
+          "die länge von",
+          "the length of",
+          "prefix"
+        ],
+        [
+          "die laenge von",
+          "the length of",
+          "prefix"
+        ],
+        [
+          "in großbuchstaben von",
+          "the uppercase of",
+          "prefix"
+        ],
+        [
+          "in kleinbuchstaben von",
+          "the lowercase of",
+          "prefix"
+        ],
+        [
+          "getrimmt von",
+          "the trimmed of",
+          "prefix"
+        ],
+        [
+          "lies die datei",
+          "read the file",
+          "prefix"
+        ],
+        [
+          "eine leere liste",
+          "an empty list",
+          "prefix"
+        ],
+        [
+          "eine leere karte",
+          "an empty map",
+          "prefix"
+        ],
+        [
+          "ein neues",
+          "a new",
+          "prefix"
+        ],
+        [
+          "ein neuer",
+          "a new",
+          "prefix"
+        ],
+        [
+          "empfange von",
+          "receive from",
+          "prefix"
+        ],
+        [
+          "leihe",
+          "borrow",
+          "prefix"
+        ],
+        [
+          "erwarte",
+          "await",
+          "prefix"
+        ],
+        [
+          "versuche",
+          "try",
+          "prefix"
+        ],
+        [
+          "gegeben",
+          "given",
+          "prefix"
+        ],
+        [
+          "frage",
+          "ask",
+          "prefix"
+        ],
+        [
+          "nicht",
+          "not",
+          "prefix"
+        ],
+        [
+          "mein",
+          "my",
+          "my_prefix"
+        ],
+        [
+          "mir",
+          "me",
+          "any"
+        ],
+        [
+          "kanal",
+          "channel",
+          "any"
+        ],
+        [
+          "bereich",
+          "range",
+          "any"
+        ],
+        [
+          "wahr",
+          "yes",
+          "any"
+        ],
+        [
+          "ja",
+          "yes",
+          "any"
+        ],
+        [
+          "falsch",
+          "no",
+          "any"
+        ],
+        [
+          "nein",
+          "no",
+          "any"
+        ],
+        [
+          "Zahl",
+          "Number",
+          "type"
+        ],
+        [
+          "Ganzzahl",
+          "Number",
+          "type"
+        ],
+        [
+          "Dezimal",
+          "Decimal",
+          "type"
+        ],
+        [
+          "Text",
+          "Text",
+          "type"
+        ],
+        [
+          "Schalter",
+          "Flag",
+          "type"
+        ],
+        [
+          "Wahrheitswert",
+          "Flag",
+          "type"
+        ],
+        [
+          "Liste",
+          "List",
+          "type"
+        ],
+        [
+          "privat",
+          "private",
+          "stmt"
+        ]
       ],
       "emit": {
         "use": "Benutze",
@@ -2007,7 +5992,8 @@
         "type_list": "Liste",
         "article_a": "",
         "article_an": "",
-        "use_english_articles": false
+        "use_english_articles": false,
+        "private": "Privat"
       }
     },
     {
@@ -2016,135 +6002,622 @@
       "native_name": "日本語",
       "script": "kana",
       "cased": false,
-      "aliases": ["ja", "jp", "jpn", "japanese", "日本語", "にほんご"],
-      "header_prefixes": ["言語", "language"],
+      "aliases": [
+        "ja",
+        "jp",
+        "jpn",
+        "japanese",
+        "日本語",
+        "にほんご"
+      ],
+      "header_prefixes": [
+        "言語",
+        "language"
+      ],
       "default_header": "言語: 日本語。",
       "period": "。",
       "comma": "，",
       "rules": [
-        ["そうでなければもし", "Otherwise if", "stmt"],
-        ["そうでなければ", "Otherwise", "stmt"],
-        ["それ以外", "Otherwise", "stmt"],
-        ["繰り返す 間", "Repeat while", "stmt"],
-        ["最初の要素を変更 から", "Change the first item of", "stmt"],
-        ["要素を変更", "Change item", "stmt"],
-        ["最後の要素を削除 から", "Remove the last item from", "stmt"],
-        ["要素を削除", "Remove the item", "stmt"],
-        ["特性 定義", "define trait", "stmt"],
-        ["外部 定義", "external define", "stmt"],
-        ["非同期 定義", "Async To", "stmt"],
-        ["開始", "To start", "stmt"],
-        ["構造", "A", "stmt"],
-        ["選択", "A", "stmt"],
-        ["使用", "Use", "stmt"],
-        ["取込", "Use", "stmt"],
-        ["定義", "To", "stmt"],
-        ["実装", "implement", "stmt"],
-        ["変数", "Let", "stmt"],
-        ["変更", "Change", "stmt"],
-        ["増やす", "Increase", "stmt"],
-        ["減らす", "Decrease", "stmt"],
-        ["表示", "Say", "stmt"],
-        ["言う", "Say", "stmt"],
-        ["出力", "Say", "stmt"],
-        ["返す", "Give back", "stmt"],
-        ["戻す", "Give back", "stmt"],
-        ["もし", "If", "stmt"],
-        ["繰り返す", "Repeat", "stmt"],
-        ["各要素", "For each", "stmt"],
-        ["止める", "Stop", "stmt"],
-        ["抜ける", "Stop", "stmt"],
-        ["飛ばす", "Skip", "stmt"],
-        ["続ける", "Skip", "stmt"],
-        ["照合", "Check", "stmt"],
-        ["場合", "When", "stmt"],
-        ["追加", "Append", "stmt"],
-        ["書く", "Write", "stmt"],
-        ["呼ぶ", "Ask", "stmt"],
-        ["起動", "Spawn", "stmt"],
-        ["送信", "Send", "stmt"],
-        ["終わり", "Done", "stmt"],
-        ["終了", "Done", "stmt"],
-
-        ["より小さい", "is less than", "infix"],
-        ["より大きい", "is greater than", "infix"],
-        ["以下", "is at most", "infix"],
-        ["以上", "is at least", "infix"],
-        ["と等しい", "equals", "infix"],
-        ["と異なる", "is not", "infix"],
-        ["ではない", "is not", "infix"],
-        ["割り切れる", "is divisible by", "infix"],
-        ["空でない", "is not empty", "infix"],
-        ["空である", "is empty", "infix"],
-        ["偶数", "is even", "infix"],
-        ["奇数", "is odd", "infix"],
-        ["正数", "is positive", "infix"],
-        ["負数", "is negative", "infix"],
-        ["ゼロ", "is zero", "infix"],
-        ["種類は", "can be", "infix"],
-        ["結合", "joined with", "infix"],
-        ["含む", "contains", "infix"],
-        ["ファイルへ", "to the file", "infix"],
-        ["かつ", "and also", "infix"],
-        ["または別に", "or else", "infix"],
-        ["戻り値", "returning", "infix"],
-        ["持つ", "has", "infix"],
-        ["対象", "on", "infix"],
-        ["向け", "for", "infix"],
-        ["として", "as", "infix"],
-        ["引数", "with", "infix"],
-        ["付き", "with", "infix"],
-        ["実行", "to", "infix"],
-        ["足す", "plus", "infix"],
-        ["引く", "minus", "infix"],
-        ["掛ける", "multiplied by", "infix"],
-        ["割る", "divided by", "infix"],
-        ["余り", "modulo", "infix"],
-        ["回", "times", "infix"],
-        ["だけ", "by", "infix"],
-        ["から", "from", "infix"],
-        ["属する", "of", "infix"],
-        ["の中", "in", "infix"],
-        ["である", "is", "infix"],
-        ["または", "or", "infix"],
-        ["へ", "to", "infix"],
-        ["を", "to", "infix"],
-        ["は", "be", "infix"],
-        ["と", "and", "infix"],
-        ["の", "'s", "possessive"],
-
-        ["最初の要素", "the first item of", "prefix"],
-        ["最後の要素", "the last item of", "prefix"],
-        ["要素番号", "the item", "prefix"],
-        ["長さ", "the length of", "prefix"],
-        ["大文字", "the uppercase of", "prefix"],
-        ["小文字", "the lowercase of", "prefix"],
-        ["前後除去", "the trimmed of", "prefix"],
-        ["ファイル読む", "read the file", "prefix"],
-        ["空リスト", "an empty list", "prefix"],
-        ["空マップ", "an empty map", "prefix"],
-        ["新規", "a new", "prefix"],
-        ["受信", "receive from", "prefix"],
-        ["借用", "borrow", "prefix"],
-        ["待機", "await", "prefix"],
-        ["試行", "try", "prefix"],
-        ["引数受", "given", "prefix"],
-        ["呼ぶ", "ask", "prefix"],
-        ["非", "not", "prefix"],
-
-        ["私の", "my", "my_prefix"],
-        ["私", "me", "any"],
-        ["チャネル", "channel", "any"],
-        ["範囲", "range", "any"],
-        ["真", "yes", "any"],
-        ["偽", "no", "any"],
-
-        ["整数", "Number", "type"],
-        ["小数", "Decimal", "type"],
-        ["テキスト", "Text", "type"],
-        ["文字列", "Text", "type"],
-        ["真偽", "Flag", "type"],
-        ["リスト", "List", "type"]
+        [
+          "そうでなければもし",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "そうでなければ",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "それ以外",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "繰り返す 間",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "最初の要素を変更 から",
+          "Change the first item of",
+          "stmt"
+        ],
+        [
+          "要素を変更",
+          "Change item",
+          "stmt"
+        ],
+        [
+          "最後の要素を削除 から",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "要素を削除",
+          "Remove the item",
+          "stmt"
+        ],
+        [
+          "特性 定義",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "外部 定義",
+          "external define",
+          "stmt"
+        ],
+        [
+          "非同期 定義",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "開始",
+          "To start",
+          "stmt"
+        ],
+        [
+          "構造",
+          "A",
+          "stmt"
+        ],
+        [
+          "選択",
+          "A",
+          "stmt"
+        ],
+        [
+          "使用",
+          "Use",
+          "stmt"
+        ],
+        [
+          "取込",
+          "Use",
+          "stmt"
+        ],
+        [
+          "定義",
+          "To",
+          "stmt"
+        ],
+        [
+          "実装",
+          "implement",
+          "stmt"
+        ],
+        [
+          "変数",
+          "Let",
+          "stmt"
+        ],
+        [
+          "変更",
+          "Change",
+          "stmt"
+        ],
+        [
+          "増やす",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "減らす",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "表示",
+          "Say",
+          "stmt"
+        ],
+        [
+          "言う",
+          "Say",
+          "stmt"
+        ],
+        [
+          "出力",
+          "Say",
+          "stmt"
+        ],
+        [
+          "返す",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "戻す",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "もし",
+          "If",
+          "stmt"
+        ],
+        [
+          "繰り返す",
+          "Repeat",
+          "stmt"
+        ],
+        [
+          "各要素",
+          "For each",
+          "stmt"
+        ],
+        [
+          "止める",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "抜ける",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "飛ばす",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "続ける",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "照合",
+          "Check",
+          "stmt"
+        ],
+        [
+          "場合",
+          "When",
+          "stmt"
+        ],
+        [
+          "追加",
+          "Append",
+          "stmt"
+        ],
+        [
+          "書く",
+          "Write",
+          "stmt"
+        ],
+        [
+          "呼ぶ",
+          "Ask",
+          "stmt"
+        ],
+        [
+          "起動",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "送信",
+          "Send",
+          "stmt"
+        ],
+        [
+          "終わり",
+          "Done",
+          "stmt"
+        ],
+        [
+          "終了",
+          "Done",
+          "stmt"
+        ],
+        [
+          "より小さい",
+          "is less than",
+          "infix"
+        ],
+        [
+          "より大きい",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "以下",
+          "is at most",
+          "infix"
+        ],
+        [
+          "以上",
+          "is at least",
+          "infix"
+        ],
+        [
+          "と等しい",
+          "equals",
+          "infix"
+        ],
+        [
+          "と異なる",
+          "is not",
+          "infix"
+        ],
+        [
+          "ではない",
+          "is not",
+          "infix"
+        ],
+        [
+          "割り切れる",
+          "is divisible by",
+          "infix"
+        ],
+        [
+          "空でない",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "空である",
+          "is empty",
+          "infix"
+        ],
+        [
+          "偶数",
+          "is even",
+          "infix"
+        ],
+        [
+          "奇数",
+          "is odd",
+          "infix"
+        ],
+        [
+          "正数",
+          "is positive",
+          "infix"
+        ],
+        [
+          "負数",
+          "is negative",
+          "infix"
+        ],
+        [
+          "ゼロ",
+          "is zero",
+          "infix"
+        ],
+        [
+          "種類は",
+          "can be",
+          "infix"
+        ],
+        [
+          "結合",
+          "joined with",
+          "infix"
+        ],
+        [
+          "含む",
+          "contains",
+          "infix"
+        ],
+        [
+          "ファイルへ",
+          "to the file",
+          "infix"
+        ],
+        [
+          "かつ",
+          "and also",
+          "infix"
+        ],
+        [
+          "または別に",
+          "or else",
+          "infix"
+        ],
+        [
+          "戻り値",
+          "returning",
+          "infix"
+        ],
+        [
+          "持つ",
+          "has",
+          "infix"
+        ],
+        [
+          "対象",
+          "on",
+          "infix"
+        ],
+        [
+          "向け",
+          "for",
+          "infix"
+        ],
+        [
+          "として",
+          "as",
+          "infix"
+        ],
+        [
+          "引数",
+          "with",
+          "infix"
+        ],
+        [
+          "付き",
+          "with",
+          "infix"
+        ],
+        [
+          "実行",
+          "to",
+          "infix"
+        ],
+        [
+          "足す",
+          "plus",
+          "infix"
+        ],
+        [
+          "引く",
+          "minus",
+          "infix"
+        ],
+        [
+          "掛ける",
+          "multiplied by",
+          "infix"
+        ],
+        [
+          "割る",
+          "divided by",
+          "infix"
+        ],
+        [
+          "余り",
+          "modulo",
+          "infix"
+        ],
+        [
+          "回",
+          "times",
+          "infix"
+        ],
+        [
+          "だけ",
+          "by",
+          "infix"
+        ],
+        [
+          "から",
+          "from",
+          "infix"
+        ],
+        [
+          "属する",
+          "of",
+          "infix"
+        ],
+        [
+          "の中",
+          "in",
+          "infix"
+        ],
+        [
+          "である",
+          "is",
+          "infix"
+        ],
+        [
+          "または",
+          "or",
+          "infix"
+        ],
+        [
+          "へ",
+          "to",
+          "infix"
+        ],
+        [
+          "を",
+          "to",
+          "infix"
+        ],
+        [
+          "は",
+          "be",
+          "infix"
+        ],
+        [
+          "と",
+          "and",
+          "infix"
+        ],
+        [
+          "の",
+          "'s",
+          "possessive"
+        ],
+        [
+          "最初の要素",
+          "the first item of",
+          "prefix"
+        ],
+        [
+          "最後の要素",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "要素番号",
+          "the item",
+          "prefix"
+        ],
+        [
+          "長さ",
+          "the length of",
+          "prefix"
+        ],
+        [
+          "大文字",
+          "the uppercase of",
+          "prefix"
+        ],
+        [
+          "小文字",
+          "the lowercase of",
+          "prefix"
+        ],
+        [
+          "前後除去",
+          "the trimmed of",
+          "prefix"
+        ],
+        [
+          "ファイル読む",
+          "read the file",
+          "prefix"
+        ],
+        [
+          "空リスト",
+          "an empty list",
+          "prefix"
+        ],
+        [
+          "空マップ",
+          "an empty map",
+          "prefix"
+        ],
+        [
+          "新規",
+          "a new",
+          "prefix"
+        ],
+        [
+          "受信",
+          "receive from",
+          "prefix"
+        ],
+        [
+          "借用",
+          "borrow",
+          "prefix"
+        ],
+        [
+          "待機",
+          "await",
+          "prefix"
+        ],
+        [
+          "試行",
+          "try",
+          "prefix"
+        ],
+        [
+          "引数受",
+          "given",
+          "prefix"
+        ],
+        [
+          "呼ぶ",
+          "ask",
+          "prefix"
+        ],
+        [
+          "非",
+          "not",
+          "prefix"
+        ],
+        [
+          "私の",
+          "my",
+          "my_prefix"
+        ],
+        [
+          "私",
+          "me",
+          "any"
+        ],
+        [
+          "チャネル",
+          "channel",
+          "any"
+        ],
+        [
+          "範囲",
+          "range",
+          "any"
+        ],
+        [
+          "真",
+          "yes",
+          "any"
+        ],
+        [
+          "偽",
+          "no",
+          "any"
+        ],
+        [
+          "整数",
+          "Number",
+          "type"
+        ],
+        [
+          "小数",
+          "Decimal",
+          "type"
+        ],
+        [
+          "テキスト",
+          "Text",
+          "type"
+        ],
+        [
+          "文字列",
+          "Text",
+          "type"
+        ],
+        [
+          "真偽",
+          "Flag",
+          "type"
+        ],
+        [
+          "リスト",
+          "List",
+          "type"
+        ],
+        [
+          "非公開",
+          "private",
+          "stmt"
+        ]
       ],
       "emit": {
         "use": "使用",
@@ -2257,7 +6730,8 @@
         "type_list": "リスト",
         "article_a": "",
         "article_an": "",
-        "use_english_articles": false
+        "use_english_articles": false,
+        "private": "非公開"
       }
     },
     {
@@ -2266,136 +6740,630 @@
       "native_name": "Русский",
       "script": "cyrillic",
       "cased": true,
-      "aliases": ["ru", "rus", "russian", "русский"],
-      "header_prefixes": ["язык", "language"],
+      "aliases": [
+        "ru",
+        "rus",
+        "russian",
+        "русский"
+      ],
+      "header_prefixes": [
+        "язык",
+        "language"
+      ],
       "default_header": "Язык: русский.",
       "period": ".",
       "comma": ", ",
       "rules": [
-        ["иначе если", "Otherwise if", "stmt"],
-        ["иначе", "Otherwise", "stmt"],
-        ["повторять пока", "Repeat while", "stmt"],
-        ["для каждого", "For each", "stmt"],
-        ["изменить первый элемент из", "Change the first item of", "stmt"],
-        ["изменить элемент", "Change item", "stmt"],
-        ["удалить последний элемент из", "Remove the last item from", "stmt"],
-        ["удалить элемент", "Remove the item", "stmt"],
-        ["определить типаж", "define trait", "stmt"],
-        ["внешне определить", "external define", "stmt"],
-        ["асинхронно определить", "Async To", "stmt"],
-        ["начать", "To start", "stmt"],
-        ["структура", "A", "stmt"],
-        ["выбор", "A", "stmt"],
-        ["использовать", "Use", "stmt"],
-        ["импортировать", "Use", "stmt"],
-        ["определить", "To", "stmt"],
-        ["чтобы", "To", "stmt"],
-        ["реализовать", "implement", "stmt"],
-        ["пусть", "Let", "stmt"],
-        ["изменить", "Change", "stmt"],
-        ["увеличить", "Increase", "stmt"],
-        ["уменьшить", "Decrease", "stmt"],
-        ["сказать", "Say", "stmt"],
-        ["показать", "Say", "stmt"],
-        ["печать", "Say", "stmt"],
-        ["вернуть", "Give back", "stmt"],
-        ["если", "If", "stmt"],
-        ["повторять", "Repeat", "stmt"],
-        ["остановить", "Stop", "stmt"],
-        ["прервать", "Stop", "stmt"],
-        ["пропустить", "Skip", "stmt"],
-        ["продолжить", "Skip", "stmt"],
-        ["проверить", "Check", "stmt"],
-        ["когда", "When", "stmt"],
-        ["добавить", "Append", "stmt"],
-        ["записать", "Write", "stmt"],
-        ["попросить", "Ask", "stmt"],
-        ["запустить", "Spawn", "stmt"],
-        ["отправить", "Send", "stmt"],
-        ["конец", "Done", "stmt"],
-
-        ["меньше или равно", "is at most", "infix"],
-        ["больше или равно", "is at least", "infix"],
-        ["делится на", "is divisible by", "infix"],
-        ["не пусто", "is not empty", "infix"],
-        ["может быть", "can be", "infix"],
-        ["меньше чем", "is less than", "infix"],
-        ["больше чем", "is greater than", "infix"],
-        ["не более", "is at most", "infix"],
-        ["не менее", "is at least", "infix"],
-        ["не равно", "is not", "infix"],
-        ["не есть", "is not", "infix"],
-        ["пусто", "is empty", "infix"],
-        ["положительно", "is positive", "infix"],
-        ["отрицательно", "is negative", "infix"],
-        ["чётно", "is even", "infix"],
-        ["четно", "is even", "infix"],
-        ["нечётно", "is odd", "infix"],
-        ["нечетно", "is odd", "infix"],
-        ["ноль", "is zero", "infix"],
-        ["соединено с", "joined with", "infix"],
-        ["в файл", "to the file", "infix"],
-        ["и также", "and also", "infix"],
-        ["или иначе", "or else", "infix"],
-        ["умножить на", "multiplied by", "infix"],
-        ["разделить на", "divided by", "infix"],
-        ["содержит", "contains", "infix"],
-        ["возвращая", "returning", "infix"],
-        ["имеет", "has", "infix"],
-        ["для", "on", "infix"],
-        ["типа", "for", "infix"],
-        ["как", "as", "infix"],
-        ["остаток", "modulo", "infix"],
-        ["плюс", "plus", "infix"],
-        ["минус", "minus", "infix"],
-        ["раз", "times", "infix"],
-        ["есть", "is", "infix"],
-        ["равно", "equals", "infix"],
-        ["станет", "be", "infix"],
-        ["от", "from", "infix"],
-        ["из", "of", "infix"],
-        ["на", "by", "infix"],
-        ["к", "to", "infix"],
-        ["в", "in", "infix"],
-        ["с", "with", "infix"],
-        ["или", "or", "infix"],
-        ["и", "and", "infix"],
-
-        ["первый элемент из", "the first item of", "prefix"],
-        ["последний элемент из", "the last item of", "prefix"],
-        ["элемент", "the item", "prefix"],
-        ["длина из", "the length of", "prefix"],
-        ["заглавные из", "the uppercase of", "prefix"],
-        ["строчные из", "the lowercase of", "prefix"],
-        ["обрезка из", "the trimmed of", "prefix"],
-        ["прочитать файл", "read the file", "prefix"],
-        ["пустой список", "an empty list", "prefix"],
-        ["пустая карта", "an empty map", "prefix"],
-        ["новый", "a new", "prefix"],
-        ["получить из", "receive from", "prefix"],
-        ["одолжить", "borrow", "prefix"],
-        ["ждать", "await", "prefix"],
-        ["попробовать", "try", "prefix"],
-        ["дано", "given", "prefix"],
-        ["попросить", "ask", "prefix"],
-        ["не", "not", "prefix"],
-
-        ["мой", "my", "my_prefix"],
-        ["себя", "me", "any"],
-        ["канал", "channel", "any"],
-        ["диапазон", "range", "any"],
-        ["истина", "yes", "any"],
-        ["да", "yes", "any"],
-        ["ложь", "no", "any"],
-        ["нет", "no", "any"],
-
-        ["Число", "Number", "type"],
-        ["Целое", "Number", "type"],
-        ["Дробь", "Decimal", "type"],
-        ["Текст", "Text", "type"],
-        ["Флаг", "Flag", "type"],
-        ["Логика", "Flag", "type"],
-        ["Список", "List", "type"]
+        [
+          "иначе если",
+          "Otherwise if",
+          "stmt"
+        ],
+        [
+          "иначе",
+          "Otherwise",
+          "stmt"
+        ],
+        [
+          "повторять пока",
+          "Repeat while",
+          "stmt"
+        ],
+        [
+          "для каждого",
+          "For each",
+          "stmt"
+        ],
+        [
+          "изменить первый элемент из",
+          "Change the first item of",
+          "stmt"
+        ],
+        [
+          "изменить элемент",
+          "Change item",
+          "stmt"
+        ],
+        [
+          "удалить последний элемент из",
+          "Remove the last item from",
+          "stmt"
+        ],
+        [
+          "удалить элемент",
+          "Remove the item",
+          "stmt"
+        ],
+        [
+          "определить типаж",
+          "define trait",
+          "stmt"
+        ],
+        [
+          "внешне определить",
+          "external define",
+          "stmt"
+        ],
+        [
+          "асинхронно определить",
+          "Async To",
+          "stmt"
+        ],
+        [
+          "начать",
+          "To start",
+          "stmt"
+        ],
+        [
+          "структура",
+          "A",
+          "stmt"
+        ],
+        [
+          "выбор",
+          "A",
+          "stmt"
+        ],
+        [
+          "использовать",
+          "Use",
+          "stmt"
+        ],
+        [
+          "импортировать",
+          "Use",
+          "stmt"
+        ],
+        [
+          "определить",
+          "To",
+          "stmt"
+        ],
+        [
+          "чтобы",
+          "To",
+          "stmt"
+        ],
+        [
+          "реализовать",
+          "implement",
+          "stmt"
+        ],
+        [
+          "пусть",
+          "Let",
+          "stmt"
+        ],
+        [
+          "изменить",
+          "Change",
+          "stmt"
+        ],
+        [
+          "увеличить",
+          "Increase",
+          "stmt"
+        ],
+        [
+          "уменьшить",
+          "Decrease",
+          "stmt"
+        ],
+        [
+          "сказать",
+          "Say",
+          "stmt"
+        ],
+        [
+          "показать",
+          "Say",
+          "stmt"
+        ],
+        [
+          "печать",
+          "Say",
+          "stmt"
+        ],
+        [
+          "вернуть",
+          "Give back",
+          "stmt"
+        ],
+        [
+          "если",
+          "If",
+          "stmt"
+        ],
+        [
+          "повторять",
+          "Repeat",
+          "stmt"
+        ],
+        [
+          "остановить",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "прервать",
+          "Stop",
+          "stmt"
+        ],
+        [
+          "пропустить",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "продолжить",
+          "Skip",
+          "stmt"
+        ],
+        [
+          "проверить",
+          "Check",
+          "stmt"
+        ],
+        [
+          "когда",
+          "When",
+          "stmt"
+        ],
+        [
+          "добавить",
+          "Append",
+          "stmt"
+        ],
+        [
+          "записать",
+          "Write",
+          "stmt"
+        ],
+        [
+          "попросить",
+          "Ask",
+          "stmt"
+        ],
+        [
+          "запустить",
+          "Spawn",
+          "stmt"
+        ],
+        [
+          "отправить",
+          "Send",
+          "stmt"
+        ],
+        [
+          "конец",
+          "Done",
+          "stmt"
+        ],
+        [
+          "меньше или равно",
+          "is at most",
+          "infix"
+        ],
+        [
+          "больше или равно",
+          "is at least",
+          "infix"
+        ],
+        [
+          "делится на",
+          "is divisible by",
+          "infix"
+        ],
+        [
+          "не пусто",
+          "is not empty",
+          "infix"
+        ],
+        [
+          "может быть",
+          "can be",
+          "infix"
+        ],
+        [
+          "меньше чем",
+          "is less than",
+          "infix"
+        ],
+        [
+          "больше чем",
+          "is greater than",
+          "infix"
+        ],
+        [
+          "не более",
+          "is at most",
+          "infix"
+        ],
+        [
+          "не менее",
+          "is at least",
+          "infix"
+        ],
+        [
+          "не равно",
+          "is not",
+          "infix"
+        ],
+        [
+          "не есть",
+          "is not",
+          "infix"
+        ],
+        [
+          "пусто",
+          "is empty",
+          "infix"
+        ],
+        [
+          "положительно",
+          "is positive",
+          "infix"
+        ],
+        [
+          "отрицательно",
+          "is negative",
+          "infix"
+        ],
+        [
+          "чётно",
+          "is even",
+          "infix"
+        ],
+        [
+          "четно",
+          "is even",
+          "infix"
+        ],
+        [
+          "нечётно",
+          "is odd",
+          "infix"
+        ],
+        [
+          "нечетно",
+          "is odd",
+          "infix"
+        ],
+        [
+          "ноль",
+          "is zero",
+          "infix"
+        ],
+        [
+          "соединено с",
+          "joined with",
+          "infix"
+        ],
+        [
+          "в файл",
+          "to the file",
+          "infix"
+        ],
+        [
+          "и также",
+          "and also",
+          "infix"
+        ],
+        [
+          "или иначе",
+          "or else",
+          "infix"
+        ],
+        [
+          "умножить на",
+          "multiplied by",
+          "infix"
+        ],
+        [
+          "разделить на",
+          "divided by",
+          "infix"
+        ],
+        [
+          "содержит",
+          "contains",
+          "infix"
+        ],
+        [
+          "возвращая",
+          "returning",
+          "infix"
+        ],
+        [
+          "имеет",
+          "has",
+          "infix"
+        ],
+        [
+          "для",
+          "on",
+          "infix"
+        ],
+        [
+          "типа",
+          "for",
+          "infix"
+        ],
+        [
+          "как",
+          "as",
+          "infix"
+        ],
+        [
+          "остаток",
+          "modulo",
+          "infix"
+        ],
+        [
+          "плюс",
+          "plus",
+          "infix"
+        ],
+        [
+          "минус",
+          "minus",
+          "infix"
+        ],
+        [
+          "раз",
+          "times",
+          "infix"
+        ],
+        [
+          "есть",
+          "is",
+          "infix"
+        ],
+        [
+          "равно",
+          "equals",
+          "infix"
+        ],
+        [
+          "станет",
+          "be",
+          "infix"
+        ],
+        [
+          "от",
+          "from",
+          "infix"
+        ],
+        [
+          "из",
+          "of",
+          "infix"
+        ],
+        [
+          "на",
+          "by",
+          "infix"
+        ],
+        [
+          "к",
+          "to",
+          "infix"
+        ],
+        [
+          "в",
+          "in",
+          "infix"
+        ],
+        [
+          "с",
+          "with",
+          "infix"
+        ],
+        [
+          "или",
+          "or",
+          "infix"
+        ],
+        [
+          "и",
+          "and",
+          "infix"
+        ],
+        [
+          "первый элемент из",
+          "the first item of",
+          "prefix"
+        ],
+        [
+          "последний элемент из",
+          "the last item of",
+          "prefix"
+        ],
+        [
+          "элемент",
+          "the item",
+          "prefix"
+        ],
+        [
+          "длина из",
+          "the length of",
+          "prefix"
+        ],
+        [
+          "заглавные из",
+          "the uppercase of",
+          "prefix"
+        ],
+        [
+          "строчные из",
+          "the lowercase of",
+          "prefix"
+        ],
+        [
+          "обрезка из",
+          "the trimmed of",
+          "prefix"
+        ],
+        [
+          "прочитать файл",
+          "read the file",
+          "prefix"
+        ],
+        [
+          "пустой список",
+          "an empty list",
+          "prefix"
+        ],
+        [
+          "пустая карта",
+          "an empty map",
+          "prefix"
+        ],
+        [
+          "новый",
+          "a new",
+          "prefix"
+        ],
+        [
+          "получить из",
+          "receive from",
+          "prefix"
+        ],
+        [
+          "одолжить",
+          "borrow",
+          "prefix"
+        ],
+        [
+          "ждать",
+          "await",
+          "prefix"
+        ],
+        [
+          "попробовать",
+          "try",
+          "prefix"
+        ],
+        [
+          "дано",
+          "given",
+          "prefix"
+        ],
+        [
+          "попросить",
+          "ask",
+          "prefix"
+        ],
+        [
+          "не",
+          "not",
+          "prefix"
+        ],
+        [
+          "мой",
+          "my",
+          "my_prefix"
+        ],
+        [
+          "себя",
+          "me",
+          "any"
+        ],
+        [
+          "канал",
+          "channel",
+          "any"
+        ],
+        [
+          "диапазон",
+          "range",
+          "any"
+        ],
+        [
+          "истина",
+          "yes",
+          "any"
+        ],
+        [
+          "да",
+          "yes",
+          "any"
+        ],
+        [
+          "ложь",
+          "no",
+          "any"
+        ],
+        [
+          "нет",
+          "no",
+          "any"
+        ],
+        [
+          "Число",
+          "Number",
+          "type"
+        ],
+        [
+          "Целое",
+          "Number",
+          "type"
+        ],
+        [
+          "Дробь",
+          "Decimal",
+          "type"
+        ],
+        [
+          "Текст",
+          "Text",
+          "type"
+        ],
+        [
+          "Флаг",
+          "Flag",
+          "type"
+        ],
+        [
+          "Логика",
+          "Flag",
+          "type"
+        ],
+        [
+          "Список",
+          "List",
+          "type"
+        ],
+        [
+          "приватный",
+          "private",
+          "stmt"
+        ],
+        [
+          "приватная",
+          "private",
+          "stmt"
+        ]
       ],
       "emit": {
         "use": "Использовать",
@@ -2508,7 +7476,8 @@
         "type_list": "Список",
         "article_a": "",
         "article_an": "",
-        "use_english_articles": false
+        "use_english_articles": false,
+        "private": "Приватный"
       }
     }
   ]

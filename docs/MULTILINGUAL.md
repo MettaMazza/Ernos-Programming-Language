@@ -148,9 +148,36 @@ ernos to-prose ./my_project --lang fr -o ./my_project_fr --verify
 
 # Emit single file to Japanese prose
 ernos emit examples/bakery.ep --prose --lang ja -o bakery_ja.ep
+
+# Rust-free self-hosted translation via `epc to-prose` (all 10 languages)
+./epc to-prose examples/bakery.ep --lang zh --verify -o bakery_zh.ep
+./epc to-prose examples/bakery.ep --lang ru --verify -o bakery_ru.ep
+
+# Multilingual AST-verified formatter (`ernos format`)
+ernos format my_file.ep                 # auto-detects Classic vs Fluid Prose and language
+ernos format my_file.ep --check         # CI check mode (exits 1 if changes needed)
+ernos format my_file.ep --prose --lang fr --stdout
 ```
 
 Every translation preserves comments, identifiers, string literals, and semantics, and verifies deep AST equivalence when `--verify` is passed.
+
+---
+
+## UTF-8 Text Runtime, Localized Diagnostics & Editor Support
+
+- **Unicode-Aware Text Builtins** (100% parity in both `ernos` and `epc`, while keeping `string_length`/`substring` byte-based for existing scanners):
+  - `utf8_length(s)` / Fluid Prose `the length of s` — codepoint count (`utf8_length("你好世界") == 4`)
+  - `byte_length(s)` — UTF-8 byte count (`byte_length("你好世界") == 12`)
+  - `utf8_substring(s, start, count)` — codepoint-indexed slice
+  - `utf8_char_at(s, idx)` — single UTF-8 character at codepoint index
+  - `utf8_codepoint_at(s, idx)` & `utf8_from_codepoint(cp)` — Unicode scalar conversion
+  - UTF-8-aware `string_upper`, `string_lower` (ASCII, Latin-1 Supplement `es/pt/fr/de`, Latin Extended-A, Cyrillic `ru`), and `string_trim` (including UTF-8 NBSP and CJK fullwidth space `　`).
+- **Localized Diagnostics with Original-Source Column Carets**:
+  - `ernos` maps every normalized token span back to its exact original Unicode column and renders localized error headers and messages in all 10 languages.
+  - `epc` emits localized compilation failure banners for non-English sources.
+- **VS Code Grammar & Unicode LSP**:
+  - [`ernosplain-syntax/ernosplain.tmLanguage.json`](../ernosplain-syntax/ernosplain.tmLanguage.json) is auto-generated from `i18n/languages.json` to highlight Classic, Fluid Prose, and all 10 world languages (headers, Unicode keywords, localized digits & punctuation).
+  - The built-in LSP (`ernos lsp`) supports Unicode identifiers, language-aware completions & hover, and localized diagnostics.
 
 ---
 
@@ -179,12 +206,13 @@ Both `ernos` and `epc` compile and link all four languages into one native binar
 
 ## Architecture
 
-- **Single Source of Truth**: [`i18n/languages.json`](../i18n/languages.json) defines all 10 language specifications, disambiguation rules, and prose emission vocabularies (1,205 rules total).
-- **Code Generator**: [`tools/gen_i18n.py`](../tools/gen_i18n.py) generates both [`src/i18n_tables.rs`](../src/i18n_tables.rs) (for Rust `ernos`) and [`ep_i18n_tables.ep`](../ep_i18n_tables.ep) (for self-hosted `epc`), guaranteeing zero drift.
+- **Single Source of Truth**: [`i18n/languages.json`](../i18n/languages.json) defines all 10 language specifications, disambiguation rules, and prose emission vocabularies (1,220 rules total).
+- **Code Generator**: [`tools/gen_i18n.py`](../tools/gen_i18n.py) generates [`src/i18n_tables.rs`](../src/i18n_tables.rs) (for Rust `ernos`), [`ep_i18n_tables.ep`](../ep_i18n_tables.ep) (for self-hosted `epc` including 10-language emit profiles for `epc to-prose`), and [`ernosplain-syntax/ernosplain.tmLanguage.json`](../ernosplain-syntax/ernosplain.tmLanguage.json) (VS Code grammar), guaranteeing zero drift.
 - **Zero-Overhead English Fast Path**: Standard English `.ep` files bypass normalization in $O(1)$ without touching a single character.
 - **Context-Aware Disambiguation**: Rules are scoped (`stmt`, `infix`, `prefix`, `my_prefix`, `possessive`, `type`, `any`) so single-letter keywords (`y`, `o`, `e`, `a`, `و`, `и`, `в`, `с`, `は`, `を`, `と`, `和`, `或`, `的`) never collide with user variable names, field names after `.`, strings, or comments.
-- **Verification**: Run the dedicated 5-tier parity gate at any time:
+- **Verification**: Run the dedicated parity gates at any time:
 
 ```bash
 bash tests/run_multilingual_gate.sh
+bash tests/run_v2_features_gate.sh
 ```

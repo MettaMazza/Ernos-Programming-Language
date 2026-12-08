@@ -97,6 +97,36 @@ define check_expr with expr and errs and in_spawn_arg and bvars:
             if saw_num == 1:
                 set ok to append_list(errs and "list elements have conflicting types (string mixed with non-string)")
         return 0
+    if t == 44: # NODE_MAP_LIT — key & value homogeneity
+        set entries to get_list(expr and 1)
+        set n to length_list(entries)
+        set k_num to 0
+        set k_str to 0
+        set v_num to 0
+        set v_str to 0
+        set i to 0
+        repeat while i < n:
+            set pair to get_list(entries and i)
+            set ke to get_list(pair and 0)
+            set ve to get_list(pair and 1)
+            set kc to check_lit_category(ke)
+            if kc == 1:
+                set k_num to 1
+            if kc == 2:
+                set k_str to 1
+            set vc to check_lit_category(ve)
+            if vc == 1:
+                set v_num to 1
+            if vc == 2:
+                set v_str to 1
+            set okk to check_expr(ke and errs and 0 and bvars)
+            set okv to check_expr(ve and errs and 0 and bvars)
+            set i to i + 1
+        if k_str == 1 && k_num == 1:
+            set ok to append_list(errs and "map keys have conflicting types (string mixed with non-string)")
+        if v_str == 1 && v_num == 1:
+            set ok to append_list(errs and "map values have conflicting types (string mixed with non-string)")
+        return 0
     if t == 4 || t == 5 || t == 14: # BINARY / COMP / LOGICAL
         set okl to check_expr(get_list(expr and 1) and errs and 0 and bvars)
         set okr to check_expr(get_list(expr and 3) and errs and 0 and bvars)
@@ -219,7 +249,7 @@ define check_stmts with stmts and errs and bvars:
                     set okb to append_list(bvars and tgt)
             else:
                 set okr2 to ck_list_remove(bvars and tgt)
-        if t == 8 || t == 9 || t == 36: # RETURN / DISPLAY / EXPR_STMT
+        if t == 8 || t == 9 || t == 36 || t == 45: # RETURN / DISPLAY / EXPR_STMT / MATCH_GUARD
             set okr to check_expr(get_list(stmt and 1) and errs and 0 and bvars)
         if t == 10: # IF
             set okc to check_expr(get_list(stmt and 1) and errs and 0 and bvars)
@@ -307,7 +337,17 @@ define en_arg_type with arg and vk and vo and var_k and var_v and fn_rk and fn_r
     if t == 43: # NODE_UNARY_NEG
         return en_arg_type(get_list(arg and 1) and vk and vo and var_k and var_v and fn_rk and fn_rv)
     if t == 3: # NODE_IDENT
-        return ck_map_get(var_k and var_v and get_list(arg and 1))
+        set vt to ck_map_get(var_k and var_v and get_list(arg and 1))
+        if string_length(vt) > 0:
+            return vt
+        # Bare unit enum variant (e.g. `Red` or `None`) -> owning enum name
+        set iname to string_concat(get_list(arg and 1) and "")
+        set vi to 0
+        repeat while vi < length_list(vk):
+            if iname equals get_list(vk and vi):
+                return string_concat(get_list(vo and vi) and "")
+            set vi to vi + 1
+        return ""
     if t == 6: # NODE_CALL
         return ck_map_get(fn_rk and fn_rv and get_list(arg and 1))
     if t == 4: # NODE_BINARY
@@ -333,17 +373,82 @@ define en_field_type_at with variant and ai and vk and vf:
         set i to i + 1
     return ""
 
+# Strip `<...>` generic arguments to obtain base type name ("Option<Int>" -> "Option").
+define ck_base_type_name with tname:
+    set s to string_concat(tname and "")
+    set n to string_length(s)
+    set i to 0
+    repeat while i < n:
+        if get_character(s and i) == 60: # '<'
+            return substring(s and 0 and i)
+        set i to i + 1
+    return s
+
+# Extract first `<Arg>` inside a generic type name ("Option<Int>" -> "Int", or "").
+define ck_first_generic_arg with tname:
+    set s to string_concat(tname and "")
+    set n to string_length(s)
+    set i to 0
+    repeat while i < n:
+        if get_character(s and i) == 60: # '<'
+            set start to i + 1
+            set j to start
+            repeat while j < n:
+                set ch to get_character(s and j)
+                if ch == 44 || ch == 62: # ',' or '>'
+                    return substring(s and start and j - start)
+                set j to j + 1
+        set i to i + 1
+    return ""
+
+# Check whether a coarse type name is one of the built-in concrete types.
+define ck_is_builtin_type_name with tname:
+    if tname equals "Int" || tname equals "Str" || tname equals "DynStr" || tname equals "Float" || tname equals "Bool" || tname equals "List" || tname equals "Zero" || tname equals "Map":
+        return 1
+    return 0
+
+# Check if a type name is a known generic type parameter (not a built-in and not a declared struct/enum).
+define ck_is_type_param with tname and tp_map:
+    if string_length(tname) == 0:
+        return 0
+    if map_get_val(tp_map and tname) > 0:
+        return 1
+    return 0
+
 # 1 when an expression whose coarse type is statically known conflicts with the
 # declared type name `dt`. `allow_null` is 1 in return context (exempting the
 # literal `0` null idiom for reference/string returns).
-define en_type_conflict with dt and arg and vk and vo and var_k and var_v and fn_rk and fn_rv and allow_null:
+define en_type_conflict with dt and arg and vk and vo and var_k and var_v and fn_rk and fn_rv and allow_null and tp_map:
     set dts to string_concat(dt and "")
     if string_length(dts) == 0:
+        return 0
+    if ck_is_type_param(dts and tp_map) == 1:
         return 0
     set at to string_concat(en_arg_type(arg and vk and vo and var_k and var_v and fn_rk and fn_rv) and "")
     if string_length(at) == 0:
         return 0
+    if ck_is_type_param(at and tp_map) == 1:
+        return 0
     if dts equals at:
+        return 0
+    # Generic return/param check: e.g. declared `Option<Int>` vs `Some with "bad"`
+    set dt_base to ck_base_type_name(dts)
+    set dt_arg0 to ck_first_generic_arg(dts)
+    if string_length(dt_arg0) > 0 && get_list(arg and 0) == 26: # ENUM_CREATE
+        set ev_owner to ck_base_type_name(at)
+        if dt_base equals ev_owner:
+            set ev_args to get_list(arg and 2)
+            if length_list(ev_args) > 0:
+                if en_type_conflict(dt_arg0 and get_list(ev_args and 0) and vk and vo and var_k and var_v and fn_rk and fn_rv and 0 and tp_map) == 1:
+                    return 1
+        else:
+            if string_length(ev_owner) > 0:
+                return 1
+        return 0
+    if string_length(dt_arg0) > 0 && dt_base equals ck_base_type_name(at):
+        set at_arg0 to ck_first_generic_arg(at)
+        if string_length(at_arg0) > 0 && not (dt_arg0 equals at_arg0):
+            return 1
         return 0
     set is_zero_val to 0
     if at equals "Zero":
@@ -381,7 +486,7 @@ define en_type_conflict with dt and arg and vk and vo and var_k and var_v and fn
         return 0
     return 0
 
-define en_check_expr with expr and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv:
+define en_check_expr with expr and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map:
     if expr == 0:
         return 0
     set t to get_list(expr and 0)
@@ -392,9 +497,9 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
         repeat while ai < length_list(args):
             set arg to get_list(args and ai)
             set ft to string_concat(en_field_type_at(variant and ai and vk and vf) and "")
-            if string_length(ft) > 0:
+            if string_length(ft) > 0 && ck_is_type_param(ft and tp_map) == 0:
                 set at to string_concat(en_arg_type(arg and vk and vo and var_k and var_v and fn_rk and fn_rv) and "")
-                if string_length(at) > 0:
+                if string_length(at) > 0 && ck_is_type_param(at and tp_map) == 0:
                     if at equals ft || (ft equals "Int" && at equals "Zero"):
                         set noop to 0
                     else:
@@ -405,7 +510,7 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
                         else:
                             set msg to string_concat(msg and at)
                         set ok to append_list(errs and msg)
-            set oka to en_check_expr(arg and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+            set oka to en_check_expr(arg and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
             set ai to ai + 1
         return 0
     if t == 4: # BINARY arithmetic — a Str operand is only legal as the `+ 0` cast
@@ -430,12 +535,12 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
                         set castok2 to 1
             if castok2 == 0:
                 set ok to append_list(errs and "Cannot use math operators on Text — use 'joined with' to combine text and values (example: \"Score: \" joined with score)")
-        set okl to en_check_expr(bl and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
-        set okr to en_check_expr(br and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+        set okl to en_check_expr(bl and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
+        set okr to en_check_expr(br and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
         return 0
     if t == 5 || t == 14:
-        set okl to en_check_expr(get_list(expr and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
-        set okr to en_check_expr(get_list(expr and 3) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+        set okl to en_check_expr(get_list(expr and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
+        set okr to en_check_expr(get_list(expr and 3) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
         return 0
     if t == 6: # CALL — O(1) lookup of declared parameter types
         set cname to string_concat(get_list(expr and 1) and "")
@@ -447,7 +552,7 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
             repeat while pi < length_list(cargs):
                 if pi < length_list(fparams):
                     set dt to string_concat(get_list(fparams and pi) and "")
-                    if en_type_conflict(dt and get_list(cargs and pi) and vk and vo and var_k and var_v and fn_rk and fn_rv and 0) == 1:
+                    if en_type_conflict(dt and get_list(cargs and pi) and vk and vo and var_k and var_v and fn_rk and fn_rv and 0 and tp_map) == 1:
                         set amsg to string_concat("argument type mismatch in call to '" and cname)
                         set amsg to string_concat(amsg and "': expected ")
                         set amsg to string_concat(amsg and dt)
@@ -457,81 +562,172 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
                 set pi to pi + 1
         set ci to 0
         repeat while ci < length_list(cargs):
-            set okc to en_check_expr(get_list(cargs and ci) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+            set okc to en_check_expr(get_list(cargs and ci) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
             set ci to ci + 1
         return 0
     if t == 24: # STRUCT_CREATE
         set sfields to get_list(expr and 2)
         set sfi to 0
         repeat while sfi < length_list(sfields):
-            set oksf to en_check_expr(get_list(get_list(sfields and sfi) and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+            set oksf to en_check_expr(get_list(get_list(sfields and sfi) and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
             set sfi to sfi + 1
         return 0
     if t == 25: # METHOD_CALL
-        set okmr to en_check_expr(get_list(expr and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+        set okmr to en_check_expr(get_list(expr and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
         set margs to get_list(expr and 3)
         set mai to 0
         repeat while mai < length_list(margs):
-            set okma to en_check_expr(get_list(margs and mai) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+            set okma to en_check_expr(get_list(margs and mai) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
             set mai to mai + 1
         return 0
     if t == 35: # LIST_LIT
         set elems to get_list(expr and 1)
         set eli to 0
         repeat while eli < length_list(elems):
-            set okel to en_check_expr(get_list(elems and eli) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+            set okel to en_check_expr(get_list(elems and eli) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
             set eli to eli + 1
         return 0
+    if t == 44: # MAP_LIT
+        set entries to get_list(expr and 1)
+        set mi to 0
+        repeat while mi < length_list(entries):
+            set pair to get_list(entries and mi)
+            set okmk to en_check_expr(get_list(pair and 0) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
+            set okmv to en_check_expr(get_list(pair and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
+            set mi to mi + 1
+        return 0
     if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43:
-        return en_check_expr(get_list(expr and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+        return en_check_expr(get_list(expr and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
     return 0
 
-define en_check_stmts with stmts and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv:
+define ck_split_or_pat with pat:
+    set parts to create_list()
+    set s to string_concat(pat and "")
+    set n to string_length(s)
+    set start to 0
+    set i to 0
+    repeat while i < n:
+        if get_character(s and i) == 31:
+            set ok to append_list(parts and substring(s and start and i - start))
+            set start to i + 1
+        set i to i + 1
+    set ok2 to append_list(parts and substring(s and start and n - start))
+    return parts
+
+define en_check_stmts with stmts and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv and tp_map:
     set i to 0
     repeat while i < length_list(stmts):
         set stmt to get_list(stmts and i)
         set t to get_list(stmt and 0)
         if t == 7:
             set rhs to get_list(stmt and 2)
-            set ok to en_check_expr(rhs and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+            set ok to en_check_expr(rhs and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
             set rhs_t to en_arg_type(rhs and vk and vo and var_k and var_v and fn_rk and fn_rv)
             set okp to ck_map_put(var_k and var_v and get_list(stmt and 1) and rhs_t)
         if t == 8: # RETURN — concrete type mismatch is a hard error (literal 0 exempt)
-            if en_type_conflict(drt and get_list(stmt and 1) and vk and vo and var_k and var_v and fn_rk and fn_rv and 1) == 1:
+            if en_type_conflict(drt and get_list(stmt and 1) and vk and vo and var_k and var_v and fn_rk and fn_rv and 1 and tp_map) == 1:
                 set rmsg to string_concat("return type mismatch: function is declared to return " and drt)
                 set rmsg to string_concat(rmsg and " but returns ")
                 set rmsg to string_concat(rmsg and en_arg_type(get_list(stmt and 1) and vk and vo and var_k and var_v and fn_rk and fn_rv))
                 set ok to append_list(errs and rmsg)
-        if t == 8 || t == 9 || t == 36:
-            set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+        if t == 8 || t == 9 || t == 36 || t == 45:
+            set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
         if t == 10:
-            set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
-            set ok to en_check_stmts(get_list(stmt and 2) and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv)
+            set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
+            set ok to en_check_stmts(get_list(stmt and 2) and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv and tp_map)
             set eb to get_list(stmt and 3)
             if eb != 0:
-                set ok to en_check_stmts(eb and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv)
+                set ok to en_check_stmts(eb and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv and tp_map)
         if t == 11:
-            set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
-            set ok to en_check_stmts(get_list(stmt and 2) and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv)
+            set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
+            set ok to en_check_stmts(get_list(stmt and 2) and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv and tp_map)
         if t == 23: # FIELD_SET
-            set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
-            set ok to en_check_expr(get_list(stmt and 3) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+            set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
+            set ok to en_check_expr(get_list(stmt and 3) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
         if t == 28:
-            set ok to en_check_expr(get_list(stmt and 2) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+            set ok to en_check_expr(get_list(stmt and 2) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
             # Loop variable shadows any prior outer variable of the same name.
             set oksh to ck_map_put(var_k and var_v and get_list(stmt and 1) and "")
-            set ok to en_check_stmts(get_list(stmt and 3) and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv)
+            set ok to en_check_stmts(get_list(stmt and 3) and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv and tp_map)
         if t == 27:
-            set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv)
+            set ok to en_check_expr(get_list(stmt and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
+            set scrut_full to en_arg_type(get_list(stmt and 1) and vk and vo and var_k and var_v and fn_rk and fn_rv)
+            set scrut_enum to ck_base_type_name(scrut_full)
+            set is_known_enum to 0
+            if string_length(scrut_enum) > 0:
+                set eci to 0
+                repeat while eci < length_list(vo):
+                    if string_concat(get_list(vo and eci) and "") equals scrut_enum:
+                        set is_known_enum to 1
+                    set eci to eci + 1
             set arms to get_list(stmt and 2)
+            set covered_vs to create_list()
+            set has_wild to 0
             set ari to 0
             repeat while ari < length_list(arms):
-                set ok to en_check_stmts(get_list(get_list(arms and ari) and 2) and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv)
+                set arm to get_list(arms and ari)
+                set apat to get_list(arm and 0)
+                set abinds to get_list(arm and 1)
+                set abody to get_list(arm and 2)
+                set akind to 0
+                if length_list(arm) > 3:
+                    set akind to get_list(arm and 3)
+                set is_guarded to 0
+                if length_list(abody) > 0:
+                    if get_list(get_list(abody and 0) and 0) == 45:
+                        set is_guarded to 1
+                if is_known_enum == 1 && akind != 25 && akind != 26:
+                    set subs to ck_split_or_pat(apat)
+                    set si to 0
+                    repeat while si < length_list(subs):
+                        set sv to string_concat(get_list(subs and si) and "")
+                        if sv equals "_" || sv equals "default":
+                            if is_guarded == 0:
+                                set has_wild to 1
+                        else:
+                            if is_guarded == 0:
+                                set okcv to append_list(covered_vs and sv)
+                            set found_v to 0
+                            set vli to 0
+                            repeat while vli < length_list(vk):
+                                if string_concat(get_list(vk and vli) and "") equals sv && string_concat(get_list(vo and vli) and "") equals scrut_enum:
+                                    set found_v to 1
+                                set vli to vli + 1
+                            if found_v == 0:
+                                set emsg to string_concat("'" and sv)
+                                set emsg to string_concat(emsg and "' is not a variant of enum '")
+                                set emsg to string_concat(emsg and scrut_enum)
+                                set emsg to string_concat(emsg and "'")
+                                set ok to append_list(errs and emsg)
+                        set si to si + 1
+                set ok to en_check_stmts(abody and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv and tp_map)
                 set ari to ari + 1
+            if is_known_enum == 1 && has_wild == 0:
+                set missing_str to ""
+                set mvi to 0
+                repeat while mvi < length_list(vk):
+                    if string_concat(get_list(vo and mvi) and "") equals scrut_enum:
+                        set vn_m to string_concat(get_list(vk and mvi) and "")
+                        set is_cov to 0
+                        set cvi to 0
+                        repeat while cvi < length_list(covered_vs):
+                            if string_concat(get_list(covered_vs and cvi) and "") equals vn_m:
+                                set is_cov to 1
+                            set cvi to cvi + 1
+                        if is_cov == 0:
+                            if string_length(missing_str) > 0:
+                                set missing_str to string_concat(missing_str and ", ")
+                            set missing_str to string_concat(missing_str and vn_m)
+                    set mvi to mvi + 1
+                if string_length(missing_str) > 0:
+                    set wmsg to string_concat("Warning: Non-exhaustive check on '" and scrut_enum)
+                    set wmsg to string_concat(wmsg and "' — missing variants: ")
+                    set wmsg to string_concat(wmsg and missing_str)
+                    display wmsg
         set i to i + 1
     return 0
 
-define en_check_callable with params and body and drt and errs and vk and vo and vf and fk and fp and fn_rk and fn_rv:
+define en_check_callable with params and body and drt and errs and vk and vo and vf and fk and fp and fn_rk and fn_rv and tp_map:
     set var_k to create_map()
     set var_v to create_list()
     set pi to 0
@@ -542,7 +738,7 @@ define en_check_callable with params and body and drt and errs and vk and vo and
             if string_length(pt) > 0:
                 set okp to ck_map_put(var_k and var_v and get_list(pnode and 0) and pt)
         set pi to pi + 1
-    set ok to en_check_stmts(body and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv)
+    set ok to en_check_stmts(body and errs and vk and vo and vf and fk and fp and drt and var_k and var_v and fn_rk and fn_rv and tp_map)
     return 0
 
 # Entry point: returns 1 if OK, 0 (after printing) if the program is rejected.
@@ -599,6 +795,12 @@ define check_program with program:
     set ok to ck_map_put(fn_rk and fn_rv and "string_upper" and "Str")
     set ok to ck_map_put(fn_rk and fn_rv and "string_lower" and "Str")
     set ok to ck_map_put(fn_rk and fn_rv and "string_trim" and "Str")
+    set ok to ck_map_put(fn_rk and fn_rv and "utf8_length" and "Int")
+    set ok to ck_map_put(fn_rk and fn_rv and "byte_length" and "Int")
+    set ok to ck_map_put(fn_rk and fn_rv and "utf8_substring" and "Str")
+    set ok to ck_map_put(fn_rk and fn_rv and "utf8_char_at" and "Str")
+    set ok to ck_map_put(fn_rk and fn_rv and "utf8_codepoint_at" and "Int")
+    set ok to ck_map_put(fn_rk and fn_rv and "utf8_from_codepoint" and "Str")
     set ok to ck_map_put(fn_rk and fn_rv and "read_line" and "Str")
     set ok to ck_map_put(fn_rk and fn_rv and "read_int" and "Int")
     set ok to ck_map_put(fn_rk and fn_rv and "int_to_float" and "Float")
@@ -606,10 +808,43 @@ define check_program with program:
     set ok to ck_map_put(fn_rk and fn_rv and "length_list" and "Int")
     set ok to ck_map_put(fn_rk and fn_rv and "string_length" and "Int")
 
+    # Collect all declared generic type parameter names across structs, enums, and functions
+    set tp_map to create_map()
+    if length_list(program) > 4:
+        set sdefs_tp to get_list(program and 4)
+        set si_tp to 0
+        repeat while si_tp < length_list(sdefs_tp):
+            set sd_tp to get_list(sdefs_tp and si_tp)
+            if length_list(sd_tp) > 3:
+                set tps_s to get_list(sd_tp and 3)
+                set tpi_s to 0
+                repeat while tpi_s < length_list(tps_s):
+                    set oktp to map_insert(tp_map and get_list(tps_s and tpi_s) and 1)
+                    set tpi_s to tpi_s + 1
+            set si_tp to si_tp + 1
+    if length_list(program) > 5:
+        set edefs_tp to get_list(program and 5)
+        set ei_tp to 0
+        repeat while ei_tp < length_list(edefs_tp):
+            set ed_tp to get_list(edefs_tp and ei_tp)
+            if length_list(ed_tp) > 3:
+                set tps_e to get_list(ed_tp and 3)
+                set tpi_e to 0
+                repeat while tpi_e < length_list(tps_e):
+                    set oktp to map_insert(tp_map and get_list(tps_e and tpi_e) and 1)
+                    set tpi_e to tpi_e + 1
+            set ei_tp to ei_tp + 1
+
     set en_funcs to get_list(program and 3)
     set bfi to 0
     repeat while bfi < length_list(en_funcs):
         set bfn to get_list(en_funcs and bfi)
+        if length_list(bfn) > 6:
+            set tps_f to get_list(bfn and 6)
+            set tpi_f to 0
+            repeat while tpi_f < length_list(tps_f):
+                set oktp to map_insert(tp_map and get_list(tps_f and tpi_f) and 1)
+                set tpi_f to tpi_f + 1
         set pts to create_list()
         set bpl to get_list(bfn and 2)
         set bpi to 0
@@ -634,7 +869,7 @@ define check_program with program:
         set edrt to ""
         if length_list(efn) > 5:
             set edrt to string_concat(get_list(efn and 5) and "")
-        set ok to en_check_callable(get_list(efn and 2) and get_list(efn and 3) and edrt and errs and en_vk and en_vo and en_vf and en_fk and en_fp and fn_rk and fn_rv)
+        set ok to en_check_callable(get_list(efn and 2) and get_list(efn and 3) and edrt and errs and en_vk and en_vo and en_vf and en_fk and en_fp and fn_rk and fn_rv and tp_map)
         set efi to efi + 1
 
     if length_list(program) > 6:
@@ -645,7 +880,7 @@ define check_program with program:
             set emrt to ""
             if length_list(emdef) > 5:
                 set emrt to string_concat(get_list(emdef and 5) and "")
-            set ok to en_check_callable(get_list(emdef and 3) and get_list(emdef and 4) and emrt and errs and en_vk and en_vo and en_vf and en_fk and en_fp and fn_rk and fn_rv)
+            set ok to en_check_callable(get_list(emdef and 3) and get_list(emdef and 4) and emrt and errs and en_vk and en_vo and en_vf and en_fk and en_fp and fn_rk and fn_rv and tp_map)
             set emi to emi + 1
 
     if length_list(program) > 8:
@@ -659,7 +894,7 @@ define check_program with program:
                 set emfrt to ""
                 if length_list(emfn) > 5:
                     set emfrt to string_concat(get_list(emfn and 5) and "")
-                set ok to en_check_callable(get_list(emfn and 2) and get_list(emfn and 3) and emfrt and errs and en_vk and en_vo and en_vf and en_fk and en_fp and fn_rk and fn_rv)
+                set ok to en_check_callable(get_list(emfn and 2) and get_list(emfn and 3) and emfrt and errs and en_vk and en_vo and en_vf and en_fk and en_fp and fn_rk and fn_rv and tp_map)
                 set etmi to etmi + 1
             set eti to eti + 1
 
@@ -669,7 +904,7 @@ define check_program with program:
         if length_list(top_consts) > 0:
             set empty_p1 to create_list()
             set empty_p2 to create_list()
-            set ok to en_check_callable(empty_p1 and top_consts and "" and errs and en_vk and en_vo and en_vf and en_fk and en_fp and fn_rk and fn_rv)
+            set ok to en_check_callable(empty_p1 and top_consts and "" and errs and en_vk and en_vo and en_vf and en_fk and en_fp and fn_rk and fn_rv and tp_map)
             set okc to check_function_parts(empty_p2 and top_consts and errs)
 
     set funcs to get_list(program and 3)

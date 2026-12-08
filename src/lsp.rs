@@ -620,6 +620,12 @@ fn get_builtins() -> Vec<(&'static str, &'static str)> {
         ("ptr_to_str", "ptr_to_str(ptr) → Str — Convert raw pointer to string"),
         ("alloc_bytes", "alloc_bytes(n) → Int — Allocate n bytes"),
         ("free_bytes", "free_bytes(ptr) → Int — Free allocated bytes"),
+        ("utf8_length", "utf8_length(s) → Int — Count Unicode codepoints in UTF-8 string"),
+        ("byte_length", "byte_length(s) → Int — Count raw UTF-8 bytes in string"),
+        ("utf8_substring", "utf8_substring(s, start, count) → Str — Codepoint-safe UTF-8 slice"),
+        ("utf8_char_at", "utf8_char_at(s, idx) → Str — Single UTF-8 character at codepoint index"),
+        ("utf8_codepoint_at", "utf8_codepoint_at(s, idx) → Int — Unicode scalar value at codepoint index"),
+        ("utf8_from_codepoint", "utf8_from_codepoint(cp) → Str — Encode Unicode scalar value to UTF-8"),
     ]
 }
 
@@ -630,14 +636,16 @@ fn get_builtins() -> Vec<(&'static str, &'static str)> {
 fn publish_diagnostics(uri: &str, content: &str) {
     let mut diagnostics = Vec::new();
 
-    // Phase 1: Lex
+    // Phase 1: Lex (auto-detects language & maps spans back to original Unicode columns)
     let mut lexer = Lexer::new(content);
+    let lang = lexer.lang;
     let tokens = match lexer.tokenize() {
         Ok(toks) => toks,
         Err(e) => {
             let line = if e.span.line > 0 { e.span.line - 1 } else { 0 };
             let col = if e.span.col > 0 { e.span.col - 1 } else { 0 };
-            diagnostics.push(make_diagnostic(line, col, line, col + 1, 1, &e.message));
+            let msg = crate::i18n::localize_diagnostic(lang, &e.message);
+            diagnostics.push(make_diagnostic(line, col, line, col + 1, 1, &msg));
             send_diagnostics_notification(uri, diagnostics);
             return;
         }
@@ -651,7 +659,8 @@ fn publish_diagnostics(uri: &str, content: &str) {
             for e in &errors {
                 let line = if e.span.line > 0 { e.span.line - 1 } else { 0 };
                 let col = if e.span.col > 0 { e.span.col - 1 } else { 0 };
-                diagnostics.push(make_diagnostic(line, col, line, col + 1, 1, &e.message));
+                let msg = crate::i18n::localize_diagnostic(lang, &e.message);
+                diagnostics.push(make_diagnostic(line, col, line, col + 1, 1, &msg));
             }
             send_diagnostics_notification(uri, diagnostics);
             return;
@@ -663,17 +672,21 @@ fn publish_diagnostics(uri: &str, content: &str) {
     for e in &type_errors {
         let line = if e.span.line > 0 { e.span.line - 1 } else { 0 };
         let col = if e.span.col > 0 { e.span.col - 1 } else { 0 };
+        let base = crate::i18n::localize_diagnostic(lang, &e.message);
         let msg = if let Some(hint) = &e.hint {
-            format!("{}\nhint: {}", e.message, hint)
+            let h_lbl = crate::i18n::localized_label(lang, "hint");
+            let h_txt = crate::i18n::localize_diagnostic(lang, hint);
+            format!("{}\n{}: {}", base, h_lbl, h_txt)
         } else {
-            e.message.clone()
+            base
         };
         diagnostics.push(make_diagnostic(line, col, line, col + 1, 1, &msg));
     }
     for w in &type_warnings {
         let line = if w.span.line > 0 { w.span.line - 1 } else { 0 };
         let col = if w.span.col > 0 { w.span.col - 1 } else { 0 };
-        diagnostics.push(make_diagnostic(line, col, line, col + 1, 2, &w.message));
+        let msg = crate::i18n::localize_diagnostic(lang, &w.message);
+        diagnostics.push(make_diagnostic(line, col, line, col + 1, 2, &msg));
     }
 
     send_diagnostics_notification(uri, diagnostics);
@@ -708,10 +721,38 @@ fn send_diagnostics_notification(uri: &str, diagnostics: Vec<JsonValue>) {
 // Completion
 // ══════════════════════════════════════════════════════════════
 
-fn handle_completion(_params: &JsonValue) -> JsonValue {
+fn handle_completion(params: &JsonValue, store: &DocumentStore) -> JsonValue {
     let mut items = Vec::new();
 
-    // Add keywords (kind = 14 = Keyword)
+    // Detect active document language so non-English files get native keyword completions first
+    let uri = params.get("textDocument")
+        .and_then(|td| td.get("uri"))
+        .and_then(|u| u.as_str())
+        .unwrap_or("");
+    let doc_lang = store
+        .get(uri)
+        .map(|c| crate::i18n::detect_language(c, None).0)
+        .unwrap_or("en");
+
+    if doc_lang != "en" {
+        let spec = crate::i18n::lang_spec(doc_lang);
+        let mut seen = std::collections::HashSet::new();
+        for rule in spec.rules {
+            let phrase = rule.words.join(" ");
+            if seen.insert(phrase.clone()) {
+                let kind = if rule.mode == crate::i18n_tables::RuleMode::Type { 25 } else { 14 };
+                let detail = format!("[{}] → {}", spec.name, rule.replacement);
+                items.push(json_obj(vec![
+                    ("label", json_str(&phrase)),
+                    ("kind", json_int(kind)),
+                    ("detail", json_str(&detail)),
+                    ("insertText", json_str(&phrase)),
+                ]));
+            }
+        }
+    }
+
+    // Add English / core keywords (kind = 14 = Keyword)
     for (kw, detail) in get_keywords() {
         items.push(json_obj(vec![
             ("label", json_str(kw)),
@@ -765,6 +806,33 @@ fn handle_hover(params: &JsonValue, store: &DocumentStore) -> JsonValue {
         return JsonValue::Null;
     }
 
+    // Check active-language localized keywords (when non-English)
+    let (doc_lang, _) = crate::i18n::detect_language(content, None);
+    if doc_lang != "en" {
+        let spec = crate::i18n::lang_spec(doc_lang);
+        let low = if spec.cased { word.to_lowercase() } else { word.clone() };
+        for rule in spec.rules {
+            if rule.words.len() == 1 {
+                let matched = if spec.cased && rule.mode != crate::i18n_tables::RuleMode::Type {
+                    rule.words[0] == low
+                } else {
+                    rule.words[0] == word
+                };
+                if matched {
+                    return json_obj(vec![
+                        ("contents", json_obj(vec![
+                            ("kind", json_str("markdown")),
+                            ("value", json_str(&format!(
+                                "**{} Keyword: `{}`**\n\nCanonical ErnosPlain: `{}`",
+                                spec.name, word, rule.replacement
+                            ))),
+                        ])),
+                    ]);
+                }
+            }
+        }
+    }
+
     // Check keywords
     for (kw, desc) in get_keywords() {
         if kw == word {
@@ -813,13 +881,13 @@ fn get_word_at(content: &str, line: usize, col: usize) -> String {
         return String::new();
     }
 
-    // Find word boundaries
+    // Find Unicode-aware word boundaries (supports Latin, CJK, Devanagari matras, Arabic, Cyrillic)
     let mut start = col;
-    while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
+    while start > 0 && crate::lexer::is_unicode_ident_continue(chars[start - 1]) {
         start -= 1;
     }
     let mut end = col;
-    while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') {
+    while end < chars.len() && crate::lexer::is_unicode_ident_continue(chars[end]) {
         end += 1;
     }
 
@@ -1097,7 +1165,7 @@ pub fn run_lsp() {
             "textDocument/completion" => {
                 if !initialized { continue; }
                 if let Some(ref id) = id {
-                    let result = handle_completion(&params);
+                    let result = handle_completion(&params, &store);
                     send_response(id, result);
                 }
             }

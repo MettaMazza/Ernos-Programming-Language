@@ -61,6 +61,8 @@ impl Parser {
             Token::RightParen => "')'".to_string(),
             Token::LeftBracket => "'['".to_string(),
             Token::RightBracket => "']'".to_string(),
+            Token::LeftBrace => "'{'".to_string(),
+            Token::RightBrace => "'}'".to_string(),
             Token::Newline => "the end of the line".to_string(),
             Token::BlankLine => "a blank line".to_string(),
             Token::Indent => "an indented block".to_string(),
@@ -565,6 +567,57 @@ impl Parser {
         }
     }
 
+    /// Parse optional generic type parameters: `<T, E>` or `of T and E`.
+    fn parse_optional_type_params(&mut self, allow_of: bool) -> Result<Vec<String>, ParseError> {
+        let mut type_params = Vec::new();
+        if self.peek() == &Token::LessThan {
+            self.advance(); // consume '<'
+            let (tp, _) = self.expect_identifier()?;
+            type_params.push(tp);
+            while self.peek() == &Token::Comma || self.peek() == &Token::And {
+                self.advance();
+                let (tp2, _) = self.expect_identifier()?;
+                type_params.push(tp2);
+            }
+            self.expect(Token::GreaterThan)?;
+        } else if allow_of && self.peek() == &Token::Of {
+            self.advance(); // consume "of"
+            let (tp, _) = self.expect_identifier()?;
+            type_params.push(tp);
+            while self.peek() == &Token::And || self.peek() == &Token::Comma {
+                self.advance();
+                let (tp2, _) = self.expect_identifier()?;
+                type_params.push(tp2);
+            }
+        }
+        Ok(type_params)
+    }
+
+    /// Skip `<T, U>` or `of T and U` during top-level lookahead starting at offset `start`.
+    fn skip_type_params_offset(&self, start: usize) -> usize {
+        if self.peek_at(start) == &Token::LessThan {
+            let mut k = start + 1;
+            let mut depth = 1usize;
+            while depth > 0 {
+                match self.peek_at(k) {
+                    Token::LessThan => { depth += 1; k += 1; }
+                    Token::GreaterThan => { depth -= 1; k += 1; }
+                    Token::EOF | Token::Newline => return start,
+                    _ => { k += 1; }
+                }
+            }
+            return k;
+        }
+        if self.peek_at(start) == &Token::Of && matches!(self.peek_at(start + 1), Token::Identifier(_)) {
+            let mut k = start + 2;
+            while matches!(self.peek_at(k), Token::And | Token::Comma) && matches!(self.peek_at(k + 1), Token::Identifier(_)) {
+                k += 2;
+            }
+            return k;
+        }
+        start
+    }
+
     fn parse_type_annotation(&mut self) -> Result<TypeAnnotation, ParseError> {
         let (tok, span) = self.advance();
         match tok {
@@ -576,22 +629,62 @@ impl Parser {
                     "Str" | "Text" | "String" => Ok(TypeAnnotation::Str),
                     "DynStr" => Ok(TypeAnnotation::DynStr),
                     "List" => {
-                        // Allow natural `List of Text`, `List of Number`, etc.
+                        // Allow `List<T>` or `List of Text`
+                        if self.peek() == &Token::LessThan {
+                            self.advance();
+                            let elem = self.parse_type_annotation()?;
+                            self.expect(Token::GreaterThan)?;
+                            return Ok(TypeAnnotation::Generic("List".to_string(), vec![elem]));
+                        }
                         if self.peek() == &Token::Of {
                             self.advance();
-                            let _elem = self.parse_type_annotation()?;
+                            let elem = self.parse_type_annotation()?;
+                            return Ok(TypeAnnotation::Generic("List".to_string(), vec![elem]));
                         }
                         Ok(TypeAnnotation::List)
                     }
-                    "Map" | "Table" | "Dictionary" => Ok(TypeAnnotation::Int),
-                    _ => {
-                        // Check for generic: Name of T and U
+                    "Map" | "Table" | "Dictionary" => {
+                        if self.peek() == &Token::LessThan {
+                            self.advance();
+                            let mut type_args = Vec::new();
+                            type_args.push(self.parse_type_annotation()?);
+                            while self.peek() == &Token::Comma || self.peek() == &Token::And {
+                                self.advance();
+                                type_args.push(self.parse_type_annotation()?);
+                            }
+                            self.expect(Token::GreaterThan)?;
+                            return Ok(TypeAnnotation::Generic("Map".to_string(), type_args));
+                        }
                         if self.peek() == &Token::Of {
+                            self.advance();
+                            let mut type_args = Vec::new();
+                            type_args.push(self.parse_type_annotation()?);
+                            while self.peek() == &Token::And || self.peek() == &Token::Comma {
+                                self.advance();
+                                type_args.push(self.parse_type_annotation()?);
+                            }
+                            return Ok(TypeAnnotation::Generic("Map".to_string(), type_args));
+                        }
+                        Ok(TypeAnnotation::Int)
+                    }
+                    _ => {
+                        // Check for generic: Name<T, U> or Name of T and U
+                        if self.peek() == &Token::LessThan {
+                            self.advance(); // consume '<'
+                            let mut type_args = Vec::new();
+                            type_args.push(self.parse_type_annotation()?);
+                            while self.peek() == &Token::Comma || self.peek() == &Token::And {
+                                self.advance();
+                                type_args.push(self.parse_type_annotation()?);
+                            }
+                            self.expect(Token::GreaterThan)?;
+                            Ok(TypeAnnotation::Generic(name, type_args))
+                        } else if self.peek() == &Token::Of {
                             self.advance(); // consume "of"
                             let mut type_args = Vec::new();
                             type_args.push(self.parse_type_annotation()?);
-                            while self.peek() == &Token::And {
-                                self.advance(); // consume "and"
+                            while self.peek() == &Token::And || self.peek() == &Token::Comma {
+                                self.advance();
                                 type_args.push(self.parse_type_annotation()?);
                             }
                             Ok(TypeAnnotation::Generic(name, type_args))
@@ -602,7 +695,7 @@ impl Parser {
                 }
             }
             _ => Err(ParseError {
-                message: format!("Expected type name (Number/Int, Decimal/Float, Text/Str, Flag/Bool, List, or a structure name), found {:?}", tok),
+                message: format!("Expected type name (Number/Int, Decimal/Float, Text/Str, Flag/Bool, List, Map, or a structure name), found {:?}", tok),
                 span,
             }),
         }
@@ -635,9 +728,15 @@ impl Parser {
             }
 
             let err = 'item: {
-                if self.peek() == &Token::Import
+                let is_private = if self.peek() == &Token::Private {
+                    self.advance();
+                    true
+                } else {
+                    false
+                };
+                if !is_private && (self.peek() == &Token::Import
                     || ((self.is_ident_word("use") || self.is_ident_word("include"))
-                        && matches!(self.peek_at(1), Token::StringLiteral(_)))
+                        && matches!(self.peek_at(1), Token::StringLiteral(_))))
                 {
                     self.advance(); // consume "import" / "use" / "include"
                     if let (Token::StringLiteral(path), _) = self.advance() {
@@ -661,7 +760,7 @@ impl Parser {
                             span: self.peek_span(),
                         });
                     }
-                } else if self.peek() == &Token::External {
+                } else if !is_private && self.peek() == &Token::External {
                     match self.parse_external_def() {
                         Ok(ext) => externals.push(ext),
                         Err(e) => break 'item Some(e),
@@ -670,49 +769,51 @@ impl Parser {
                     self.advance();
                     if self.is_word("to") {
                         match self.parse_prose_to_def(true, doc_comment) {
-                            Ok(ProseTopDef::Func(func)) => functions.push(func),
+                            Ok(ProseTopDef::Func(mut func)) => { func.is_private = is_private; functions.push(func); }
                             Ok(ProseTopDef::Method(md)) => method_defs.push(md),
                             Err(e) => break 'item Some(e),
                         }
                     } else {
                         match self.parse_function(true, doc_comment) {
-                            Ok(func) => functions.push(func),
+                            Ok(mut func) => { func.is_private = is_private; functions.push(func); }
                             Err(e) => break 'item Some(e),
                         }
                     }
                 } else if (self.is_ident_word("a") || self.is_ident_word("an"))
                     && matches!(self.peek_at(1), Token::Identifier(_))
-                    && self.is_ident_word_at(2, "has")
+                    && self.is_ident_word_at(self.skip_type_params_offset(2), "has")
                 {
                     match self.parse_prose_struct_def(doc_comment) {
-                        Ok(sd) => struct_defs.push(sd),
+                        Ok(mut sd) => { sd.is_private = is_private; struct_defs.push(sd); }
                         Err(e) => break 'item Some(e),
                     }
                 } else if (self.is_ident_word("a") || self.is_ident_word("an"))
                     && matches!(self.peek_at(1), Token::Identifier(_))
-                    && self.is_ident_word_at(2, "can")
-                    && self.is_word_at(3, "to")
+                    && {
+                        let off = self.skip_type_params_offset(2);
+                        self.is_ident_word_at(off, "can") && self.is_word_at(off + 1, "to")
+                    }
                 {
                     // `A Payment can be Cash, or Card with digits (Number).` ("be" lexes as Token::To)
                     match self.parse_prose_enum_def(doc_comment) {
-                        Ok(ed) => enum_defs.push(ed),
+                        Ok(mut ed) => { ed.is_private = is_private; enum_defs.push(ed); }
                         Err(e) => break 'item Some(e),
                     }
                 } else if self.is_word("to") && self.peek_at(1) != &Token::LeftParen {
                     match self.parse_prose_to_def(false, doc_comment) {
-                        Ok(ProseTopDef::Func(func)) => functions.push(func),
+                        Ok(ProseTopDef::Func(mut func)) => { func.is_private = is_private; functions.push(func); }
                         Ok(ProseTopDef::Method(md)) => method_defs.push(md),
                         Err(e) => break 'item Some(e),
                     }
                 } else if self.peek() == &Token::Define {
                     if self.pos + 1 < self.tokens.len() && self.tokens[self.pos + 1].0 == Token::Structure {
                         match self.parse_struct_def(doc_comment) {
-                            Ok(sd) => struct_defs.push(sd),
+                            Ok(mut sd) => { sd.is_private = is_private; struct_defs.push(sd); }
                             Err(e) => break 'item Some(e),
                         }
                     } else if self.pos + 1 < self.tokens.len() && self.tokens[self.pos + 1].0 == Token::Choice {
                         match self.parse_enum_def(doc_comment) {
-                            Ok(ed) => enum_defs.push(ed),
+                            Ok(mut ed) => { ed.is_private = is_private; enum_defs.push(ed); }
                             Err(e) => break 'item Some(e),
                         }
                     } else if self.pos + 1 < self.tokens.len() && self.tokens[self.pos + 1].0 == Token::Trait {
@@ -738,19 +839,19 @@ impl Parser {
                                 }
                             } else {
                                 match self.parse_function(false, doc_comment) {
-                                    Ok(func) => functions.push(func),
+                                    Ok(mut func) => { func.is_private = is_private; functions.push(func); }
                                     Err(e) => break 'item Some(e),
                                 }
                             }
                         } else {
                             match self.parse_function(false, doc_comment) {
-                                Ok(func) => functions.push(func),
+                                Ok(mut func) => { func.is_private = is_private; functions.push(func); }
                                 Err(e) => break 'item Some(e),
                             }
                         }
                     } else {
                         match self.parse_function(false, doc_comment) {
-                            Ok(func) => functions.push(func),
+                            Ok(mut func) => { func.is_private = is_private; functions.push(func); }
                             Err(e) => break 'item Some(e),
                         }
                     }
@@ -821,10 +922,12 @@ impl Parser {
             }
             functions.push(Function {
                 name: "main".to_string(),
+                type_params: Vec::new(),
                 params: Vec::new(),
                 return_type: None,
                 body: script_stmts,
                 is_async: false,
+                is_private: false,
                 doc_comment: None,
             });
         }
@@ -833,9 +936,11 @@ impl Parser {
     }
 
     /// Parse `A Pastry has a name (Text), a price (Number), and a stock (Number).`
+    /// Also supports generic `A Box<T> has value (T).` and `A Box of T has value (T).`
     fn parse_prose_struct_def(&mut self, doc_comment: Option<String>) -> Result<StructDef, ParseError> {
         self.advance(); // consume "A" / "An"
         let (name, _) = self.expect_identifier()?;
+        let type_params = self.parse_optional_type_params(true)?;
         self.advance(); // consume "has"
         let mut fields = Vec::new();
         loop {
@@ -878,13 +983,15 @@ impl Parser {
             self.advance();
         }
         self.skip_newlines();
-        Ok(StructDef { name, type_params: Vec::new(), fields, doc_comment })
+        Ok(StructDef { name, type_params, fields, is_private: false, doc_comment })
     }
 
     /// Parse `A Payment can be Cash, or Card with digits (Number).`
+    /// Also supports generic `A Option<T> can be Some with value (T) or None.`
     fn parse_prose_enum_def(&mut self, doc_comment: Option<String>) -> Result<EnumDef, ParseError> {
         self.advance(); // consume "A" / "An"
         let (name, _) = self.expect_identifier()?;
+        let type_params = self.parse_optional_type_params(true)?;
         self.advance(); // consume "can"
         self.advance(); // consume "be" (Token::To)
         let mut variants = Vec::new();
@@ -940,13 +1047,14 @@ impl Parser {
             self.advance();
         }
         self.skip_newlines();
-        Ok(EnumDef { name, type_params: Vec::new(), variants, doc_comment })
+        Ok(EnumDef { name, type_params, variants, is_private: false, doc_comment })
     }
 
-    /// Parse `To start...`, `To <method> on [a] <Struct>...`, or `To <fn> [with|of|for] <params> [returning <Type>][, | . | :] ...`
+    /// Parse `To start...`, `To <method> on [a] <Struct>...`, or `To <fn>[<T>] [with|of|for] <params> [returning <Type>][, | . | :] ...`
     fn parse_prose_to_def(&mut self, is_async: bool, doc_comment: Option<String>) -> Result<ProseTopDef, ParseError> {
         self.advance(); // consume "To"
         let (raw_name, _) = self.expect_identifier()?;
+        let type_params = self.parse_optional_type_params(false)?;
 
         // Check for method: `To restock on [a|an|the] Pastry ...`
         let method_struct = if self.peek() == &Token::On {
@@ -1043,7 +1151,7 @@ impl Parser {
         if let Some(struct_name) = method_struct {
             Ok(ProseTopDef::Method(MethodDef { name, struct_name, params, return_type, body, doc_comment }))
         } else {
-            Ok(ProseTopDef::Func(Function { name, params, return_type, body, is_async, doc_comment }))
+            Ok(ProseTopDef::Func(Function { name, type_params, params, return_type, body, is_async, is_private: false, doc_comment }))
         }
     }
 
@@ -1099,18 +1207,8 @@ impl Parser {
         self.expect(Token::Structure)?;
         let (name, _) = self.expect_identifier()?;
 
-        // Parse optional type parameters: of T and U
-        let mut type_params = Vec::new();
-        if self.peek() == &Token::Of {
-            self.advance(); // consume "of"
-            let (tp, _) = self.expect_identifier()?;
-            type_params.push(tp);
-            while self.peek() == &Token::And {
-                self.advance();
-                let (tp2, _) = self.expect_identifier()?;
-                type_params.push(tp2);
-            }
-        }
+        // Parse optional type parameters: `<T, U>` or `of T and U`
+        let type_params = self.parse_optional_type_params(true)?;
 
         self.expect(Token::Colon)?;
         self.skip_newlines();
@@ -1145,7 +1243,7 @@ impl Parser {
             self.advance();
         }
 
-        Ok(StructDef { name, type_params, fields, doc_comment })
+        Ok(StructDef { name, type_params, fields, is_private: false, doc_comment })
     }
 
     fn parse_enum_def(&mut self, doc_comment: Option<String>) -> Result<EnumDef, ParseError> {
@@ -1153,18 +1251,8 @@ impl Parser {
         self.expect(Token::Choice)?;
         let (name, _) = self.expect_identifier()?;
 
-        // Parse optional type parameters: of T
-        let mut type_params = Vec::new();
-        if self.peek() == &Token::Of {
-            self.advance();
-            let (tp, _) = self.expect_identifier()?;
-            type_params.push(tp);
-            while self.peek() == &Token::And {
-                self.advance();
-                let (tp2, _) = self.expect_identifier()?;
-                type_params.push(tp2);
-            }
-        }
+        // Parse optional type parameters: `<T, E>` or `of T and E`
+        let type_params = self.parse_optional_type_params(true)?;
 
         self.expect(Token::Colon)?;
         self.skip_newlines();
@@ -1208,12 +1296,13 @@ impl Parser {
             self.advance();
         }
 
-        Ok(EnumDef { name, type_params, variants, doc_comment })
+        Ok(EnumDef { name, type_params, variants, is_private: false, doc_comment })
     }
 
     fn parse_function(&mut self, is_async: bool, doc_comment: Option<String>) -> Result<Function, ParseError> {
         self.expect(Token::Define)?;
         let (name, _name_span) = self.expect_identifier()?;
+        let type_params = self.parse_optional_type_params(false)?;
         
         let mut params = Vec::new();
         if self.peek() == &Token::With {
@@ -1269,7 +1358,7 @@ impl Parser {
 
         let body = self.parse_clause_body(true, false)?;
 
-        Ok(Function { name, params, return_type, body, is_async, doc_comment })
+        Ok(Function { name, type_params, params, return_type, body, is_async, is_private: false, doc_comment })
     }
 
     fn parse_method_def(&mut self, doc_comment: Option<String>) -> Result<MethodDef, ParseError> {
@@ -1416,10 +1505,12 @@ impl Parser {
                     Ok(ProseTopDef::Func(f)) => f,
                     Ok(ProseTopDef::Method(m)) => Function {
                         name: m.name,
+                        type_params: Vec::new(),
                         params: m.params,
                         return_type: m.return_type,
                         body: m.body,
                         is_async: false,
+                        is_private: false,
                         doc_comment: m.doc_comment,
                     },
                     Err(e) => {
@@ -1871,7 +1962,12 @@ impl Parser {
         out.push(Stmt::new(StmtNode::RepeatWhile(cond, loop_body)));
     }
 
-    fn parse_match_pattern(&mut self) -> Result<String, ParseError> {
+    fn parse_single_match_pattern(&mut self) -> Result<String, ParseError> {
+        if (self.is_ident_word("a") || self.is_ident_word("an"))
+            && matches!(self.peek_at(1), Token::Identifier(s) if s.chars().next().map(|c| c.is_uppercase()).unwrap_or(false))
+        {
+            self.advance();
+        }
         match self.peek().clone() {
             Token::StringLiteral(s) => {
                 self.advance();
@@ -1881,10 +1977,58 @@ impl Parser {
                 self.advance();
                 Ok(n.to_string())
             }
+            Token::Minus => {
+                if let Token::Integer(n) = self.peek_at(1).clone() {
+                    self.advance();
+                    self.advance();
+                    Ok(format!("-{}", n))
+                } else {
+                    let (name, _) = self.expect_identifier()?;
+                    Ok(name)
+                }
+            }
+            Token::True => {
+                self.advance();
+                Ok("1".to_string())
+            }
+            Token::False => {
+                self.advance();
+                Ok("0".to_string())
+            }
             _ => {
                 let (name, _) = self.expect_identifier()?;
-                Ok(name)
+                if name.eq_ignore_ascii_case("yes") {
+                    Ok("1".to_string())
+                } else if name.eq_ignore_ascii_case("no") {
+                    Ok("0".to_string())
+                } else {
+                    Ok(name)
+                }
             }
+        }
+    }
+
+    fn parse_match_pattern(&mut self) -> Result<String, ParseError> {
+        let mut pat = self.parse_single_match_pattern()?;
+        while self.peek() == &Token::LogicalOr || self.is_ident_word("or") {
+            self.advance();
+            let next = self.parse_single_match_pattern()?;
+            pat.push('\x1f');
+            pat.push_str(&next);
+        }
+        Ok(pat)
+    }
+
+    fn parse_optional_match_guard(&mut self) -> Result<Option<Expr>, ParseError> {
+        if self.peek() == &Token::If || self.is_ident_word("where") {
+            self.advance();
+            let prev_in_condition = self.in_condition;
+            self.in_condition = true;
+            let guard = self.parse_expr(Precedence::Lowest)?;
+            self.in_condition = prev_in_condition;
+            Ok(Some(guard))
+        } else {
+            Ok(None)
         }
     }
 
@@ -1924,7 +2068,12 @@ impl Parser {
                         bindings.push(next_bind);
                     }
                 }
-                let body = self.parse_clause_body(false, false)?;
+                let guard = self.parse_optional_match_guard()?;
+                let mut body = self.parse_clause_body(false, false)?;
+                if let Some(g) = guard {
+                    let g_span = g.span;
+                    body.insert(0, Stmt::with_span(StmtNode::MatchGuard(g), g_span));
+                }
                 arms.push((variant_name, bindings, body));
             }
             if self.peek() == &Token::Dedent {
@@ -1964,7 +2113,12 @@ impl Parser {
                             bindings.push(next_bind);
                         }
                     }
-                    let body = self.parse_clause_body(false, false)?;
+                    let guard = self.parse_optional_match_guard()?;
+                    let mut body = self.parse_clause_body(false, false)?;
+                    if let Some(g) = guard {
+                        let g_span = g.span;
+                        body.insert(0, Stmt::with_span(StmtNode::MatchGuard(g), g_span));
+                    }
                     arms.push((variant_name, bindings, body));
                 } else {
                     break;
@@ -2442,7 +2596,12 @@ impl Parser {
                                     bindings.push(bn);
                                 }
                             }
-                            let body = self.parse_clause_body(false, false)?;
+                            let guard = self.parse_optional_match_guard()?;
+                            let mut body = self.parse_clause_body(false, false)?;
+                            if let Some(g) = guard {
+                                let g_span = g.span;
+                                body.insert(0, Stmt::with_span(StmtNode::MatchGuard(g), g_span));
+                            }
                             out.push(Stmt::new(StmtNode::Match(match_expr, vec![(pat, bindings, body)])));
                             return Ok(());
                         }
@@ -2554,7 +2713,7 @@ impl Parser {
             Token::Is | Token::As | Token::To
             | Token::Integer(_) | Token::Float(_) | Token::StringLiteral(_)
             | Token::InterpStringParts(_) | Token::True | Token::False
-            | Token::LeftBracket | Token::LeftParen | Token::Minus | Token::Not
+            | Token::LeftBracket | Token::LeftBrace | Token::LeftParen | Token::Minus | Token::Not
             | Token::Create | Token::Channel | Token::Receive | Token::Borrow => true,
             Token::Identifier(v) => !matches!(
                 v.to_ascii_lowercase().as_str(),
@@ -2565,6 +2724,16 @@ impl Parser {
     }
 
     fn parse_inline_struct_create(&mut self, struct_name: String, span: Span) -> Result<Expr, ParseError> {
+        // Allow optional generic args: `a new Box<Int> with value is 42`
+        if self.peek() == &Token::LessThan {
+            self.advance();
+            let _first = self.parse_type_annotation()?;
+            while self.peek() == &Token::Comma || self.peek() == &Token::And {
+                self.advance();
+                let _next = self.parse_type_annotation()?;
+            }
+            self.expect(Token::GreaterThan)?;
+        }
         let mut field_inits = Vec::new();
         if self.peek() == &Token::With {
             self.advance(); // consume "with"
@@ -2713,6 +2882,44 @@ impl Parser {
                 self.expect(Token::RightBracket)?;
                 Ok(Expr::with_span(ExprNode::ListLiteral(elements), span))
             }
+            Token::LeftBrace => {
+                // Map literal: {"a": 1, "b": 2} or {}
+                let mut entries = Vec::new();
+                while matches!(self.peek(), Token::Newline | Token::BlankLine | Token::Indent | Token::Dedent) {
+                    self.advance();
+                }
+                if self.peek() != &Token::RightBrace {
+                    loop {
+                        while matches!(self.peek(), Token::Newline | Token::BlankLine | Token::Indent | Token::Dedent) {
+                            self.advance();
+                        }
+                        if self.peek() == &Token::RightBrace {
+                            break;
+                        }
+                        let key = self.parse_expr(Precedence::Lowest)?;
+                        if self.peek() == &Token::Colon || self.peek() == &Token::Is {
+                            self.advance();
+                        } else {
+                            self.expect(Token::Colon)?;
+                        }
+                        let val = self.parse_expr(Precedence::Lowest)?;
+                        entries.push((key, val));
+                        while matches!(self.peek(), Token::Newline | Token::BlankLine | Token::Indent | Token::Dedent) {
+                            self.advance();
+                        }
+                        if self.peek() == &Token::Comma {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                while matches!(self.peek(), Token::Newline | Token::BlankLine | Token::Indent | Token::Dedent) {
+                    self.advance();
+                }
+                self.expect(Token::RightBrace)?;
+                Ok(Expr::with_span(ExprNode::MapLiteral(entries), span))
+            }
             Token::InterpStringParts(parts) => {
                 // Desugar "hello {name}!" into concat(concat("hello " and name) and "!")
                 let mut exprs: Vec<Expr> = Vec::new();
@@ -2823,8 +3030,16 @@ impl Parser {
                 }
                 let (struct_name, _) = self.expect_identifier()?;
 
-                // Parse optional generic type args: of Int and Str
-                if self.peek() == &Token::Of {
+                // Parse optional generic type args: `<Int, Str>` or `of Int and Str`
+                if self.peek() == &Token::LessThan {
+                    self.advance();
+                    let _first = self.parse_type_annotation()?;
+                    while self.peek() == &Token::Comma || self.peek() == &Token::And {
+                        self.advance();
+                        let _next = self.parse_type_annotation()?;
+                    }
+                    self.expect(Token::GreaterThan)?;
+                } else if self.peek() == &Token::Of {
                     self.advance(); // consume "of"
                     let _first = self.parse_type_annotation()?;
                     while self.peek() == &Token::And {

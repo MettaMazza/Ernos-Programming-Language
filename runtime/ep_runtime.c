@@ -75,6 +75,12 @@ extern char **environ;
 static void ep_secure_random_bytes(unsigned char* buf, size_t n) {
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
     arc4random_buf(buf, n);
+#elif defined(_WIN32)
+    /* Windows OS CSPRNG via RtlGenRandom (SystemFunction036 in advapi32). */
+    extern unsigned char __stdcall SystemFunction036(void* buffer, unsigned long len);
+    if (!SystemFunction036(buf, (unsigned long)n)) {
+        for (size_t i = 0; i < n; i++) buf[i] = (unsigned char)(rand() & 0xFF);
+    }
 #else
     size_t got = 0;
   #if defined(__linux__)
@@ -1858,6 +1864,12 @@ long long string_trim(long long s_val);
 long long string_split(long long s_val, long long delim_val);
 long long char_at(long long s_val, long long index);
 long long char_from_code(long long code);
+long long utf8_length(long long s_val);
+long long byte_length(long long s_val);
+long long utf8_substring(long long s_val, long long start_cp, long long count_cp);
+long long utf8_char_at(long long s_val, long long idx_cp);
+long long utf8_codepoint_at(long long s_val, long long idx_cp);
+long long utf8_from_codepoint(long long cp);
 long long ep_abs(long long n);
 long long json_get_string(long long json_val, long long key_val);
 long long json_get_int(long long json_val, long long key_val);
@@ -4146,11 +4158,11 @@ long long ep_os_name(void) {
 }
 
 long long ep_arch_name(void) {
-    #if defined(__aarch64__) || defined(__arm64__)
+    #if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
     return (long long)"arm64";
-    #elif defined(__x86_64__)
+    #elif defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)
     return (long long)"x86_64";
-    #elif defined(__i386__)
+    #elif defined(__i386__) || defined(_M_IX86)
     return (long long)"x86";
     #else
     return (long long)"unknown";
@@ -4738,40 +4750,254 @@ long long string_replace(long long s_val, long long old_val, long long new_val) 
     return (long long)result;
 }
 
-/* ========== Additional String Functions ========== */
+/* ========== Additional String & UTF-8 Text Functions ========== */
 #include <ctype.h>
 
-long long string_upper(long long s_val) {
+static uint32_t ep_utf8_decode_one(const unsigned char* s, size_t len, size_t* pos) {
+    size_t i = *pos;
+    unsigned char b0 = s[i];
+    if (b0 < 0x80) {
+        *pos = i + 1;
+        return (uint32_t)b0;
+    }
+    if ((b0 & 0xE0) == 0xC0 && i + 1 < len && (s[i + 1] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(b0 & 0x1F) << 6) | (uint32_t)(s[i + 1] & 0x3F);
+        if (cp >= 0x80) { *pos = i + 2; return cp; }
+    }
+    if ((b0 & 0xF0) == 0xE0 && i + 2 < len && (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(b0 & 0x0F) << 12) | ((uint32_t)(s[i + 1] & 0x3F) << 6) | (uint32_t)(s[i + 2] & 0x3F);
+        if (cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)) { *pos = i + 3; return cp; }
+    }
+    if ((b0 & 0xF8) == 0xF0 && i + 3 < len && (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80 && (s[i + 3] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(b0 & 0x07) << 18) | ((uint32_t)(s[i + 1] & 0x3F) << 12) | ((uint32_t)(s[i + 2] & 0x3F) << 6) | (uint32_t)(s[i + 3] & 0x3F);
+        if (cp >= 0x10000 && cp <= 0x10FFFF) { *pos = i + 4; return cp; }
+    }
+    *pos = i + 1;
+    return (uint32_t)b0;
+}
+
+static size_t ep_utf8_encode_one(uint32_t cp, char out[4]) {
+    if (cp < 0x80) {
+        out[0] = (char)cp;
+        return 1;
+    } else if (cp < 0x800) {
+        out[0] = (char)(0xC0 | (cp >> 6));
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    } else if (cp < 0x10000) {
+        out[0] = (char)(0xE0 | (cp >> 12));
+        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    } else if (cp <= 0x10FFFF) {
+        out[0] = (char)(0xF0 | (cp >> 18));
+        out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[3] = (char)(0x80 | (cp & 0x3F));
+        return 4;
+    }
+    return 0;
+}
+
+static uint32_t ep_utf8_to_upper_cp(uint32_t cp) {
+    if (cp >= 'a' && cp <= 'z') return cp - 32;
+    /* Latin-1 Supplement (Spanish, Portuguese, French, German) */
+    if ((cp >= 0x00E0 && cp <= 0x00F6) || (cp >= 0x00F8 && cp <= 0x00FE)) return cp - 32;
+    if (cp == 0x00FF) return 0x0178; /* ÿ -> Ÿ */
+    /* Latin Extended-A alternating upper/lower pairs (incl. œ -> Œ) */
+    if ((cp >= 0x0101 && cp <= 0x0137 && (cp & 1)) ||
+        (cp >= 0x013A && cp <= 0x0148 && !(cp & 1)) ||
+        (cp >= 0x014B && cp <= 0x0177 && (cp & 1)) ||
+        (cp >= 0x017A && cp <= 0x017E && !(cp & 1))) return cp - 1;
+    /* Cyrillic (Russian) */
+    if (cp >= 0x0430 && cp <= 0x044F) return cp - 32;
+    if (cp == 0x0451) return 0x0401; /* ё -> Ё */
+    return cp;
+}
+
+static uint32_t ep_utf8_to_lower_cp(uint32_t cp) {
+    if (cp >= 'A' && cp <= 'Z') return cp + 32;
+    /* Latin-1 Supplement */
+    if ((cp >= 0x00C0 && cp <= 0x00D6) || (cp >= 0x00D8 && cp <= 0x00DE)) return cp + 32;
+    if (cp == 0x0178) return 0x00FF; /* Ÿ -> ÿ */
+    /* Latin Extended-A */
+    if ((cp >= 0x0100 && cp <= 0x0136 && !(cp & 1)) ||
+        (cp >= 0x0139 && cp <= 0x0147 && (cp & 1)) ||
+        (cp >= 0x014A && cp <= 0x0176 && !(cp & 1)) ||
+        (cp >= 0x0179 && cp <= 0x017D && (cp & 1))) return cp + 1;
+    /* Cyrillic (Russian) */
+    if (cp >= 0x0410 && cp <= 0x042F) return cp + 32;
+    if (cp == 0x0401) return 0x0451; /* Ё -> ё */
+    return cp;
+}
+
+long long utf8_length(long long s_val) {
+    const unsigned char* s = (const unsigned char*)s_val;
+    if (!s) return 0;
+    size_t len = strlen((const char*)s);
+    size_t pos = 0;
+    long long count = 0;
+    while (pos < len) {
+        ep_utf8_decode_one(s, len, &pos);
+        count++;
+    }
+    return count;
+}
+
+long long byte_length(long long s_val) {
     const char* s = (const char*)s_val;
-    if (!s) return (long long)strdup("");
-    long long len = strlen(s);
-    char* result = malloc(len + 1);
-    for (long long i = 0; i < len; i++) result[i] = toupper((unsigned char)s[i]);
-    result[len] = '\0';
+    if (!s) return 0;
+    return (long long)strlen(s);
+}
+
+long long utf8_substring(long long s_val, long long start_cp, long long count_cp) {
+    const unsigned char* s = (const unsigned char*)s_val;
+    if (!s || start_cp < 0 || count_cp <= 0) {
+        char* empty = (char*)malloc(1);
+        if (empty) empty[0] = '\0';
+        ep_gc_register(empty, EP_OBJ_STRING);
+        return (long long)empty;
+    }
+    size_t len = strlen((const char*)s);
+    size_t pos = 0;
+    long long cp_idx = 0;
+    while (pos < len && cp_idx < start_cp) {
+        ep_utf8_decode_one(s, len, &pos);
+        cp_idx++;
+    }
+    size_t byte_start = pos;
+    long long taken = 0;
+    while (pos < len && taken < count_cp) {
+        ep_utf8_decode_one(s, len, &pos);
+        taken++;
+    }
+    size_t byte_len = pos - byte_start;
+    char* res = (char*)malloc(byte_len + 1);
+    if (!res) return (long long)"";
+    if (byte_len > 0) memcpy(res, s + byte_start, byte_len);
+    res[byte_len] = '\0';
+    ep_gc_register(res, EP_OBJ_STRING);
+    return (long long)res;
+}
+
+long long utf8_char_at(long long s_val, long long idx_cp) {
+    return utf8_substring(s_val, idx_cp, 1);
+}
+
+long long utf8_codepoint_at(long long s_val, long long idx_cp) {
+    const unsigned char* s = (const unsigned char*)s_val;
+    if (!s || idx_cp < 0) return 0;
+    size_t len = strlen((const char*)s);
+    size_t pos = 0;
+    long long cur = 0;
+    while (pos < len) {
+        uint32_t cp = ep_utf8_decode_one(s, len, &pos);
+        if (cur == idx_cp) return (long long)cp;
+        cur++;
+    }
+    return 0;
+}
+
+long long utf8_from_codepoint(long long cp_val) {
+    if (cp_val < 0 || cp_val > 0x10FFFF || (cp_val >= 0xD800 && cp_val <= 0xDFFF)) {
+        char* empty = (char*)malloc(1);
+        if (empty) empty[0] = '\0';
+        ep_gc_register(empty, EP_OBJ_STRING);
+        return (long long)empty;
+    }
+    char buf[4];
+    size_t n = ep_utf8_encode_one((uint32_t)cp_val, buf);
+    char* res = (char*)malloc(n + 1);
+    if (!res) return (long long)"";
+    memcpy(res, buf, n);
+    res[n] = '\0';
+    ep_gc_register(res, EP_OBJ_STRING);
+    return (long long)res;
+}
+
+long long string_upper(long long s_val) {
+    const unsigned char* s = (const unsigned char*)s_val;
+    if (!s) {
+        char* e = strdup("");
+        ep_gc_register(e, EP_OBJ_STRING);
+        return (long long)e;
+    }
+    size_t len = strlen((const char*)s);
+    char* result = (char*)malloc(len * 2 + 4);
+    if (!result) return (long long)"";
+    size_t pos = 0, out_pos = 0;
+    while (pos < len) {
+        size_t before = pos;
+        uint32_t cp = ep_utf8_decode_one(s, len, &pos);
+        uint32_t up = ep_utf8_to_upper_cp(cp);
+        if (up == cp) {
+            size_t chunk = pos - before;
+            memcpy(result + out_pos, s + before, chunk);
+            out_pos += chunk;
+        } else {
+            out_pos += ep_utf8_encode_one(up, result + out_pos);
+        }
+    }
+    result[out_pos] = '\0';
     ep_gc_register(result, EP_OBJ_STRING);
     return (long long)result;
 }
 
 long long string_lower(long long s_val) {
-    const char* s = (const char*)s_val;
-    if (!s) return (long long)strdup("");
-    long long len = strlen(s);
-    char* result = malloc(len + 1);
-    for (long long i = 0; i < len; i++) result[i] = tolower((unsigned char)s[i]);
-    result[len] = '\0';
+    const unsigned char* s = (const unsigned char*)s_val;
+    if (!s) {
+        char* e = strdup("");
+        ep_gc_register(e, EP_OBJ_STRING);
+        return (long long)e;
+    }
+    size_t len = strlen((const char*)s);
+    char* result = (char*)malloc(len * 2 + 4);
+    if (!result) return (long long)"";
+    size_t pos = 0, out_pos = 0;
+    while (pos < len) {
+        size_t before = pos;
+        uint32_t cp = ep_utf8_decode_one(s, len, &pos);
+        uint32_t lo = ep_utf8_to_lower_cp(cp);
+        if (lo == cp) {
+            size_t chunk = pos - before;
+            memcpy(result + out_pos, s + before, chunk);
+            out_pos += chunk;
+        } else {
+            out_pos += ep_utf8_encode_one(lo, result + out_pos);
+        }
+    }
+    result[out_pos] = '\0';
     ep_gc_register(result, EP_OBJ_STRING);
     return (long long)result;
 }
 
 long long string_trim(long long s_val) {
-    const char* s = (const char*)s_val;
-    if (!s) return (long long)strdup("");
-    while (*s && isspace((unsigned char)*s)) s++;
-    long long len = strlen(s);
-    while (len > 0 && isspace((unsigned char)s[len - 1])) len--;
-    char* result = malloc(len + 1);
-    memcpy(result, s, len);
-    result[len] = '\0';
+    const unsigned char* s = (const unsigned char*)s_val;
+    if (!s) {
+        char* e = strdup("");
+        ep_gc_register(e, EP_OBJ_STRING);
+        return (long long)e;
+    }
+    size_t len = strlen((const char*)s);
+    size_t start = 0;
+    while (start < len) {
+        if (isspace(s[start])) { start++; continue; }
+        if (start + 1 < len && s[start] == 0xC2 && s[start + 1] == 0xA0) { start += 2; continue; }
+        if (start + 2 < len && s[start] == 0xE3 && s[start + 1] == 0x80 && s[start + 2] == 0x80) { start += 3; continue; }
+        break;
+    }
+    size_t end = len;
+    while (end > start) {
+        if (isspace(s[end - 1])) { end--; continue; }
+        if (end >= start + 2 && s[end - 2] == 0xC2 && s[end - 1] == 0xA0) { end -= 2; continue; }
+        if (end >= start + 3 && s[end - 3] == 0xE3 && s[end - 2] == 0x80 && s[end - 1] == 0x80) { end -= 3; continue; }
+        break;
+    }
+    size_t out_len = end - start;
+    char* result = (char*)malloc(out_len + 1);
+    if (!result) return (long long)"";
+    if (out_len > 0) memcpy(result, s + start, out_len);
+    result[out_len] = '\0';
     ep_gc_register(result, EP_OBJ_STRING);
     return (long long)result;
 }
@@ -4874,19 +5100,19 @@ long long ep_random_int(long long min, long long max) {
     return min + (long long)(r % range);
 }
 
-/* Fluid-English polymorphic length across Lists, Maps, and Strings (GC or static). */
+/* Fluid-English polymorphic length across Lists, Maps, and UTF-8 Strings (GC or static). */
 long long ep_len(long long val) {
     if (val == 0) return 0;
     EpGCObject* obj = ep_gc_find((void*)val);
     if (obj) {
         if (obj->kind == EP_OBJ_LIST) return ((EpList*)val)->length;
         if (obj->kind == EP_OBJ_MAP) return ((EpMap*)val)->size;
-        if (obj->kind == EP_OBJ_STRING) return (long long)strlen((const char*)val);
+        if (obj->kind == EP_OBJ_STRING) return utf8_length(val);
         return 0;
     }
     unsigned char first_byte = 0;
     if ((unsigned long long)val >= 4096ULL && ep_safe_probe_byte((uintptr_t)val, &first_byte)) {
-        return (long long)strlen((const char*)val);
+        return utf8_length(val);
     }
     return 0;
 }

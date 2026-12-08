@@ -263,9 +263,21 @@ fn is_localized_space(c: char) -> bool {
 /// English ErnosPlain while preserving indentation, line numbers, comments, strings,
 /// f-string literals, and Unicode identifiers.
 pub fn normalize_source(source: &str, lang_override: Option<&str>) -> (String, &'static str) {
+    let (out, lang, _) = normalize_source_with_map(source, lang_override);
+    (out, lang)
+}
+
+/// Normalize source AND return a per-line 1-based original-column map so Lexer,
+/// Parser, TypeChecker, BorrowChecker, and LSP point to exact original Unicode
+/// columns rather than normalized English columns.
+/// For English files, the map is empty (O(1) fast path, zero overhead).
+pub fn normalize_source_with_map(
+    source: &str,
+    lang_override: Option<&str>,
+) -> (String, &'static str, Vec<Vec<usize>>) {
     let (lang_code, strip_header_line) = detect_language(source, lang_override);
     if lang_code == "en" && strip_header_line.is_none() {
-        return (source.to_string(), "en");
+        return (source.to_string(), "en", Vec::new());
     }
 
     let spec = lang_spec(lang_code);
@@ -275,6 +287,7 @@ pub fn normalize_source(source: &str, lang_override: Option<&str>) -> (String, &
     // line-by-line while tracking triple-quote state.
     let mut in_triple = false;
     let lines: Vec<&str> = source.split('\n').collect();
+    let mut line_col_maps: Vec<Vec<usize>> = Vec::with_capacity(lines.len());
     for (line_idx, raw_line) in lines.iter().enumerate() {
         if line_idx > 0 {
             out.push('\n');
@@ -283,7 +296,9 @@ pub fn normalize_source(source: &str, lang_override: Option<&str>) -> (String, &
         let line = if has_cr { &raw_line[..raw_line.len() - 1] } else { raw_line };
 
         if strip_header_line == Some(line_idx) {
-            out.push_str(&format!("# lang: {}", lang_code));
+            let hdr = format!("# lang: {}", lang_code);
+            line_col_maps.push(vec![1; hdr.chars().count()]);
+            out.push_str(&hdr);
             if has_cr {
                 out.push('\r');
             }
@@ -291,6 +306,7 @@ pub fn normalize_source(source: &str, lang_override: Option<&str>) -> (String, &
         }
 
         if lang_code == "en" {
+            line_col_maps.push((1..=line.chars().count()).collect());
             out.push_str(line);
             if has_cr {
                 out.push('\r');
@@ -299,6 +315,7 @@ pub fn normalize_source(source: &str, lang_override: Option<&str>) -> (String, &
         }
 
         if in_triple {
+            line_col_maps.push((1..=line.chars().count()).collect());
             out.push_str(line);
             if count_unescaped_triple_quotes(line) % 2 == 1 {
                 in_triple = false;
@@ -309,15 +326,16 @@ pub fn normalize_source(source: &str, lang_override: Option<&str>) -> (String, &
             continue;
         }
 
-        let (norm_line, ended_in_triple) = normalize_code_line(line, spec);
+        let (norm_line, col_map, ended_in_triple) = normalize_code_line_with_map(line, spec);
         in_triple = ended_in_triple;
+        line_col_maps.push(col_map);
         out.push_str(&norm_line);
         if has_cr {
             out.push('\r');
         }
     }
 
-    (out, lang_code)
+    (out, lang_code, line_col_maps)
 }
 
 fn count_unescaped_triple_quotes(line: &str) -> usize {
@@ -339,11 +357,12 @@ fn count_unescaped_triple_quotes(line: &str) -> usize {
     count
 }
 
-fn normalize_code_line(line: &str, spec: &'static LangSpec) -> (String, bool) {
+fn normalize_code_line_with_map(line: &str, spec: &'static LangSpec) -> (String, Vec<usize>, bool) {
     let chars: Vec<char> = line.chars().collect();
     let n = chars.len();
     let mut i = 0;
     let mut chunks: Vec<Chunk> = Vec::new();
+    let mut chunk_cols: Vec<usize> = Vec::new();
     let mut ended_in_triple = false;
 
     // Preserve exact leading indentation (converting fullwidth spaces to ASCII spaces)
@@ -358,9 +377,11 @@ fn normalize_code_line(line: &str, spec: &'static LangSpec) -> (String, bool) {
     }
     if !lead.is_empty() {
         chunks.push(Chunk::Space(lead));
+        chunk_cols.push(1);
     }
 
     while i < n {
+        let start_col = i + 1;
         let c = chars[i];
         if is_localized_space(c) {
             let mut sp = String::new();
@@ -369,11 +390,13 @@ fn normalize_code_line(line: &str, spec: &'static LangSpec) -> (String, bool) {
                 i += 1;
             }
             chunks.push(Chunk::Space(sp));
+            chunk_cols.push(start_col);
             continue;
         }
         if c == '#' {
             let rest: String = chars[i..].iter().collect();
             chunks.push(Chunk::Comment(rest));
+            chunk_cols.push(start_col);
             break;
         }
         if c == '"' {
@@ -407,6 +430,7 @@ fn normalize_code_line(line: &str, spec: &'static LangSpec) -> (String, bool) {
                     ended_in_triple = true;
                 }
                 chunks.push(Chunk::StringLit(s));
+                chunk_cols.push(start_col);
                 continue;
             }
             // Regular or f-string literal
@@ -475,6 +499,7 @@ fn normalize_code_line(line: &str, spec: &'static LangSpec) -> (String, bool) {
                 i += 1;
             }
             chunks.push(Chunk::StringLit(s));
+            chunk_cols.push(start_col);
             continue;
         }
         // Possessive `'s` kept intact
@@ -482,14 +507,17 @@ fn normalize_code_line(line: &str, spec: &'static LangSpec) -> (String, bool) {
             && (i + 2 >= n || !is_unicode_ident_continue(chars[i + 2]))
         {
             chunks.push(Chunk::Punct('\''));
+            chunk_cols.push(start_col);
             i += 2;
             continue;
         }
         if let Some(p) = map_localized_punct(c) {
             chunks.push(Chunk::Punct(p));
+            chunk_cols.push(start_col);
             // Ensure sentence period `。`/`।` followed directly by next statement gets a separating space
             if p == '.' && i + 1 < n && !is_localized_space(chars[i + 1]) && chars[i + 1] != '#' {
                 chunks.push(Chunk::Space(" ".to_string()));
+                chunk_cols.push(start_col);
             }
             i += 1;
             continue;
@@ -508,6 +536,7 @@ fn normalize_code_line(line: &str, spec: &'static LangSpec) -> (String, bool) {
                 }
             }
             chunks.push(Chunk::Number(num));
+            chunk_cols.push(start_col);
             continue;
         }
         if is_unicode_ident_start(c) {
@@ -517,14 +546,16 @@ fn normalize_code_line(line: &str, spec: &'static LangSpec) -> (String, bool) {
                 i += 1;
             }
             chunks.push(Chunk::Word(w));
+            chunk_cols.push(start_col);
             continue;
         }
         chunks.push(Chunk::Punct(c));
+        chunk_cols.push(start_col);
         i += 1;
     }
 
-    let rendered = rewrite_chunks(&chunks, spec, false);
-    (rendered, ended_in_triple)
+    let (rendered, col_map) = rewrite_chunks_with_map(&chunks, &chunk_cols, spec, false);
+    (rendered, col_map, ended_in_triple)
 }
 
 fn normalize_expr_fragment(expr_src: &str, spec: &'static LangSpec) -> (String, bool) {
@@ -594,7 +625,9 @@ fn normalize_expr_fragment(expr_src: &str, spec: &'static LangSpec) -> (String, 
         chunks.push(Chunk::Punct(c));
         i += 1;
     }
-    (rewrite_chunks(&chunks, spec, true), false)
+    let dummy_cols: Vec<usize> = vec![1; chunks.len()];
+    let (rendered, _) = rewrite_chunks_with_map(&chunks, &dummy_cols, spec, true);
+    (rendered, false)
 }
 
 fn next_non_space_idx(chunks: &[Chunk], mut idx: usize) -> Option<usize> {
@@ -659,9 +692,29 @@ fn is_inline_comma_stmt_replacement(rep: &str) -> bool {
     )
 }
 
-fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) -> String {
+fn push_verbatim(out: &mut String, col_map: &mut Vec<usize>, s: &str, start_col: usize) {
+    out.push_str(s);
+    for (k, _) in s.chars().enumerate() {
+        col_map.push(start_col + k);
+    }
+}
+
+fn push_mapped(out: &mut String, col_map: &mut Vec<usize>, s: &str, start_col: usize) {
+    out.push_str(s);
+    for _ in s.chars() {
+        col_map.push(start_col);
+    }
+}
+
+fn rewrite_chunks_with_map(
+    chunks: &[Chunk],
+    chunk_cols: &[usize],
+    spec: &'static LangSpec,
+    expr_only: bool,
+) -> (String, Vec<usize>) {
     let index = rule_index_for(spec.code);
     let mut out = String::new();
+    let mut col_map: Vec<usize> = Vec::new();
     let mut i = 0;
 
     let mut at_stmt_start = !expr_only;
@@ -677,19 +730,21 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
     let mut line_allows_inline_comma = false;
     let mut paren_depth: usize = 0;
     let mut bracket_depth: usize = 0;
+    let mut brace_depth: usize = 0;
 
     while i < chunks.len() {
+        let cur_col = chunk_cols.get(i).copied().unwrap_or(1);
         match &chunks[i] {
             Chunk::Space(sp) => {
-                out.push_str(sp);
+                push_verbatim(&mut out, &mut col_map, sp, cur_col);
                 i += 1;
             }
             Chunk::Comment(cm) => {
-                out.push_str(cm);
+                push_verbatim(&mut out, &mut col_map, cm, cur_col);
                 i += 1;
             }
             Chunk::StringLit(st) => {
-                out.push_str(st);
+                push_verbatim(&mut out, &mut col_map, st, cur_col);
                 at_stmt_start = false;
                 after_inline_comma = false;
                 after_comma = false;
@@ -701,7 +756,7 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
                 i += 1;
             }
             Chunk::Number(num) => {
-                out.push_str(num);
+                push_verbatim(&mut out, &mut col_map, num, cur_col);
                 at_stmt_start = false;
                 after_inline_comma = false;
                 after_comma = false;
@@ -714,7 +769,7 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
             }
             Chunk::Punct(p) => {
                 if *p == '\'' {
-                    out.push_str("'s");
+                    push_mapped(&mut out, &mut col_map, "'s", cur_col);
                     after_dot = true;
                     prev_was_value = false;
                     at_stmt_start = false;
@@ -724,6 +779,7 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
                     continue;
                 }
                 out.push(*p);
+                col_map.push(cur_col);
                 after_comma = false;
                 match *p {
                     '.' => {
@@ -752,16 +808,25 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
                         }
                     }
                     ':' | ';' => {
-                        at_stmt_start = !expr_only;
-                        after_inline_comma = false;
-                        prev_was_value = false;
-                        after_dot = false;
-                        expect_decl_name = false;
-                        in_let_var = false;
-                        just_saw_let_var = false;
-                        in_type_pos = false;
-                        in_sig_header = false;
-                        line_allows_inline_comma = false;
+                        if *p == ':' && brace_depth > 0 {
+                            at_stmt_start = false;
+                            after_inline_comma = false;
+                            prev_was_value = false;
+                            after_dot = false;
+                            expect_decl_name = false;
+                            in_type_pos = false;
+                        } else {
+                            at_stmt_start = !expr_only;
+                            after_inline_comma = false;
+                            prev_was_value = false;
+                            after_dot = false;
+                            expect_decl_name = false;
+                            in_let_var = false;
+                            just_saw_let_var = false;
+                            in_type_pos = false;
+                            in_sig_header = false;
+                            line_allows_inline_comma = false;
+                        }
                     }
                     '(' => {
                         paren_depth += 1;
@@ -799,13 +864,25 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
                         after_dot = false;
                         in_type_pos = false;
                     }
+                    '{' => {
+                        brace_depth += 1;
+                        prev_was_value = false;
+                        after_dot = false;
+                        in_type_pos = false;
+                    }
+                    '}' => {
+                        brace_depth = brace_depth.saturating_sub(1);
+                        prev_was_value = true;
+                        after_dot = false;
+                        in_type_pos = false;
+                    }
                     ',' => {
                         prev_was_value = false;
                         after_comma = true;
                         after_dot = false;
                         expect_decl_name = false;
                         in_type_pos = false;
-                        if !expr_only && paren_depth == 0 && bracket_depth == 0 && line_allows_inline_comma {
+                        if !expr_only && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && line_allows_inline_comma {
                             at_stmt_start = true;
                             after_inline_comma = true;
                         }
@@ -822,7 +899,7 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
             Chunk::Word(word) => {
                 // Never translate field/method names right after `.` or `'s`
                 if after_dot {
-                    out.push_str(word);
+                    push_verbatim(&mut out, &mut col_map, word, cur_col);
                     after_dot = false;
                     after_comma = false;
                     prev_was_value = true;
@@ -837,6 +914,7 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
                 // f-string marker `f` immediately before `"` stays `f`
                 if word == "f" && matches!(chunks.get(i + 1), Some(Chunk::StringLit(_))) {
                     out.push('f');
+                    col_map.push(cur_col);
                     i += 1;
                     continue;
                 }
@@ -904,8 +982,9 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
                         // Attach `'s` directly to the previous token (strip trailing space)
                         while out.ends_with(' ') {
                             out.pop();
+                            col_map.pop();
                         }
-                        out.push_str("'s");
+                        push_mapped(&mut out, &mut col_map, "'s", cur_col);
                         after_dot = true;
                         prev_was_value = false;
                         at_stmt_start = false;
@@ -926,15 +1005,15 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
                     if after_inline_comma && rule.mode == RuleMode::Stmt {
                         let mut chs = rep.chars();
                         if let Some(first) = chs.next() {
-                            out.push(first.to_ascii_lowercase());
-                            out.push_str(chs.as_str());
+                            let lower_rep = format!("{}{}", first.to_ascii_lowercase(), chs.as_str());
+                            push_mapped(&mut out, &mut col_map, &lower_rep, cur_col);
                         }
                     } else {
-                        out.push_str(rep);
+                        push_mapped(&mut out, &mut col_map, rep, cur_col);
                     }
 
                     let was_stmt_start = at_stmt_start;
-                    at_stmt_start = false;
+                    at_stmt_start = rep == "private";
                     after_inline_comma = false;
                     after_comma = false;
                     if rule.mode == RuleMode::MyPrefix {
@@ -965,7 +1044,7 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
                     i = end_idx;
                 } else {
                     // Plain identifier — preserve original Unicode text verbatim
-                    out.push_str(word);
+                    push_verbatim(&mut out, &mut col_map, word, cur_col);
                     at_stmt_start = false;
                     after_inline_comma = false;
                     after_comma = false;
@@ -985,7 +1064,280 @@ fn rewrite_chunks(chunks: &[Chunk], spec: &'static LangSpec, expr_only: bool) ->
         }
     }
 
-    out
+    (out, col_map)
+}
+
+/// Localized diagnostic label ("error", "warning", "hint", "Type Errors", "Ownership Errors",
+/// "Syntax Error", "Compilation failed") for all 10 supported languages.
+pub fn localized_label(lang: &str, key: &str) -> &'static str {
+    match (lang, key) {
+        ("es", "error") => "error",
+        ("es", "warning") => "advertencia",
+        ("es", "hint") => "sugerencia",
+        ("es", "Type Errors") => "Errores de tipo",
+        ("es", "Ownership Errors") => "Errores de propiedad",
+        ("es", "Syntax Error") => "Error de sintaxis",
+        ("es", "Compilation failed") => "Error de compilación",
+
+        ("zh", "error") => "错误",
+        ("zh", "warning") => "警告",
+        ("zh", "hint") => "提示",
+        ("zh", "Type Errors") => "类型错误",
+        ("zh", "Ownership Errors") => "所有权错误",
+        ("zh", "Syntax Error") => "语法错误",
+        ("zh", "Compilation failed") => "编译失败",
+
+        ("hi", "error") => "त्रुटि",
+        ("hi", "warning") => "चेतावनी",
+        ("hi", "hint") => "सुझाव",
+        ("hi", "Type Errors") => "प्रकार त्रुटियाँ",
+        ("hi", "Ownership Errors") => "स्वामित्व त्रुटियाँ",
+        ("hi", "Syntax Error") => "व्याकरण त्रुटि",
+        ("hi", "Compilation failed") => "संकलन विफल",
+
+        ("pt", "error") => "erro",
+        ("pt", "warning") => "aviso",
+        ("pt", "hint") => "dica",
+        ("pt", "Type Errors") => "Erros de tipo",
+        ("pt", "Ownership Errors") => "Erros de propriedade",
+        ("pt", "Syntax Error") => "Erro de sintaxe",
+        ("pt", "Compilation failed") => "Falha na compilação",
+
+        ("fr", "error") => "erreur",
+        ("fr", "warning") => "avertissement",
+        ("fr", "hint") => "conseil",
+        ("fr", "Type Errors") => "Erreurs de type",
+        ("fr", "Ownership Errors") => "Erreurs de propriété",
+        ("fr", "Syntax Error") => "Erreur de syntaxe",
+        ("fr", "Compilation failed") => "Échec de la compilation",
+
+        ("ar", "error") => "خطأ",
+        ("ar", "warning") => "تحذير",
+        ("ar", "hint") => "تلميح",
+        ("ar", "Type Errors") => "أخطاء الأنواع",
+        ("ar", "Ownership Errors") => "أخطاء الملكية",
+        ("ar", "Syntax Error") => "خطأ نحوي",
+        ("ar", "Compilation failed") => "فشل الترجمة",
+
+        ("de", "error") => "Fehler",
+        ("de", "warning") => "Warnung",
+        ("de", "hint") => "Hinweis",
+        ("de", "Type Errors") => "Typfehler",
+        ("de", "Ownership Errors") => "Eigentumsfehler",
+        ("de", "Syntax Error") => "Syntaxfehler",
+        ("de", "Compilation failed") => "Kompilierung fehlgeschlagen",
+
+        ("ja", "error") => "エラー",
+        ("ja", "warning") => "警告",
+        ("ja", "hint") => "ヒント",
+        ("ja", "Type Errors") => "型エラー",
+        ("ja", "Ownership Errors") => "所有権エラー",
+        ("ja", "Syntax Error") => "構文エラー",
+        ("ja", "Compilation failed") => "コンパイル失敗",
+
+        ("ru", "error") => "ошибка",
+        ("ru", "warning") => "предупреждение",
+        ("ru", "hint") => "подсказка",
+        ("ru", "Type Errors") => "Ошибки типов",
+        ("ru", "Ownership Errors") => "Ошибки владения",
+        ("ru", "Syntax Error") => "Синтаксическая ошибка",
+        ("ru", "Compilation failed") => "Ошибка компиляции",
+
+        _ => match key {
+            "error" => "error",
+            "warning" => "warning",
+            "hint" => "help",
+            "Type Errors" => "Type Errors",
+            "Ownership Errors" => "Ownership Errors",
+            "Syntax Error" => "Syntax Error",
+            "Compilation failed" => "Compilation failed",
+            _ => "error",
+        },
+    }
+}
+
+/// Localize common compiler diagnostic phrases for non-English files while preserving
+/// exact identifiers, line numbers, and code snippets. Returns `msg` untouched for English.
+pub fn localize_diagnostic(lang: &str, msg: &str) -> String {
+    if lang == "en" {
+        return msg.to_string();
+    }
+    let pairs: &[(&str, &str)] = match lang {
+        "es" => &[
+            ("I don't recognize the name", "No reconozco el nombre"),
+            ("I don't know a function named", "No conozco una función llamada"),
+            ("Check the spelling, or define", "Revisa la ortografía o define"),
+            ("Undefined variable", "Variable no definida"),
+            ("Undefined function", "Función no definida"),
+            ("Return type mismatch", "Tipo de retorno incompatible"),
+            ("Argument count mismatch", "Número de argumentos incorrecto"),
+            ("Argument type mismatch", "Tipo de argumento incompatible"),
+            ("Type mismatch", "Tipos incompatibles"),
+            ("List element type mismatch", "Tipo de elemento de lista incompatible"),
+            ("Use of moved value", "Uso de valor movido"),
+            ("Cannot move", "No se puede mover"),
+            ("Cannot modify", "No se puede modificar"),
+            ("Cannot return borrow", "No se puede devolver un préstamo"),
+            ("Cannot access private", "No se puede acceder al miembro privado"),
+            ("expected", "se esperaba"),
+            ("but got", "pero se obtuvo"),
+            ("Did you mean", "¿Quisiste decir"),
+        ],
+        "zh" => &[
+            ("I don't recognize the name", "无法识别名称"),
+            ("I don't know a function named", "找不到名为以下名称的函数"),
+            ("Check the spelling, or define", "请检查拼写，或先定义"),
+            ("Undefined variable", "未定义的变量"),
+            ("Undefined function", "未定义的函数"),
+            ("Return type mismatch", "返回类型不匹配"),
+            ("Argument count mismatch", "参数数量不匹配"),
+            ("Argument type mismatch", "参数类型不匹配"),
+            ("Type mismatch", "类型不匹配"),
+            ("List element type mismatch", "列表元素类型不匹配"),
+            ("Use of moved value", "使用了已移动的值"),
+            ("Cannot move", "无法移动"),
+            ("Cannot modify", "无法修改"),
+            ("Cannot return borrow", "无法返回借用"),
+            ("Cannot access private", "无法访问私有成员"),
+            ("expected", "期望"),
+            ("but got", "但得到"),
+            ("Did you mean", "你是否想输入"),
+        ],
+        "hi" => &[
+            ("I don't recognize the name", "यह नाम पहचाना नहीं गया"),
+            ("I don't know a function named", "इस नाम का कोई फ़ंक्शन नहीं मिला"),
+            ("Check the spelling, or define", "वर्तनी जांचें, या पहले परिभाषित करें"),
+            ("Undefined variable", "अपरिभाषित चर"),
+            ("Undefined function", "अपरिभाषित फ़ंक्शन"),
+            ("Return type mismatch", "वापसी प्रकार मेल नहीं खाता"),
+            ("Argument count mismatch", "तर्क संख्या मेल नहीं खाती"),
+            ("Argument type mismatch", "तर्क प्रकार मेल नहीं खाता"),
+            ("Type mismatch", "प्रकार मेल नहीं खाता"),
+            ("List element type mismatch", "सूची तत्व प्रकार मेल नहीं खाता"),
+            ("Use of moved value", "स्थानांतरित मान का उपयोग"),
+            ("Cannot move", "स्थानांतरित नहीं किया जा सकता"),
+            ("Cannot access private", "निजी सदस्य तक पहुँच नहीं"),
+            ("expected", "अपेक्षित"),
+            ("but got", "परंतु मिला"),
+            ("Did you mean", "क्या आपका आशय था"),
+        ],
+        "pt" => &[
+            ("I don't recognize the name", "Não reconheço o nome"),
+            ("I don't know a function named", "Não conheço uma função chamada"),
+            ("Check the spelling, or define", "Verifique a ortografia ou defina"),
+            ("Undefined variable", "Variável não definida"),
+            ("Undefined function", "Função não definida"),
+            ("Return type mismatch", "Tipo de retorno incompatível"),
+            ("Argument count mismatch", "Número de argumentos incorreto"),
+            ("Argument type mismatch", "Tipo de argumento incompatível"),
+            ("Type mismatch", "Tipos incompatíveis"),
+            ("List element type mismatch", "Tipo de elemento da lista incompatível"),
+            ("Use of moved value", "Uso de valor movido"),
+            ("Cannot move", "Não é possível mover"),
+            ("Cannot access private", "Não é possível acessar membro privado"),
+            ("expected", "esperado"),
+            ("but got", "mas recebeu"),
+            ("Did you mean", "Você quis dizer"),
+        ],
+        "fr" => &[
+            ("I don't recognize the name", "Je ne reconnais pas le nom"),
+            ("I don't know a function named", "Je ne connais pas de fonction nommée"),
+            ("Check the spelling, or define", "Vérifiez l'orthographe ou définissez"),
+            ("Undefined variable", "Variable non définie"),
+            ("Undefined function", "Fonction non définie"),
+            ("Return type mismatch", "Type de retour incompatible"),
+            ("Argument count mismatch", "Nombre d'arguments incorrect"),
+            ("Argument type mismatch", "Type d'argument incompatible"),
+            ("Type mismatch", "Types incompatibles"),
+            ("List element type mismatch", "Type d'élément de liste incompatible"),
+            ("Use of moved value", "Utilisation d'une valeur déplacée"),
+            ("Cannot move", "Impossible de déplacer"),
+            ("Cannot access private", "Impossible d'accéder au membre privé"),
+            ("expected", "attendu"),
+            ("but got", "mais reçu"),
+            ("Did you mean", "Vouliez-vous dire"),
+        ],
+        "ar" => &[
+            ("I don't recognize the name", "لا أتعرف على الاسم"),
+            ("I don't know a function named", "لا توجد دالة بالاسم"),
+            ("Check the spelling, or define", "تحقق من الإملاء أو عرّف"),
+            ("Undefined variable", "متغير غير معرّف"),
+            ("Undefined function", "دالة غير معرّفة"),
+            ("Return type mismatch", "نوع الإرجاع غير متطابق"),
+            ("Argument count mismatch", "عدد المعاملات غير متطابق"),
+            ("Argument type mismatch", "نوع المعامل غير متطابق"),
+            ("Type mismatch", "عدم تطابق الأنواع"),
+            ("List element type mismatch", "عدم تطابق نوع عنصر القائمة"),
+            ("Use of moved value", "استخدام قيمة منقولة"),
+            ("Cannot move", "لا يمكن نقل"),
+            ("Cannot access private", "لا يمكن الوصول إلى عضو خاص"),
+            ("expected", "المتوقع"),
+            ("but got", "لكن تم الحصول على"),
+            ("Did you mean", "هل قصدت"),
+        ],
+        "de" => &[
+            ("I don't recognize the name", "Ich kenne den Namen nicht"),
+            ("I don't know a function named", "Ich kenne keine Funktion namens"),
+            ("Check the spelling, or define", "Prüfe die Schreibweise oder definiere"),
+            ("Undefined variable", "Undefinierte Variable"),
+            ("Undefined function", "Undefinierte Funktion"),
+            ("Return type mismatch", "Rückgabetyp stimmt nicht überein"),
+            ("Argument count mismatch", "Falsche Anzahl von Argumenten"),
+            ("Argument type mismatch", "Argumenttyp stimmt nicht überein"),
+            ("Type mismatch", "Typkonflikt"),
+            ("List element type mismatch", "Listenelement-Typkonflikt"),
+            ("Use of moved value", "Verwendung eines verschobenen Werts"),
+            ("Cannot move", "Kann nicht verschoben werden"),
+            ("Cannot access private", "Kein Zugriff auf privates Mitglied"),
+            ("expected", "erwartet"),
+            ("but got", "aber erhalten"),
+            ("Did you mean", "Meinten Sie"),
+        ],
+        "ja" => &[
+            ("I don't recognize the name", "名前が認識できません"),
+            ("I don't know a function named", "次の名前の関数が見つかりません"),
+            ("Check the spelling, or define", "綴りを確認するか先に定義してください"),
+            ("Undefined variable", "未定義の変数"),
+            ("Undefined function", "未定義の関数"),
+            ("Return type mismatch", "戻り値の型が一致しません"),
+            ("Argument count mismatch", "引数の数が一致しません"),
+            ("Argument type mismatch", "引数の型が一致しません"),
+            ("Type mismatch", "型が一致しません"),
+            ("List element type mismatch", "リスト要素の型が一致しません"),
+            ("Use of moved value", "移動済みの値の使用"),
+            ("Cannot move", "移動できません"),
+            ("Cannot access private", "非公開メンバーにアクセスできません"),
+            ("expected", "期待値"),
+            ("but got", "実際の値"),
+            ("Did you mean", "もしかして"),
+        ],
+        "ru" => &[
+            ("I don't recognize the name", "Неизвестное имя"),
+            ("I don't know a function named", "Неизвестная функция"),
+            ("Check the spelling, or define", "Проверьте написание или определите"),
+            ("Undefined variable", "Неопределённая переменная"),
+            ("Undefined function", "Неопределённая функция"),
+            ("Return type mismatch", "Несоответствие типа возврата"),
+            ("Argument count mismatch", "Неверное число аргументов"),
+            ("Argument type mismatch", "Несоответствие типа аргумента"),
+            ("Type mismatch", "Несоответствие типов"),
+            ("List element type mismatch", "Несоответствие типа элемента списка"),
+            ("Use of moved value", "Использование перемещённого значения"),
+            ("Cannot move", "Нельзя переместить"),
+            ("Cannot access private", "Нет доступа к приватному элементу"),
+            ("expected", "ожидалось"),
+            ("but got", "получено"),
+            ("Did you mean", "Возможно, вы имели в виду"),
+        ],
+        _ => &[],
+    };
+    let mut s = msg.to_string();
+    for &(en_phrase, loc_phrase) in pairs {
+        if s.contains(en_phrase) {
+            s = s.replace(en_phrase, loc_phrase);
+        }
+    }
+    s
 }
 
 fn match_word_seq(

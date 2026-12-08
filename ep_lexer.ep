@@ -266,7 +266,7 @@ define lex_is_title_stmt_kw with w:
         return 1
     if w equals "stop" || w equals "continue" || w equals "skip" || w equals "implement":
         return 1
-    if w equals "external" || w equals "async":
+    if w equals "external" || w equals "async" || w equals "private":
         return 1
     return 0
 
@@ -750,6 +750,8 @@ define tokenize_source with source:
                                         set tok_type to 65
                                     if "await" equals kw_word:
                                         set tok_type to 66
+                                    if "private" equals kw_word:
+                                        set tok_type to 79
                                     if "modulo" equals kw_word:
                                         set tok_type to 41
                                     # English keyword aliases (mirror src/lexer.rs)
@@ -891,6 +893,12 @@ define tokenize_source with source:
                                         if c == 93: # ]
                                             set sym_type to 70
                                             set sym_val to "]"
+                                        if c == 123: # {
+                                            set sym_type to 77
+                                            set sym_val to "{"
+                                        if c == 125: # }
+                                            set sym_type to 78
+                                            set sym_val to "}"
                                         if c == 44: # ,
                                             set sym_type to 71
                                             set sym_val to ","

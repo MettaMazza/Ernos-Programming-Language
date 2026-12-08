@@ -44,6 +44,7 @@ pub struct StructDef {
     pub name: String,
     pub type_params: Vec<String>,
     pub fields: Vec<(String, TypeAnnotation, Option<Expr>)>,
+    pub is_private: bool,
     pub doc_comment: Option<String>,
 }
 
@@ -52,6 +53,7 @@ pub struct EnumDef {
     pub name: String,
     pub type_params: Vec<String>,
     pub variants: Vec<(String, Vec<(String, TypeAnnotation)>)>,
+    pub is_private: bool,
     pub doc_comment: Option<String>,
 }
 
@@ -79,6 +81,7 @@ pub enum ExprNode {
     Closure(Vec<String>, Vec<Stmt>),
     Await(Box<Expr>),
     ListLiteral(Vec<Expr>),
+    MapLiteral(Vec<(Expr, Expr)>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +122,7 @@ pub enum StmtNode {
     Break,
     Continue,
     ExprStmt(Expr),
+    MatchGuard(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,10 +151,12 @@ impl Deref for Stmt {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
     pub name: String,
+    pub type_params: Vec<String>,
     pub params: Vec<(String, bool, Option<TypeAnnotation>)>, // (name, is_borrowed, optional_type)
     pub return_type: Option<TypeAnnotation>,
     pub body: Vec<Stmt>,
     pub is_async: bool,
+    pub is_private: bool,
     pub doc_comment: Option<String>,
 }
 

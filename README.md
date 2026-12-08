@@ -74,10 +74,23 @@ ernos --list-languages && ./epc --list-languages
 ernos examples/multilingual/es_tienda.ep && ./examples/multilingual/es_tienda
 ./epc examples/multilingual/zh_shop.ep && ./examples/multilingual/zh_shop
 
-# Losslessly translate any ErnosPlain file or project into any of the 10 languages
+# Losslessly translate any ErnosPlain file or project into any of the 10 languages (either compiler!)
 ernos to-prose examples/bakery.ep --lang es -o bakery_es.ep --verify
-ernos to-prose examples/bakery.ep --lang hi -o bakery_hi.ep --verify
+./epc to-prose examples/bakery.ep --lang hi -o bakery_hi.ep --verify
+
+# Format Classic or Fluid Prose code in any of the 10 languages
+ernos format examples/bakery.ep --check
+ernos format examples/bakery.ep --prose --lang fr --stdout
 ```
+
+### ✨ Core Language, Safety & Tooling Highlights (100% Parity in `ernos` & `epc`)
+
+- **Generics & Polymorphic Type Checking**: `A Box<T> has value as T.`, `An Option<T> can be Some with value as T or None.`, `To identity<T> with x as T returning T:` (supports both `<T, E>` and `of T and E`, with full HM instantiation and rigid type-parameter checking).
+- **Map Literals & Typed Maps**: `Let prices be {"bread": 700, "pastry": 425}.`, `{}`, `Map<Text, Number>`, with compile-time key/value homogeneity checks.
+- **Match Guards, Or-Patterns & Shared Exhaustiveness**: `When Sale with amt if amt > 500`, `When Sale with amt where amt > 100`, `When Ping or Pong`, `When 1 or 2 or 3`, `When "yes" or "y"`, with guard fallthrough and non-exhaustive warnings in both compilers.
+- **Module `private` Visibility Encapsulation**: `private To helper`, `private A Secret` (and localized `Privado`, `私有`, `निजी`, `Privé`, `خاص`, `Privat`, `非公開`, `Приватный`) — collision-free per-module mangling plus compile-time rejection of external access.
+- **UTF-8 Text Runtime & Localized Diagnostics**: `utf8_length`, `byte_length`, `utf8_substring`, `utf8_char_at`, `utf8_codepoint_at`, `utf8_from_codepoint`, UTF-8 case-folding & trimming, localized 10-language error carets, 10-language VS Code TextMate grammar, and Unicode LSP.
+- **Non-Lexical Lifetimes (NLL) Borrow Checker**: Borrows expire after their last read in **both** `ernos` and self-hosted `epc`.
 
 See [`docs/MULTILINGUAL.md`](docs/MULTILINGUAL.md) and [`examples/multilingual/`](examples/multilingual/) for all 9 non-English native demos and the complete language guide.
 
@@ -85,8 +98,8 @@ See [`docs/MULTILINGUAL.md`](docs/MULTILINGUAL.md) and [`examples/multilingual/`
 
 Ernos ships **two** complete compilers for the same language:
 
-- **`ernos`** — the reference compiler, written in Rust (~33.1k lines).
-- **`epc`** — the self-hosted compiler, **written entirely in Ernos** (`ep_lexer.ep`, `ep_parser.ep`, `ep_check.ep`, `ep_optimizer.ep`, `ep_codegen.ep`, `epc.ep`).
+- **`ernos`** — the reference compiler, written in Rust (~34k lines).
+- **`epc`** — the self-hosted compiler, **written entirely in Ernos** (`ep_i18n.ep`, `ep_i18n_tables.ep`, `ep_lexer.ep`, `ep_parser.ep`, `ep_check.ep`, `ep_optimizer.ep`, `ep_codegen.ep`, `ep_emit_prose.ep`, `ep_runtime_gen.ep`, `epc.ep`).
 
 `epc` compiles **every one of the 55 runnable primary test programs**, passes all **14/14 Fluid Prose ASan/UBSan parity & diagnostic tests**, rejects **all 12** compile-error tests through its own semantic checker, and — compiling its own source — reaches a **byte-identical fixpoint** (`gen2 == gen3`). A frozen C snapshot (`bootstrap/epc_bootstrap.c`) means the whole toolchain rebuilds from **clang alone** — no Rust, no `cargo`, no bootstrap chicken-and-egg. This is verified end-to-end on every change, **with zero disclosed caveats**.
 
@@ -470,7 +483,8 @@ The self-hosted pipeline is a full `i18n → lex → parse → **check** → **o
 | Self-hosted parity (runnable programs `epc` compiles + runs correctly) | **55 / 55** | `bash tests/run_epc_parity.sh` |
 | Compile-error gate (programs `epc`'s checker must reject) | **12 / 12**, 0 wrongly accepted | `bash tests/run_epc_parity.sh` |
 | Fluid Prose English ASan/UBSan parity & diagnostics gate (both compilers) | **14 / 14** | `bash tests/run_prose_gate.sh` |
-| Classic → Fluid Prose round-trip gate (bakery, all runnable tests, CLI modes, and 9-module self-hosted compiler) | **97 / 97** | `bash tests/run_to_prose_gate.sh` |
+| Classic → Fluid Prose round-trip gate (bakery, all runnable tests, CLI modes, and 10-module self-hosted compiler) | **97 / 97** | `bash tests/run_to_prose_gate.sh` |
+| v2 Hardening Gate (UTF-8, localized diagnostics, generics, maps, match guards/or-patterns, `private` modules, NLL, `ernos format`, 10-lang `epc to-prose`) | **28 / 28** | `bash tests/run_v2_features_gate.sh` |
 | Differential suite (both compilers agree on 43 adversarial programs) | **43 / 43** | `bash tests/run_differential.sh` |
 | ASan/UBSan adversarial audit probes (both compilers, memory + type + optimizer + runtime) | **25 / 25** | `bash tests/run_audit_probes.sh` |
 | 3-stage self-compilation fixpoint (`gen2 == gen3`, byte-identical) | **OK** | `bash tests/run_fixpoint.sh` |
@@ -505,6 +519,7 @@ The Rust compiler builds the same self-hosted compiler and remains the home of t
 cargo test --release               # Rust unit tests:                67/67
 ./run_tests.sh                     # reference (Rust) compiler:      84/84
 bash tests/run_multilingual_gate.sh # 25/25 10-language parity, Unicode, cross-lang imports & 10-hop chain
+bash tests/run_v2_features_gate.sh # 28/28 UTF-8, generics, maps, guards/or-pats, private, NLL, format, epc to-prose
 bash tests/run_epc_parity.sh       # self-hosted: 55/55 runnable + 12/12 rejections
 bash tests/run_prose_gate.sh       # 14/14 Fluid Prose ASan/UBSan parity & diagnostics
 bash tests/run_to_prose_gate.sh    # 97/97 Classic -> Fluid Prose round-trip & self-hosted proof

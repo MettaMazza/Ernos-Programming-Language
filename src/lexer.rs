@@ -56,6 +56,8 @@ pub struct Lexer<'a> {
     pos: usize,
     line: usize,
     col: usize,
+    pub lang: &'static str,
+    col_map: Vec<Vec<usize>>,
 }
 
 impl<'a> Lexer<'a> {
@@ -64,14 +66,33 @@ impl<'a> Lexer<'a> {
     }
 
     pub fn new_with_lang(input: &'a str, lang_override: Option<&str>) -> Self {
-        let (normalized, _lang) = crate::i18n::normalize_source(input, lang_override);
+        let (normalized, lang, col_map) = crate::i18n::normalize_source_with_map(input, lang_override);
         Self {
             _input: input,
             chars: normalized.chars().collect(),
             pos: 0,
             line: 1,
             col: 1,
+            lang,
+            col_map,
         }
+    }
+
+    fn map_span(&self, line: usize, col: usize) -> Span {
+        if self.col_map.is_empty() || line == 0 {
+            return Span::new(line, col);
+        }
+        if let Some(row) = self.col_map.get(line - 1) {
+            if col > 0 {
+                if let Some(&orig) = row.get(col - 1) {
+                    return Span::new(line, orig);
+                }
+                if let Some(&last) = row.last() {
+                    return Span::new(line, last + 1);
+                }
+            }
+        }
+        Span::new(line, col)
     }
 
     fn peek(&self) -> Option<char> {
@@ -103,7 +124,7 @@ impl<'a> Lexer<'a> {
         let mut raw_tokens = Vec::new();
 
         while let Some(c) = self.peek() {
-            let span = Span::new(self.line, self.col);
+            let span = self.map_span(self.line, self.col);
             if c == '\n' {
                 self.advance();
                 raw_tokens.push((RawToken::Newline, span));
@@ -445,7 +466,7 @@ impl<'a> Lexer<'a> {
                         span,
                     });
                 }
-            } else if c == ':' || c == '(' || c == ')' || c == '[' || c == ']' || c == ',' || c == ';' || c == '+' || c == '-' || c == '*' || c == '/'
+            } else if c == ':' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == ',' || c == ';' || c == '+' || c == '-' || c == '*' || c == '/'
                    || c == '<' || c == '>' || c == '&' || c == '|' || c == '=' || c == '!' || c == '.' || c == '%' {
                 self.advance();
                 raw_tokens.push((RawToken::Symbol(c), span));
@@ -627,6 +648,8 @@ impl<'a> Lexer<'a> {
                             ')' => Token::RightParen,
                             '[' => Token::LeftBracket,
                             ']' => Token::RightBracket,
+                            '{' => Token::LeftBrace,
+                            '}' => Token::RightBrace,
                             ',' => Token::Comma,
                             ';' => Token::Semicolon,
                             '+' => Token::Plus,
@@ -727,7 +750,7 @@ impl<'a> Lexer<'a> {
                                 | "return" | "give" | "display" | "show" | "print"
                                 | "repeat" | "loop" | "while" | "for" | "import"
                                 | "spawn" | "send" | "check" | "break" | "stop"
-                                | "continue" | "skip" | "implement" | "external" | "async"
+                                | "continue" | "skip" | "implement" | "external" | "async" | "private"
                             );
                             if is_title_kw {
                                 w_owned.as_str()
@@ -911,6 +934,7 @@ impl<'a> Lexer<'a> {
                         "false" => Token::False,
                         "async" => Token::Async,
                         "await" => Token::Await,
+                        "private" => Token::Private,
                         "plus" => Token::Plus,
                         "minus" => Token::Minus,
                         "times" => {
@@ -941,7 +965,7 @@ impl<'a> Lexer<'a> {
         let end_span = if let Some((_, last_span)) = tokens.last() {
             last_span.clone()
         } else {
-            Span::new(self.line, self.col)
+            self.map_span(self.line, self.col)
         };
 
         // Pop all remaining indentation

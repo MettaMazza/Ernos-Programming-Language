@@ -150,6 +150,9 @@ fn count_var_uses_expr(expr: &ExprNode, var_name: &str) -> usize {
         ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
             args.iter().map(|a| count_var_uses_expr(&a.node, var_name)).sum()
         }
+        ExprNode::MapLiteral(entries) => {
+            entries.iter().map(|(k, v)| count_var_uses_expr(&k.node, var_name) + count_var_uses_expr(&v.node, var_name)).sum()
+        }
         // Conservative: closures may execute multiple times or zero times
         ExprNode::Closure(_, _) => 2,
         _ => 0,
@@ -169,6 +172,9 @@ fn expr_contains_closure(expr: &ExprNode) -> bool {
         ExprNode::Call(_, args) | ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
             args.iter().any(|a| expr_contains_closure(&a.node))
         }
+        ExprNode::MapLiteral(entries) => {
+            entries.iter().any(|(k, v)| expr_contains_closure(&k.node) || expr_contains_closure(&v.node))
+        }
         ExprNode::MethodCall(o, _, args) => {
             expr_contains_closure(&o.node) || args.iter().any(|a| expr_contains_closure(&a.node))
         }
@@ -179,7 +185,7 @@ fn expr_contains_closure(expr: &ExprNode) -> bool {
 
 fn stmt_contains_closure(stmt: &StmtNode) -> bool {
     match stmt {
-        StmtNode::Set(_, e, _) | StmtNode::Return(e) | StmtNode::Display(e) | StmtNode::ExprStmt(e) => {
+        StmtNode::Set(_, e, _) | StmtNode::Return(e) | StmtNode::Display(e) | StmtNode::ExprStmt(e) | StmtNode::MatchGuard(e) => {
             expr_contains_closure(&e.node)
         }
         StmtNode::If(c, tb, eb) => {
@@ -222,6 +228,9 @@ fn reads_var(expr: &ExprNode, var_name: &str) -> bool {
         ExprNode::StructCreate(_, fields) => fields.iter().any(|(_, e)| reads_var(&e.node, var_name)),
         ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
             args.iter().any(|a| reads_var(&a.node, var_name))
+        }
+        ExprNode::MapLiteral(entries) => {
+            entries.iter().any(|(k, v)| reads_var(&k.node, var_name) || reads_var(&v.node, var_name))
         }
         ExprNode::Closure(params, body) => {
             !params.iter().any(|p| p == var_name) && body.iter().any(|s| stmt_reads_var(s, var_name))
@@ -288,7 +297,7 @@ fn stmt_modifies_var(stmt: &StmtNode, var_name: &str) -> bool {
 fn stmt_reads_var(stmt: &Stmt, var_name: &str) -> bool {
     match &stmt.node {
         StmtNode::Set(_, expr, _) => reads_var(&expr.node, var_name),
-        StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) => {
+        StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
             reads_var(&expr.node, var_name)
         }
         StmtNode::If(cond, then_b, else_b) => {
@@ -398,7 +407,7 @@ impl Optimizer {
             StmtNode::RepeatWhile(cond, body) => {
                 self.expr_calls_func(name, cond) || body.iter().any(|s| self.stmt_calls_func(name, s))
             }
-            StmtNode::ExprStmt(expr) => self.expr_calls_func(name, expr),
+            StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => self.expr_calls_func(name, expr),
             StmtNode::Spawn(_, args) => args.iter().any(|a| self.expr_calls_func(name, a)),
             StmtNode::Send(c, v) => self.expr_calls_func(name, c) || self.expr_calls_func(name, v),
             StmtNode::FieldSet(o, _, v) => self.expr_calls_func(name, o) || self.expr_calls_func(name, v),
@@ -431,6 +440,7 @@ impl Optimizer {
             }
             ExprNode::StructCreate(_, fields) => fields.iter().any(|(_, e)| self.expr_calls_func(name, e)),
             ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => args.iter().any(|a| self.expr_calls_func(name, a)),
+            ExprNode::MapLiteral(entries) => entries.iter().any(|(k, v)| self.expr_calls_func(name, k) || self.expr_calls_func(name, v)),
             ExprNode::Closure(_, body) => body.iter().any(|s| self.stmt_calls_func(name, s)),
             _ => false,
         }
@@ -622,7 +632,7 @@ impl Optimizer {
                 self.inline_in_expr(iter_expr);
                 for s in loop_body.iter_mut() { self.inline_in_stmt(s); }
             }
-            StmtNode::ExprStmt(expr) => {
+            StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
                 self.inline_in_expr(expr);
             }
             StmtNode::Send(chan, val) => {
@@ -672,6 +682,12 @@ impl Optimizer {
             }
             ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
                 for a in args.iter_mut() { self.inline_in_expr(a); }
+            }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries.iter_mut() {
+                    self.inline_in_expr(k);
+                    self.inline_in_expr(v);
+                }
             }
             _ => {}
         }
@@ -772,6 +788,12 @@ impl Optimizer {
             }
             ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
                 for a in args.iter_mut() { self.substitute_expr(a, subst); }
+            }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries.iter_mut() {
+                    self.substitute_expr(k, subst);
+                    self.substitute_expr(v, subst);
+                }
             }
             _ => {} // literals, channel — no substitution needed
         }
@@ -1140,7 +1162,7 @@ impl Optimizer {
     fn substitute_var_in_stmt(&self, stmt: &mut Stmt, var_name: &str, value: i64) {
         match &mut stmt.node {
             StmtNode::Set(_, expr, _) => self.substitute_var_in_expr(expr, var_name, value),
-            StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) => {
+            StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
                 self.substitute_var_in_expr(expr, var_name, value);
             }
             StmtNode::If(cond, then_b, else_b) => {
@@ -1211,6 +1233,12 @@ impl Optimizer {
             ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
                 for a in args.iter_mut() { self.substitute_var_in_expr(a, var_name, value); }
             }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries.iter_mut() {
+                    self.substitute_var_in_expr(k, var_name, value);
+                    self.substitute_var_in_expr(v, var_name, value);
+                }
+            }
             _ => {}
         }
     }
@@ -1275,7 +1303,7 @@ impl Optimizer {
                 self.fold_expr(obj);
                 self.fold_expr(val);
             }
-            StmtNode::ExprStmt(expr) => {
+            StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
                 self.fold_expr(expr);
             }
             _ => {}
@@ -1528,6 +1556,12 @@ impl Optimizer {
             ExprNode::ListLiteral(items) => {
                 for item in items.iter_mut() {
                     self.fold_expr(item);
+                }
+            }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries.iter_mut() {
+                    self.fold_expr(k);
+                    self.fold_expr(v);
                 }
             }
             _ => {} // literals, identifiers
