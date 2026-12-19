@@ -5,7 +5,7 @@
 
 <p align="center">
   <a href="#"><img src="https://img.shields.io/badge/Version-1.0.0-blue.svg" alt="Version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0"></a>
   <a href="#the-test-matrix"><img src="https://img.shields.io/badge/Rust_suite-84%2F84-brightgreen.svg" alt="Rust suite 84/84"></a>
   <a href="#self-hosting--the-bootstrap"><img src="https://img.shields.io/badge/Self--hosted_parity-55%2F55-brightgreen.svg" alt="Self-hosted parity 55/55"></a>
   <a href="#self-hosting--the-bootstrap"><img src="https://img.shields.io/badge/Compile--error_gate-12%2F12-brightgreen.svg" alt="Rejection gate 12/12"></a>
@@ -593,7 +593,7 @@ cp -R ernosplain-syntax ~/.vscode/extensions/
 
 ## License
 
-MIT — free for anyone, for any purpose. See [LICENSE](LICENSE).
+Copyright 2026 Maria Smith / Ernos Labs. Licensed under the [Apache License 2.0](LICENSE) — free for anyone, for any purpose, with attribution (preserve [NOTICE](NOTICE)).
 
 ---
 
