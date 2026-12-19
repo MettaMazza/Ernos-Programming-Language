@@ -58,6 +58,7 @@ If a function isn't registered in `src/type_check.rs` (`register_builtins`) AND 
 cargo run -- epc.ep && ./epc tests/test_basic_math.ep && ./test_basic_math
 
 # Stronger gates (run after any epc-visible or verifier-visible change):
+bash tests/run_full_parity_gate.sh   # 21/21 NIA, --check-overflow, --no-axioms, HM let-poly, any<Trait>, EpCell, E0037, E0059/deep RAII ASan, 270 threads, native+MachineModel, epc --lsp, 10-lang
 bash tests/run_rattle_parity_gate.sh # 18/18 ProofKernel, binary search, SCCs, quantifiers, ghost erasure, MIR/ARM64 validators, --no-gc --asan, 10-lang
 bash tests/run_contracts_gate.sh     # 21/21 contracts, totality, MIR, typed holes, opaque cache, 10-lang
 bash tests/run_v2_features_gate.sh   # 28/28 UTF-8, generics, maps, match guards/or-patterns, private, NLL, format, epc to-prose
@@ -71,9 +72,7 @@ bash tests/run_audit_probes.sh       # 25/25 ASan/UBSan adversarial probes (erno
 bash bootstrap/verify.sh             # clang-only, Rust-free 3-stage fixpoint + parity + freshness
 ```
 
-Current state of these gates: `cargo test --release` **104/104** (92 unit + 12 security regressions), `run_rattle_parity_gate.sh` **18/18**, `run_contracts_gate.sh` **21/21**, `run_tests.sh` **84/84**, `run_epc_parity.sh` **55/55 runnable + 12/12 compile-error rejections** (0 wrongly accepted), `run_differential.sh` **43/43 agree**, `run_audit_probes.sh` **25/25**, `run_multilingual_gate.sh` **25/25**, `run_v2_features_gate.sh` **28/28**, `run_prose_gate.sh` **14/14**, `run_to_prose_gate.sh` **97/97**, `run_fixpoint.sh` byte-identical, `bootstrap/verify.sh` green.
-
-The self-hosted compiler is ~19,175 source lines of real ErnosPlain (plus the generated 6,689-line runtime module) — `ep_i18n.ep` + `ep_i18n_tables.ep` (10-language normalizer), `ep_lexer.ep` (lexer), `ep_parser.ep` (parser), `ep_check.ep` (semantic checker + static contract/loop/quantifier/totality verifier), `ep_optimizer.ep` (constant folding), `ep_codegen.ep` (C codegen with ghost erasure & zero-GC RAII), `ep_emit_prose.ep` (10-language Fluid Prose emitter), and `epc.ep` (driver). If it doesn't compile, you broke something.
+The self-hosted compiler spans `ep_i18n.ep` + `ep_i18n_tables.ep` (10-language normalizer), `ep_lexer.ep` (lexer), `ep_parser.ep` (parser), `ep_proof_kernel.ep` (`ErnosTT` certificate auditor), `ep_mir.ep` (MIR lowering & translation validation), `ep_smt.ep` (SMT-LIB2 export & solver hook), `ep_check.ep` (semantic/type/`E0037` mut-borrow/`E0058`+`E0059` zero-GC/Tarjan SCC/SHA-256 cache/NIA/overflow verifier), `ep_optimizer.ep` (constant folding), `ep_codegen.ep` (C codegen with ghost erasure, `--check-overflow`, `EpCell`, `any <Trait>` vtables, and deep recursive zero-GC RAII), `ep_native.ep` (ARM64/x86-64 native backend & `MachineModel`), `ep_lsp.ep` (JSON-RPC 2.0 LSP server), `ep_emit_prose.ep` (10-language Fluid Prose emitter), `ep_runtime_gen.ep` (embedded runtime), and `epc.ep` (driver). If it doesn't compile, you broke something.
 
 **Shared runtime.** `runtime/ep_runtime.c` + `runtime/ep_builtins.c` are the single source of truth for the emitted C runtime. The Rust compiler embeds them via `include_str!`; the self-hosted compiler embeds them via the generated `ep_runtime_gen.ep`. After editing either `runtime/*.c` file, regenerate: `./target/release/ernos tools/gen_runtime_ep.ep && ./tools/gen_runtime_ep`.
 

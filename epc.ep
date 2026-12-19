@@ -2,9 +2,14 @@
 import "ep_i18n"
 import "ep_lexer"
 import "ep_parser"
+import "ep_proof_kernel"
+import "ep_mir"
+import "ep_smt"
 import "ep_check"
 import "ep_optimizer"
 import "ep_codegen"
+import "ep_native"
+import "ep_lsp"
 import "ep_emit_prose"
 import "ep_runtime_gen"
 
@@ -186,7 +191,7 @@ define ep_priv_rewrite_expr with expr and priv_funcs and priv_types and priv_var
         set ok to ep_priv_rewrite_expr(get_list(expr and 1) and priv_funcs and priv_types and priv_vars)
         set ok to ep_priv_rewrite_expr(get_list(expr and 3) and priv_funcs and priv_types and priv_vars)
         return 0
-    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50:
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50 || t == 58:
         return ep_priv_rewrite_expr(get_list(expr and 1) and priv_funcs and priv_types and priv_vars)
     if t == 35: # LIST_LIT
         set els to get_list(expr and 1)
@@ -433,7 +438,7 @@ define ep_check_vis_expr with expr and public_map and private_map:
         if ep_check_vis_expr(get_list(expr and 1) and public_map and private_map) == 0:
             return 0
         return ep_check_vis_expr(get_list(expr and 3) and public_map and private_map)
-    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43:
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 58:
         return ep_check_vis_expr(get_list(expr and 1) and public_map and private_map)
     if t == 35:
         set els to get_list(expr and 1)
@@ -858,6 +863,8 @@ define main:
         return 1
         
     set first_arg to get_argument(1)
+    if "lsp" equals first_arg || "--lsp" equals first_arg:
+        return run_epc_lsp()
     if "to-prose" equals first_arg:
         return run_epc_to_prose(arg_count)
     if "--list-languages" equals first_arg:
@@ -881,6 +888,17 @@ define main:
     set json_diags to 0
     set nogc_mode to 0
     set use_asan to 0
+    set check_overflow to 0
+    set no_axioms to 0
+    set no_verify_cache to 0
+    set emit_proofs to 0
+    set check_proofs to 0
+    set emit_mir to 0
+    set emit_mir_opt to 0
+    set emit_smt to 0
+    set smt_mode to "off"
+    set use_native to 0
+    set verify_native to 0
     set lang_override to ""
     set input_path to ""
 
@@ -905,26 +923,70 @@ define main:
                             if "--asan" equals a || "--sanitize" equals a:
                                 set use_asan to 1
                             else:
-                                if "--no-verify-cache" equals a || "--emit-c" equals a || "--emit-proofs" equals a || "--check-proofs" equals a || "--emit-mir-opt" equals a || "--emit-smt" equals a || "--verify-native" equals a || "--smt=off" equals a || "--smt=auto" equals a || "--smt=z3" equals a || "--smt=cvc5" equals a:
-                                    set dummy_nc to 1
+                                if "--check-overflow" equals a:
+                                    set check_overflow to 1
                                 else:
-                                    if "--diag-format=json" equals a:
-                                        set json_diags to 1
+                                    if "--no-axioms" equals a:
+                                        set no_axioms to 1
                                     else:
-                                        if "--diag-format" equals a:
-                                            if ai + 1 < arg_count:
-                                                set ai to ai + 1
-                                                if "json" equals get_argument(ai):
-                                                    set json_diags to 1
+                                        if "--no-verify-cache" equals a:
+                                            set no_verify_cache to 1
                                         else:
-                                            if "--lang" equals a || "--smt" equals a:
-                                                if ai + 1 < arg_count:
-                                                    set ai to ai + 1
-                                                    if "--lang" equals a:
-                                                        set lang_override to get_argument(ai)
+                                            if "--emit-proofs" equals a:
+                                                set emit_proofs to 1
                                             else:
-                                                if string_length(input_path) == 0:
-                                                    set input_path to a
+                                                if "--check-proofs" equals a:
+                                                    set check_proofs to 1
+                                                else:
+                                                    if "--emit-mir" equals a:
+                                                        set emit_mir to 1
+                                                    else:
+                                                        if "--emit-mir-opt" equals a:
+                                                            set emit_mir_opt to 1
+                                                        else:
+                                                            if "--emit-smt" equals a:
+                                                                set emit_smt to 1
+                                                            else:
+                                                                if "--smt=auto" equals a:
+                                                                    set smt_mode to "auto"
+                                                                else:
+                                                                    if "--smt=z3" equals a:
+                                                                        set smt_mode to "z3"
+                                                                    else:
+                                                                        if "--smt=cvc5" equals a:
+                                                                            set smt_mode to "cvc5"
+                                                                        else:
+                                                                            if "--smt=off" equals a:
+                                                                                set smt_mode to "off"
+                                                                            else:
+                                                                                if "--native" equals a:
+                                                                                    set use_native to 1
+                                                                                else:
+                                                                                    if "--verify-native" equals a:
+                                                                                        set verify_native to 1
+                                                                                    else:
+                                                                                        if "--emit-c" equals a:
+                                                                                            set dummy_nc to 1
+                                                                                        else:
+                                                                                            if "--diag-format=json" equals a:
+                                                                                                set json_diags to 1
+                                                                                            else:
+                                                                                                if "--diag-format" equals a:
+                                                                                                    if ai + 1 < arg_count:
+                                                                                                        set ai to ai + 1
+                                                                                                        if "json" equals get_argument(ai):
+                                                                                                            set json_diags to 1
+                                                                                                else:
+                                                                                                    if "--lang" equals a || "--smt" equals a:
+                                                                                                        if ai + 1 < arg_count:
+                                                                                                            set ai to ai + 1
+                                                                                                            if "--lang" equals a:
+                                                                                                                set lang_override to get_argument(ai)
+                                                                                                            else:
+                                                                                                                set smt_mode to get_argument(ai)
+                                                                                                    else:
+                                                                                                        if string_length(input_path) == 0:
+                                                                                                            set input_path to a
         set ai to ai + 1
 
     if string_length(input_path) == 0:
@@ -999,10 +1061,29 @@ define main:
             display i18n_localized_fail_msg(root_lang and "semantic")
         return 1
 
-    # Modular static contract, totality, typed-hole & bounds-check verification.
-    set verify_ok to ep_verify_contracts(program_ast and strict_verify and json_diags and input_path and show_verify_report)
+    # Zero-GC Ownership (E0058) & Static Leak-Freedom (E0059) verification
+    set nogc_ok to ep_check_nogc_ownership(program_ast and nogc_mode and json_diags)
+    if nogc_ok == 0:
+        return 1
+
+    # Modular static contract, totality, Tarjan SCC, proof kernel, overflow, cache, typed-hole & bounds-check verification.
+    set vopts to cv_make_vopts(check_overflow and no_axioms and no_verify_cache and emit_proofs and check_proofs and emit_smt and smt_mode)
+    set verify_ok to ep_verify_contracts_ext(program_ast and strict_verify and json_diags and input_path and show_verify_report and vopts)
     if verify_ok == 0:
         return 1
+
+    # MIR lowering, optimization & independent translation validation (--emit-mir / --emit-mir-opt)
+    if emit_mir == 1 || emit_mir_opt == 1:
+        set mir_fns to ep_mir_lower_program(program_ast and nogc_mode)
+        if emit_mir == 1:
+            set okdm to display_string(ep_mir_dump(mir_fns and "ErnosPlain MIR (pre-opt)"))
+        if emit_mir_opt == 1:
+            set opt_res to ep_mir_optimize_and_validate(mir_fns)
+            if get_list(opt_res and 3) == 0:
+                display string_concat("error[MIR-TV]: " and string_concat(get_list(opt_res and 4) and ""))
+                return 1
+            set okdm2 to display_string(ep_mir_dump(get_list(opt_res and 0) and "ErnosPlain MIR (post-opt, translation-validated)"))
+            display string_concat("MIR Translation Validation passed (" and string_concat(int_to_string(get_list(opt_res and 1)) and string_concat(" check(s) elided, " and string_concat(int_to_string(get_list(opt_res and 2)) and " ghost item(s) erased)"))))
 
     if check_only == 1:
         set safety_ok to validate_program_safety(program_ast)
@@ -1017,9 +1098,62 @@ define main:
     # Optimization pass (constant folding) before codegen.
     set opt_ok to optimize_program(program_ast)
 
+    # Native ARM64 / x86-64 Backend + Self-Hosted MachineModel Validation (--native / --verify-native)
+    if use_native == 1 || verify_native == 1:
+        set is_macos to 0
+        if ep_system("uname -s | grep -q Darwin") == 0:
+            set is_macos to 1
+        set is_arm64 to 0
+        if ep_system("uname -m | grep -qE 'arm64|aarch64'") == 0:
+            set is_arm64 to 1
+        set asm_code to ""
+        set arch_name to "x86-64"
+        if is_arm64 == 1:
+            set arch_name to "arm64"
+            set asm_code to ep_native_emit_arm64(program_ast and check_overflow and is_macos)
+        else:
+            set asm_code to ep_native_emit_x86_64(program_ast and check_overflow and is_macos)
+        if verify_native == 1:
+            set mm_res to ep_native_verify_asm(asm_code and program_ast and arch_name)
+            if get_list(mm_res and 0) == 0:
+                set mm_errs to get_list(mm_res and 1)
+                set mei to 0
+                repeat while mei < length_list(mm_errs):
+                    display string_concat("error[MachineModel]: " and string_concat(get_list(mm_errs and mei) and ""))
+                    set mei to mei + 1
+                return 1
+            if json_diags == 0:
+                display string_concat("MachineModel (" and string_concat(arch_name and string_concat(") verified " and string_concat(int_to_string(get_list(mm_res and 2)) and string_concat(" fn(s): " and string_concat(int_to_string(get_list(mm_res and 3)) and string_concat(" bounds elided, " and string_concat(int_to_string(get_list(mm_res and 4)) and string_concat(" overflow elided, " and string_concat(int_to_string(get_list(mm_res and 5)) and " div(s) audited"))))))))))
+            if use_native == 0:
+                return 0
+        set s_path to string_concat(out_prefix and ".s")
+        set rt_path to string_concat(out_prefix and "_rt.c")
+        set okw1 to write_file_content(s_path and asm_code)
+        set okw2 to write_file_content(rt_path and ep_native_runtime_harness())
+        set c_compiler_n to "clang"
+        if ep_system("command -v clang >/dev/null 2>&1") != 0:
+            set c_compiler_n to "gcc"
+        if json_diags == 0:
+            display string_concat("[2/3] Emitted Native " and string_concat(arch_name and string_concat(" Assembly -> " and s_path)))
+            display string_concat("[3/3] Assembling & Linking Native Binary via " and string_concat(c_compiler_n and "..."))
+        set ncmd to string_concat(c_compiler_n and " -O2 ")
+        set ncmd to string_concat(ncmd and shell_quote(s_path))
+        set ncmd to string_concat(ncmd and " ")
+        set ncmd to string_concat(ncmd and shell_quote(rt_path))
+        set ncmd to string_concat(ncmd and " -o ")
+        set ncmd to string_concat(ncmd and shell_quote(out_prefix))
+        set ncmd to string_concat(ncmd and " -lpthread")
+        set nstatus to run_command(ncmd)
+        if nstatus == 0:
+            if json_diags == 0:
+                display "Self-hosted native compilation successful!"
+            return 0
+        display "Native compilation failed."
+        return 1
+
     if json_diags == 0:
         display "[2/3] Generating C Source..."
-    set c_code to generate_c_with_opts(program_ast and is_test_mode and nogc_mode)
+    set c_code to generate_c_full(program_ast and is_test_mode and nogc_mode and check_overflow)
 
     if string_length(c_code) == 0:
         display "Compilation failed due to errors."

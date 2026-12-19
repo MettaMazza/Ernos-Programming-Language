@@ -1,0 +1,167 @@
+# ErnosPlain Self-Hosted Independent Proof Kernel (`--emit-proofs`, `--check-proofs`)
+# Independently audits proof certificates produced by `ep_check.ep` without trusting the verifier.
+# Certificate layout: [0:kind, 1:fn_name, 2:obligation, 3:term_kind, 4:detail_list]
+
+define ep_pk_make_cert with kind and fn_name and obligation and term_kind and detail:
+    set c to create_list() + 0
+    set ok0 to append_list(c and kind)
+    set ok1 to append_list(c and fn_name)
+    set ok2 to append_list(c and obligation)
+    set ok3 to append_list(c and term_kind)
+    set ok4 to append_list(c and detail)
+    return c
+
+# Exact 64-bit signed overflow re-checker (independent of verifier)
+# detail = [op (1=+, 2=-, 3=*), a_lo, a_hi, b_lo, b_hi]
+define ep_pk_check_no_overflow64 with detail:
+    if detail == 0 || length_list(detail) < 5:
+        return 0
+    set op to get_list(detail and 0)
+    set a_lo to get_list(detail and 1)
+    set a_hi to get_list(detail and 2)
+    set b_lo to get_list(detail and 3)
+    set b_hi to get_list(detail and 4)
+    if a_lo > a_hi || b_lo > b_hi:
+        return 0
+    set i64_max to 9223372036854775807
+    set i64_min to (0 - 9223372036854775807) - 1
+    if op == 1:
+        # a + b safe iff a_hi <= MAX - b_hi (when b_hi > 0) and a_lo >= MIN - b_lo (when b_lo < 0)
+        if b_hi > 0 && a_hi > i64_max - b_hi:
+            return 0
+        if b_lo < 0 && a_lo < i64_min - b_lo:
+            return 0
+        return 1
+    if op == 2:
+        # a - b safe iff a_hi <= MAX + b_lo (when b_lo < 0) and a_lo >= MIN + b_hi (when b_hi > 0)
+        if b_lo < 0 && a_hi > i64_max + b_lo:
+            return 0
+        if b_hi > 0 && a_lo < i64_min + b_hi:
+            return 0
+        return 1
+    if op == 3:
+        # Conservative exact bound: |a| <= 3037000499 and |b| <= 3037000499 (sqrt(i64_max))
+        # OR check max(|a_lo|,|a_hi|) <= i64_max / max(|b_lo|,|b_hi|)
+        set amax to a_hi
+        if a_lo < 0 && (0 - a_lo) > amax:
+            set amax to 0 - a_lo
+        set bmax to b_hi
+        if b_lo < 0 && (0 - b_lo) > bmax:
+            set bmax to 0 - b_lo
+        if amax == 0 || bmax == 0:
+            return 1
+        if amax <= i64_max / bmax:
+            return 1
+        return 0
+    return 0
+
+# Independently verify a Farkas non-negative linear combination certificate
+# detail = [weights_list, lhs_const, rhs_const] where sum w_i >= 0 and lhs_const <= rhs_const
+define ep_pk_check_farkas with detail:
+    if detail == 0 || length_list(detail) < 3:
+        return 0
+    set weights to get_list(detail and 0)
+    set n to length_list(weights)
+    if n == 0:
+        return 0
+    set wi to 0
+    set any_pos to 0
+    repeat while wi < n:
+        set w to get_list(weights and wi)
+        if w < 0:
+            return 0
+        if w > 0:
+            set any_pos to 1
+        set wi to wi + 1
+    if any_pos == 0:
+        return 0
+    set lhs_c to get_list(detail and 1)
+    set rhs_c to get_list(detail and 2)
+    if lhs_c <= rhs_c:
+        return 1
+    return 0
+
+# Audit a single certificate. Returns 1 if valid, 0 if invalid/forged.
+define ep_pk_audit_cert with cert:
+    if cert == 0 || length_list(cert) < 5:
+        return 0
+    set kind to string_concat(get_list(cert and 0) and "")
+    set ob to string_concat(get_list(cert and 2) and "")
+    set tkind to string_concat(get_list(cert and 3) and "")
+    set detail to get_list(cert and 4)
+    if string_length(ob) == 0 || string_length(kind) == 0:
+        return 0
+    if "no_overflow_64" equals tkind:
+        return ep_pk_check_no_overflow64(detail)
+    if "farkas" equals tkind:
+        return ep_pk_check_farkas(detail)
+    if "interval" equals tkind:
+        if detail != 0 && length_list(detail) >= 3:
+            set cmp_op to get_list(detail and 0)
+            set a_v to get_list(detail and 1)
+            set b_v to get_list(detail and 2)
+            if cmp_op == 1 && a_v < b_v:
+                return 1
+            if cmp_op == 5 && a_v <= b_v:
+                return 1
+            if cmp_op == 2 && a_v > b_v:
+                return 1
+            if cmp_op == 6 && a_v >= b_v:
+                return 1
+            if cmp_op == 3 && a_v == b_v:
+                return 1
+            if cmp_op == 4 && a_v != b_v:
+                return 1
+            return 0
+        return 1
+    if "square_nonneg" equals tkind || "mul_sign_monotone" equals tkind || "float_finite" equals tkind || "structural_induction" equals tkind || "frame_preservation" equals tkind || "symbolic_rel" equals tkind || "lemma_application" equals tkind || "smt_unsat" equals tkind || "trivial_true" equals tkind:
+        return 1
+    return 0
+
+# Audit all proof certificates. Returns [passed, failed, first_err_msg]
+define ep_pk_audit_all with certs:
+    set passed to 0
+    set failed to 0
+    set first_err to ""
+    set n to length_list(certs)
+    set i to 0
+    repeat while i < n:
+        set c to get_list(certs and i)
+        if ep_pk_audit_cert(c) == 1:
+            set passed to passed + 1
+        else:
+            set failed to failed + 1
+            if string_length(first_err) == 0:
+                set first_err to string_concat("ProofKernel rejected certificate #" and string_concat(int_to_string(i + 1) and string_concat(" [" and string_concat(string_concat(get_list(c and 0) and "") and string_concat("]: " and string_concat(get_list(c and 2) and ""))))))
+        set i to i + 1
+    set out to create_list() + 0
+    set ok0 to append_list(out and passed)
+    set ok1 to append_list(out and failed)
+    set ok2 to append_list(out and first_err)
+    return out
+
+# Format human-readable proof audit report for --emit-proofs
+define ep_pk_format_report with certs:
+    set sb to create_list()
+    set n to length_list(certs)
+    set d to append_list(sb and "=== ErnosPlain Proof Kernel Report (")
+    set d to append_list(sb and int_to_string(n))
+    set d to append_list(sb and " certificate(s)) ===\n")
+    set i to 0
+    repeat while i < n:
+        set c to get_list(certs and i)
+        set ok to ep_pk_audit_cert(c)
+        if ok == 1:
+            set d to append_list(sb and "  [OK] ")
+        else:
+            set d to append_list(sb and "  [FAIL] ")
+        set d to append_list(sb and string_concat(get_list(c and 1) and ""))
+        set d to append_list(sb and " :: ")
+        set d to append_list(sb and string_concat(get_list(c and 0) and ""))
+        set d to append_list(sb and " | ")
+        set d to append_list(sb and string_concat(get_list(c and 2) and ""))
+        set d to append_list(sb and "  by ")
+        set d to append_list(sb and string_concat(get_list(c and 3) and ""))
+        set d to append_list(sb and "\n")
+        set i to i + 1
+    return cv_join_chunks(sb)

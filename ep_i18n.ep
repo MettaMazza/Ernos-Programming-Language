@@ -898,7 +898,10 @@ define i18n_rewrite_chunks with chunk_kinds and chunk_texts and bucket_map and b
                                                                 set after_inline_comma to 1
                                                         else:
                                                             set at_stmt_start to 0
-                                                            set prev_was_value to 0
+                                                            if ct equals ">" && in_sig_header == 1:
+                                                                set prev_was_value to 1
+                                                            else:
+                                                                set prev_was_value to 0
                                                             set after_dot to 0
                                                             set in_type_pos to 0
                         set i to i + 1

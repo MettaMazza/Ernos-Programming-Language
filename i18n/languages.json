@@ -145,7 +145,10 @@
         "without_gc": "Without GC",
         "for_every": "for every",
         "there_exists": "there exists",
-        "satisfies": "satisfies"
+        "satisfies": "satisfies",
+        "mut_borrow": "mut borrow",
+        "any_trait": "any",
+        "assoc_type": "type"
       }
     },
     {
@@ -1060,6 +1063,26 @@
           "cumple",
           "satisfies",
           "infix"
+        ],
+        [
+          "prestar mutable",
+          "mut borrow",
+          "prefix"
+        ],
+        [
+          "préstamo mutable",
+          "mut borrow",
+          "prefix"
+        ],
+        [
+          "cualquier",
+          "any",
+          "prefix"
+        ],
+        [
+          "tipo",
+          "type",
+          "stmt"
         ]
       ],
       "emit": {
@@ -1188,7 +1211,10 @@
         "without_gc": "Sin GC",
         "for_every": "para todo",
         "there_exists": "existe",
-        "satisfies": "cumple"
+        "satisfies": "cumple",
+        "mut_borrow": "prestar mutable",
+        "any_trait": "cualquier",
+        "assoc_type": "tipo"
       }
     },
     {
@@ -1961,6 +1987,21 @@
           "满足",
           "satisfies",
           "infix"
+        ],
+        [
+          "可变借用",
+          "mut borrow",
+          "prefix"
+        ],
+        [
+          "任意",
+          "any",
+          "prefix"
+        ],
+        [
+          "类型",
+          "type",
+          "stmt"
         ]
       ],
       "emit": {
@@ -2089,7 +2130,10 @@
         "without_gc": "无垃圾回收",
         "for_every": "对每个",
         "there_exists": "存在",
-        "satisfies": "满足"
+        "satisfies": "满足",
+        "mut_borrow": "可变借用",
+        "any_trait": "任意",
+        "assoc_type": "类型"
       }
     },
     {
@@ -2812,6 +2856,21 @@
           "संतुष्ट करता है",
           "satisfies",
           "infix"
+        ],
+        [
+          "परिवर्तनीय उधार",
+          "mut borrow",
+          "prefix"
+        ],
+        [
+          "कोई भी",
+          "any",
+          "prefix"
+        ],
+        [
+          "प्रकार",
+          "type",
+          "stmt"
         ]
       ],
       "emit": {
@@ -2940,7 +2999,10 @@
         "without_gc": "बिना जीसी",
         "for_every": "सभी के लिए",
         "there_exists": "अस्तित्व है",
-        "satisfies": "संतुष्ट करता है"
+        "satisfies": "संतुष्ट करता है",
+        "mut_borrow": "परिवर्तनीय उधार",
+        "any_trait": "कोई भी",
+        "assoc_type": "प्रकार"
       }
     },
     {
@@ -3765,6 +3827,21 @@
           "satisfaz",
           "satisfies",
           "infix"
+        ],
+        [
+          "emprestar mutável",
+          "mut borrow",
+          "prefix"
+        ],
+        [
+          "qualquer",
+          "any",
+          "prefix"
+        ],
+        [
+          "tipo",
+          "type",
+          "stmt"
         ]
       ],
       "emit": {
@@ -3893,7 +3970,10 @@
         "without_gc": "Sem GC",
         "for_every": "para todo",
         "there_exists": "existe",
-        "satisfies": "satisfaz"
+        "satisfies": "satisfaz",
+        "mut_borrow": "emprestar mutável",
+        "any_trait": "qualquer",
+        "assoc_type": "tipo"
       }
     },
     {
@@ -4702,6 +4782,21 @@
           "satisfait",
           "satisfies",
           "infix"
+        ],
+        [
+          "emprunter mutable",
+          "mut borrow",
+          "prefix"
+        ],
+        [
+          "quelconque",
+          "any",
+          "prefix"
+        ],
+        [
+          "type",
+          "type",
+          "stmt"
         ]
       ],
       "emit": {
@@ -4830,7 +4925,10 @@
         "without_gc": "Sans GC",
         "for_every": "pour tout",
         "there_exists": "il existe",
-        "satisfies": "satisfait"
+        "satisfies": "satisfait",
+        "mut_borrow": "emprunter mutable",
+        "any_trait": "quelconque",
+        "assoc_type": "type"
       }
     },
     {
@@ -5721,6 +5819,21 @@
           "يحقق",
           "satisfies",
           "infix"
+        ],
+        [
+          "استعر متغير",
+          "mut borrow",
+          "prefix"
+        ],
+        [
+          "أي",
+          "any",
+          "prefix"
+        ],
+        [
+          "نوع",
+          "type",
+          "stmt"
         ]
       ],
       "emit": {
@@ -5849,7 +5962,10 @@
         "without_gc": "بدون جامع قمامة",
         "for_every": "لجميع",
         "there_exists": "يوجد",
-        "satisfies": "يحقق"
+        "satisfies": "يحقق",
+        "mut_borrow": "استعر متغير",
+        "any_trait": "أي",
+        "assoc_type": "نوع"
       }
     },
     {
@@ -6672,6 +6788,21 @@
           "erfüllt",
           "satisfies",
           "infix"
+        ],
+        [
+          "leihe veränderlich",
+          "mut borrow",
+          "prefix"
+        ],
+        [
+          "beliebig",
+          "any",
+          "prefix"
+        ],
+        [
+          "typ",
+          "type",
+          "stmt"
         ]
       ],
       "emit": {
@@ -6800,7 +6931,10 @@
         "without_gc": "Ohne GC",
         "for_every": "für alle",
         "there_exists": "es gibt",
-        "satisfies": "erfüllt"
+        "satisfies": "erfüllt",
+        "mut_borrow": "leihe veränderlich",
+        "any_trait": "beliebig",
+        "assoc_type": "typ"
       }
     },
     {
@@ -7519,6 +7653,21 @@
           "満たす",
           "satisfies",
           "infix"
+        ],
+        [
+          "可変借用",
+          "mut borrow",
+          "prefix"
+        ],
+        [
+          "任意の",
+          "any",
+          "prefix"
+        ],
+        [
+          "型",
+          "type",
+          "stmt"
         ]
       ],
       "emit": {
@@ -7647,7 +7796,10 @@
         "without_gc": "GCなし",
         "for_every": "すべての",
         "there_exists": "存在する",
-        "satisfies": "満たす"
+        "satisfies": "満たす",
+        "mut_borrow": "可変借用",
+        "any_trait": "任意の",
+        "assoc_type": "型"
       }
     },
     {
@@ -8379,6 +8531,21 @@
           "удовлетворяет",
           "satisfies",
           "infix"
+        ],
+        [
+          "одолжить изменяемо",
+          "mut borrow",
+          "prefix"
+        ],
+        [
+          "любой",
+          "any",
+          "prefix"
+        ],
+        [
+          "тип",
+          "type",
+          "stmt"
         ]
       ],
       "emit": {
@@ -8507,7 +8674,10 @@
         "without_gc": "Без сборщика мусора",
         "for_every": "для всех",
         "there_exists": "существует",
-        "satisfies": "удовлетворяет"
+        "satisfies": "удовлетворяет",
+        "mut_borrow": "одолжить изменяемо",
+        "any_trait": "любой",
+        "assoc_type": "тип"
       }
     }
   ]

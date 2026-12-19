@@ -535,6 +535,11 @@ fn get_keywords() -> Vec<(&'static str, &'static str)> {
         ("there exists", "Plain-prose existential quantifier: `there exists i in 0..n satisfies P`"),
         ("nogc", "Zero-GC deterministic ownership function (0 GC roots, deterministic RAII drops)"),
         ("without gc", "Plain-prose zero-GC clause: `Without GC.`"),
+        ("mut borrow", "Exclusive mutable borrow (`RefMut<T>`, NLL aliasing checked — E0037)"),
+        ("any", "Dynamic trait object fat pointer: `any <Trait>` (vtable dispatch)"),
+        ("dyn", "Dynamic trait object alias: `dyn <Trait>` (same as `any <Trait>`)"),
+        ("type", "Trait associated type declaration/binding: `type Item` / `type Item is Int`"),
+        ("DynStr", "Heap-owned dynamic string type (deterministic RAII drop in `--no-gc` mode)"),
     ]
 }
 
@@ -965,7 +970,11 @@ fn get_definition_hover(content: &str, word: &str) -> Option<String> {
         if func.name == word {
             let params: Vec<String> = func.params.iter().map(|(name, borrowed, ty)| {
                 let mut s = String::new();
-                if *borrowed { s.push_str("borrow "); }
+                if func.mut_borrow_params.contains(name) {
+                    s.push_str("mut borrow ");
+                } else if *borrowed {
+                    s.push_str("borrow ");
+                }
                 s.push_str(name);
                 if let Some(t) = ty {
                     s.push_str(&format!(" as {}", format_type_annotation(t)));
@@ -1025,6 +1034,7 @@ fn format_type_annotation(ty: &TypeAnnotation) -> String {
             let args_str: Vec<String> = args.iter().map(|a| format_type_annotation(a)).collect();
             format!("{} of {}", name, args_str.join(" and "))
         }
+        TypeAnnotation::TraitObj(name) => format!("any {}", name),
     }
 }
 

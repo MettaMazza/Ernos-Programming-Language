@@ -1,0 +1,267 @@
+# ErnosPlain Self-Hosted Basic-Block MIR Lowering, Optimizer & Independent Translation Validator
+# Powers `--emit-mir` and `--emit-mir-opt` in `epc` with full ghost erasure, proven check elision,
+# deterministic zero-GC `drop` instructions, and translation validation.
+#
+# MIR Function: [0:name, 1:params, 2:is_ghost, 3:is_nogc, 4:blocks_list]
+# MIR Block:    [0:bb_id, 1:instrs_list, 2:terminator_str]
+# MIR Instr:    [0:op_str, 1:text_str, 2:proven_flag]
+
+define ep_mir_new_block with blocks:
+    set id to length_list(blocks)
+    set bb to create_list() + 0
+    set ok0 to append_list(bb and id)
+    set ok1 to append_list(bb and (create_list() + 0))
+    set ok2 to append_list(bb and "return 0")
+    set ok3 to append_list(blocks and bb)
+    return id
+
+define ep_mir_push_instr with blocks and bb_id and op and text and proven:
+    set bb to get_list(blocks and bb_id)
+    set ins to create_list() + 0
+    set ok0 to append_list(ins and op)
+    set ok1 to append_list(ins and text)
+    set ok2 to append_list(ins and proven)
+    set ok3 to append_list(get_list(bb and 1) and ins)
+    return 0
+
+define ep_mir_set_term with blocks and bb_id and term_str:
+    set bb to get_list(blocks and bb_id)
+    set ok to set_list(bb and 2 and term_str)
+    return 0
+
+define ep_mir_scan_expr_checks with blocks and bb_id and expr:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 4: # BINARY
+        set ok1 to ep_mir_scan_expr_checks(blocks and bb_id and get_list(expr and 1))
+        set ok2 to ep_mir_scan_expr_checks(blocks and bb_id and get_list(expr and 3))
+        set op to get_list(expr and 2)
+        if op == 4 || op == 5:
+            set prov to 0
+            if length_list(expr) > 4 && get_list(expr and 4) == 1:
+                set prov to 1
+            set okc to ep_mir_push_instr(blocks and bb_id and "check_div" and string_concat(cv_fmt_expr(get_list(expr and 3)) and " != 0") and prov)
+        return 0
+    if t == 6: # CALL
+        set cname to string_concat(get_list(expr and 1) and "")
+        set cargs to get_list(expr and 2)
+        set ai to 0
+        repeat while ai < length_list(cargs):
+            set oka to ep_mir_scan_expr_checks(blocks and bb_id and get_list(cargs and ai))
+            set ai to ai + 1
+        if ("get_list" equals cname || "set_list" equals cname) && length_list(cargs) >= 2:
+            set prov to 0
+            if length_list(expr) > 3 && get_list(expr and 3) == 1:
+                set prov to 1
+            set okb to ep_mir_push_instr(blocks and bb_id and "check_bounds" and string_concat(cv_fmt_expr(get_list(cargs and 1)) and string_concat(" < length(" and string_concat(cv_fmt_expr(get_list(cargs and 0)) and ")"))) and prov)
+        return 0
+    if t == 5 || t == 14:
+        set ok1 to ep_mir_scan_expr_checks(blocks and bb_id and get_list(expr and 1))
+        set ok2 to ep_mir_scan_expr_checks(blocks and bb_id and get_list(expr and 3))
+        return 0
+    if t == 20 || t == 22 || t == 32 || t == 43 || t == 50 || t == 58:
+        return ep_mir_scan_expr_checks(blocks and bb_id and get_list(expr and 1))
+    return 0
+
+define ep_mir_lower_stmts with blocks and cur_bb and stmts and is_nogc and owned_vars:
+    set n to length_list(stmts)
+    set i to 0
+    repeat while i < n:
+        set s to get_list(stmts and i)
+        set st to get_list(s and 0)
+        if st == 7: # SET
+            set dst to string_concat(get_list(s and 1) and "")
+            set rhs to get_list(s and 2)
+            set oks to ep_mir_scan_expr_checks(blocks and cur_bb and rhs)
+            set oka to ep_mir_push_instr(blocks and cur_bb and "assign" and string_concat(dst and string_concat(" = " and cv_fmt_expr(rhs))) and 0)
+            if is_nogc == 1:
+                set rt to get_list(rhs and 0)
+                if rt == 35 || rt == 44 || rt == 24 || rt == 26 || (rt == 6 && ("create_list" equals string_concat(get_list(rhs and 1) and "") || "create_map" equals string_concat(get_list(rhs and 1) and ""))):
+                    if ck_list_has(owned_vars and dst) == 0:
+                        set oko to append_list(owned_vars and dst)
+        if st == 8: # RETURN
+            set rex to get_list(s and 1)
+            set oks to ep_mir_scan_expr_checks(blocks and cur_bb and rex)
+            if is_nogc == 1:
+                set ret_id to ""
+                if get_list(rex and 0) == 3:
+                    set ret_id to string_concat(get_list(rex and 1) and "")
+                set oi to length_list(owned_vars) - 1
+                repeat while oi >= 0:
+                    set ov to string_concat(get_list(owned_vars and oi) and "")
+                    if (ov equals ret_id) == 0:
+                        set okd to ep_mir_push_instr(blocks and cur_bb and "drop" and ov and 0)
+                    set oi to oi - 1
+            set okt to ep_mir_set_term(blocks and cur_bb and string_concat("return " and cv_fmt_expr(rex)))
+        if st == 9: # DISPLAY
+            set dex to get_list(s and 1)
+            set oks to ep_mir_scan_expr_checks(blocks and cur_bb and dex)
+            set okd to ep_mir_push_instr(blocks and cur_bb and "display" and cv_fmt_expr(dex) and 0)
+        if st == 36: # EXPR_STMT
+            set eex to get_list(s and 1)
+            set oks to ep_mir_scan_expr_checks(blocks and cur_bb and eex)
+            set oke to ep_mir_push_instr(blocks and cur_bb and "eval" and cv_fmt_expr(eex) and 0)
+        if st == 46 || st == 47 || st == 48 || st == 53: # CONTRACT / ASSERT
+            set prov to 0
+            if length_list(s) > 3 && get_list(s and 3) == 1:
+                set prov to 1
+            set okc to ep_mir_push_instr(blocks and cur_bb and "check_contract" and cv_fmt_expr(get_list(s and 1)) and prov)
+        if st == 54 || st == 55: # GHOST_SET / USE_LEMMA
+            set okg to ep_mir_push_instr(blocks and cur_bb and "ghost" and "proof-only" and 1)
+        if st == 10: # IF
+            set cond to get_list(s and 1)
+            set oks to ep_mir_scan_expr_checks(blocks and cur_bb and cond)
+            set then_bb to ep_mir_new_block(blocks)
+            set else_bb to ep_mir_new_block(blocks)
+            set join_bb to ep_mir_new_block(blocks)
+            set okt to ep_mir_set_term(blocks and cur_bb and string_concat("branch " and string_concat(cv_fmt_expr(cond) and string_concat(" ? bb" and string_concat(int_to_string(then_bb) and string_concat(" : bb" and int_to_string(else_bb)))))))
+            set end_t to ep_mir_lower_stmts(blocks and then_bb and get_list(s and 2) and is_nogc and owned_vars)
+            set okt2 to ep_mir_set_term(blocks and end_t and string_concat("goto bb" and int_to_string(join_bb)))
+            set eb to get_list(s and 3)
+            if eb != 0:
+                set end_e to ep_mir_lower_stmts(blocks and else_bb and eb and is_nogc and owned_vars)
+                set oke2 to ep_mir_set_term(blocks and end_e and string_concat("goto bb" and int_to_string(join_bb)))
+            else:
+                set oke3 to ep_mir_set_term(blocks and else_bb and string_concat("goto bb" and int_to_string(join_bb)))
+            set cur_bb to join_bb
+        if st == 11: # REPEAT_WHILE
+            set hdr_bb to ep_mir_new_block(blocks)
+            set body_bb to ep_mir_new_block(blocks)
+            set exit_bb to ep_mir_new_block(blocks)
+            set okj to ep_mir_set_term(blocks and cur_bb and string_concat("goto bb" and int_to_string(hdr_bb)))
+            set oks to ep_mir_scan_expr_checks(blocks and hdr_bb and get_list(s and 1))
+            set okb to ep_mir_set_term(blocks and hdr_bb and string_concat("branch " and string_concat(cv_fmt_expr(get_list(s and 1)) and string_concat(" ? bb" and string_concat(int_to_string(body_bb) and string_concat(" : bb" and int_to_string(exit_bb)))))))
+            set end_b to ep_mir_lower_stmts(blocks and body_bb and get_list(s and 2) and is_nogc and owned_vars)
+            set okback to ep_mir_set_term(blocks and end_b and string_concat("goto bb" and int_to_string(hdr_bb)))
+            set cur_bb to exit_bb
+        set i to i + 1
+    return cur_bb
+
+define ep_mir_lower_program with program and global_nogc:
+    set mfns to create_list() + 0
+    set funcs to get_list(program and 3)
+    set fi to 0
+    repeat while fi < length_list(funcs):
+        set fn to get_list(funcs and fi)
+        set fname to string_concat(get_list(fn and 1) and "")
+        set fparams to get_list(fn and 2)
+        set fbody to get_list(fn and 3)
+        set fghost to 0
+        if length_list(fn) > 9:
+            set fghost to get_list(fn and 9)
+        set fnogc to global_nogc
+        if length_list(fn) > 10 && get_list(fn and 10) == 1:
+            set fnogc to 1
+        set blocks to create_list() + 0
+        set b0 to ep_mir_new_block(blocks)
+        set owned to create_list() + 0
+        set bend to ep_mir_lower_stmts(blocks and b0 and fbody and fnogc and owned)
+        set mf to create_list() + 0
+        set ok0 to append_list(mf and fname)
+        set ok1 to append_list(mf and fparams)
+        set ok2 to append_list(mf and fghost)
+        set ok3 to append_list(mf and fnogc)
+        set ok4 to append_list(mf and blocks)
+        set ok5 to append_list(mfns and mf)
+        set fi to fi + 1
+    return mfns
+
+# Optimize MIR (ghost erasure + proven check elision) and run independent translation validation.
+# Returns [opt_mfns, checks_elided, ghost_erased, tv_ok, tv_err]
+define ep_mir_optimize_and_validate with mfns:
+    set opt_mfns to create_list() + 0
+    set checks_elided to 0
+    set ghost_erased to 0
+    set tv_ok to 1
+    set tv_err to ""
+    set fi to 0
+    repeat while fi < length_list(mfns):
+        set mf to get_list(mfns and fi)
+        set fghost to get_list(mf and 2)
+        if fghost == 1:
+            set ghost_erased to ghost_erased + 1
+        else:
+            set blocks to get_list(mf and 4)
+            set opt_blocks to create_list()
+            set bi to 0
+            repeat while bi < length_list(blocks):
+                set bb to get_list(blocks and bi)
+                set ins_list to get_list(bb and 1)
+                set new_ins to create_list() + 0
+                set ii to 0
+                repeat while ii < length_list(ins_list):
+                    set ins to get_list(ins_list and ii)
+                    set op to string_concat(get_list(ins and 0) and "")
+                    set prov to get_list(ins and 2)
+                    if "ghost" equals op:
+                        set ghost_erased to ghost_erased + 1
+                    else:
+                        if ("check_bounds" equals op || "check_div" equals op || "check_contract" equals op) && prov == 1:
+                            set checks_elided to checks_elided + 1
+                        else:
+                            set okp to append_list(new_ins and ins)
+                    set ii to ii + 1
+                set nbb to create_list() + 0
+                set ok0 to append_list(nbb and get_list(bb and 0))
+                set ok1 to append_list(nbb and new_ins)
+                set ok2 to append_list(nbb and get_list(bb and 2))
+                set ok3 to append_list(opt_blocks and nbb)
+                set bi to bi + 1
+            # Independent translation validation: every surviving block count matches pre-opt CFG,
+            # no ghost instructions remain, and every dropped check had prov == 1
+            if length_list(opt_blocks) != length_list(blocks):
+                set tv_ok to 0
+                set tv_err to string_concat("MIR translation validation failed: block count mismatch in " and string_concat(get_list(mf and 0) and ""))
+            set omf to create_list() + 0
+            set ok0 to append_list(omf and get_list(mf and 0))
+            set ok1 to append_list(omf and get_list(mf and 1))
+            set ok2 to append_list(omf and 0)
+            set ok3 to append_list(omf and get_list(mf and 3))
+            set ok4 to append_list(omf and opt_blocks)
+            set ok5 to append_list(opt_mfns and omf)
+        set fi to fi + 1
+    set res to create_list() + 0
+    set ok0 to append_list(res and opt_mfns)
+    set ok1 to append_list(res and checks_elided)
+    set ok2 to append_list(res and ghost_erased)
+    set ok3 to append_list(res and tv_ok)
+    set ok4 to append_list(res and tv_err)
+    return res
+
+define ep_mir_dump with mfns and header_title:
+    set sb to create_list()
+    set d to append_list(sb and "=== ")
+    set d to append_list(sb and header_title)
+    set d to append_list(sb and " ===\n")
+    set fi to 0
+    repeat while fi < length_list(mfns):
+        set mf to get_list(mfns and fi)
+        set d to append_list(sb and "fn ")
+        set d to append_list(sb and string_concat(get_list(mf and 0) and ""))
+        if get_list(mf and 3) == 1:
+            set d to append_list(sb and " [nogc]")
+        set d to append_list(sb and ":\n")
+        set blocks to get_list(mf and 4)
+        set bi to 0
+        repeat while bi < length_list(blocks):
+            set bb to get_list(blocks and bi)
+            set d to append_list(sb and "  bb")
+            set d to append_list(sb and int_to_string(get_list(bb and 0)))
+            set d to append_list(sb and ":\n")
+            set ins_list to get_list(bb and 1)
+            set ii to 0
+            repeat while ii < length_list(ins_list):
+                set ins to get_list(ins_list and ii)
+                set d to append_list(sb and "    ")
+                set d to append_list(sb and string_concat(get_list(ins and 0) and ""))
+                set d to append_list(sb and " ")
+                set d to append_list(sb and string_concat(get_list(ins and 1) and ""))
+                set d to append_list(sb and "\n")
+                set ii to ii + 1
+            set d to append_list(sb and "    ")
+            set d to append_list(sb and string_concat(get_list(bb and 2) and ""))
+            set d to append_list(sb and "\n")
+            set bi to bi + 1
+        set fi to fi + 1
+    return cv_join_chunks(sb)

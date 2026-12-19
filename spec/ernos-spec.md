@@ -383,7 +383,7 @@ ErnosPlain compiles to:
 - **Ghost & Lemmas**: `ghost define` / `lemma define` functions, `ghost set` locals, and `by <lemma>(...)` invocations are pure proof-only constructs; calling ghost functions from runtime code is rejected (`E0056`), and all ghost code is 100% erased prior to code emission.
 - **Quantifiers**: `forall <var> in <list | lo..hi>: <pred>` and `exists <var> in <list | lo..hi>: <pred>` (Fluid Prose: `for every ... satisfies ...`, `there exists ... satisfies ...`).
 - **Totality & Termination**: `total` functions disallow holes, unproven `/`/`%` divisors, non-total callees, untrusted FFI (`E0056`), and require strictly decreasing non-negative measures on every loop and direct/mutually recursive Tarjan SCC cycle (`E0055`).
-- **Proof Kernel & Translation Validation**: `--check-proofs` audits every `ProofCertificate` through the small `ErnosTT` kernel (`src/proof_kernel.rs`), `--emit-mir-opt` validates proof-carrying MIR check elisions and ghost erasure (`src/mir_opt.rs`), and `--emit-smt` / `--smt=auto|z3|cvc5|off` bridges to SMT-LIB2 solvers. See `THREAT_MODEL.md` for the full TCB specification.
+- **Proof Kernel & Translation Validation (Dual-Compiler Parity)**: `--check-proofs` audits every `ProofCertificate` through the small `ErnosTT` kernel (`src/proof_kernel.rs` & `ep_proof_kernel.ep` — LIA Farkas/GCD, NIA squares/signs/monotonicity, `--check-overflow` exact `i128` overflow proofs, structural enum induction, mutable list framing, finite IEEE-754 float intervals, and `--no-axioms` enforcement), `--emit-mir-opt` validates proof-carrying MIR check elisions and ghost erasure (`src/mir_opt.rs` & `ep_mir.ep`), `--native --verify-native` runs full-CFG ARM64/x86-64 `MachineModel` validation (`src/machine_model.rs` & `ep_native.ep`), and `--emit-smt` / `--smt=auto|z3|cvc5|off` bridges to SMT-LIB2 solvers (`src/smt.rs` & `ep_smt.ep`). See `THREAT_MODEL.md` for the full TCB specification.
 
 ---
 
@@ -398,8 +398,10 @@ extern_def  = ["trusted"] "external" "define" IDENT { "with" param_list }
               [ "returning" type_ann ] [ ":" { requires_stmt | ensures_stmt } ] ;
 struct_def  = ["private"] "define" "structure" IDENT [ type_params ] ":" { field_def } ;
 enum_def    = ["private"] "define" "choice" IDENT [ type_params ] ":" { variant_def } ;
-trait_def   = "define" "trait" IDENT ":" { method_sig } ;
-trait_impl  = "implement" IDENT "for" IDENT ":" { function } ;
+trait_def   = "define" "trait" IDENT ":" { assoc_type_decl | method_sig } ;
+assoc_type_decl = "type" IDENT ;
+trait_impl  = "implement" IDENT "for" IDENT ":" { assoc_type_bind | function } ;
+assoc_type_bind = "type" IDENT ("is" | "as" | "=") type_ann ;
 method_def  = ["total"] "define" IDENT "on" IDENT { "with" param_list }
               { "returning" type_ann } ":" block ;
 fn_mod      = "private" | "total" | "ghost" | "lemma" | "nogc" | "async" ;
@@ -407,10 +409,11 @@ function    = { fn_mod } "define" IDENT [ type_params ] { "with" param_list }
               { "returning" type_ann } ":" block ;
 
 param_list  = param { ("and" | ",") param } ;
-param       = ["borrow"] IDENT [ "as" type_ann ] ;
+param       = [ ["mut" | "mutable"] "borrow" ] IDENT [ "as" type_ann ] ;
 type_params = "<" IDENT { "," IDENT } ">" | "of" IDENT { "and" IDENT } ;
 type_ann    = "Int" | "Float" | "Bool" | "Str" | "DynStr" |
-              "List" | "Map" | IDENT [ type_params ] ;
+              "List" [ type_params ] | "Map" [ type_params ] |
+              ("any" | "dyn") IDENT | IDENT [ type_params ] ;
 
 block       = INDENT { statement } DEDENT ;
 statement   = set_stmt | ghost_set_stmt | if_stmt | while_stmt | for_stmt |
@@ -450,7 +453,7 @@ primary     = INTEGER | FLOAT | STRING | FSTRING | "true" | "false" |
               "?" | "???" | "todo" [ "(" STRING ")" ] |
               "old" "(" expr ")" |
               IDENT [ "(" arg_list ")" | "." IDENT [ "(" arg_list ")" ] ] |
-              "borrow" primary | "receive" "from" primary | "await" primary |
+              ["mut" | "mutable"] "borrow" primary | "receive" "from" primary | "await" primary |
               "try" primary | "create" IDENT ":" field_init_list |
               IDENT "with" arg_list | "(" expr ")" |
               "channel" | "given" IDENT { "and" IDENT } ":" block |

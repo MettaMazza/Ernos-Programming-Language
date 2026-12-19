@@ -584,7 +584,7 @@ fn emit_expr(out: &mut String, expr: &ExprNode) {
             out.push(')');
         }
 
-        ExprNode::Borrow(inner) => {
+        ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
             out.push('&');
             emit_expr(out, &inner.node);
         }

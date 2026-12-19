@@ -422,6 +422,7 @@ fn collect_expr_vars(expr: &Expr, out: &mut HashSet<String>) {
         ExprNode::UnaryNot(i)
         | ExprNode::UnaryNeg(i)
         | ExprNode::Borrow(i)
+        | ExprNode::MutBorrow(i)
         | ExprNode::Receive(i)
         | ExprNode::FieldAccess(i, _)
         | ExprNode::Await(i)

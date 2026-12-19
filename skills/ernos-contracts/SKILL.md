@@ -28,18 +28,21 @@ Use this skill whenever writing, auditing, or repairing verified ErnosPlain prog
 
 > **Localized Verification Prose**: `It requires`, `It guarantees`, `Maintaining`, `Decreasing`, `It always finishes.`, `Ghost`, `Lemma`, `Assert that`, `By`, `Without GC.`, `for every`, `there exists`, `satisfies`, and `trusted` are localized across all 10 languages in `i18n/languages.json`. Use `ernos to-prose file.ep --lang <code> --verify` to inspect the exact phrases for any target language.
 
-## 2. Error Code Playbook (`E0050`–`E0058`)
+## 2. Error Code Playbook (`E0037`, `E0050`–`E0059`)
 
 | Code | Meaning | How to Fix |
 |---|---|---|
+| `E0037` | Exclusive `mut borrow` aliasing conflict or mutation through immutable `borrow` | Ensure at most one `mut borrow` is live at a time (no simultaneous `borrow` + `mut borrow` or double `mut borrow` of the same owner), and change immutable `borrow` parameters to `mut borrow` before mutating. |
 | `E0050` | Unresolved typed hole (`?`, `todo`, `to be decided`) | Read `holes[]` in `--diag-format=json` (`expected_type`, `locals`, `contracts`, `hint`) and replace the hole with an expression matching the type and contracts. |
 | `E0051` | Call site statically violates callee `requires` | Fix the caller's argument or guard the call with an `if` matching the callee's precondition. |
 | `E0052` | Return path statically violates `ensures` (including `old(x)` relations) | Fix the function body or adjust the postcondition to reflect the true invariant. |
 | `E0053` | Loop invariant statically violated on entry or inductive iteration step | Establish the invariant before entering `repeat while` and ensure every branch of the loop body preserves it. |
 | `E0054` | Strict `--verify` mode: obligation (contract, `assert`, quantifier, or inductive loop step) is neither proven nor refuted | Add an explicit `requires` precondition, `lemma` + `By <lemma>(...)`, branch guard (`if b > 0:`), or loop `invariant` (`Maintaining ...`), enable `--smt=auto`, or compile without `--verify` to rely on runtime checks. |
 | `E0055` | Missing or non-decreasing `decreases` measure in a `total` loop or direct/mutually recursive SCC cycle | Add `decreases <expr>` / `Decreasing <expr>.` inside every loop (and decreasing parameters across direct or mutual recursion cycles) where `<expr>` stays `>= 0` and strictly drops each step. |
-| `E0056` | Totality or ghost-separation violation (hole in total fn, unproven `/`/`%` divisor, calling non-total fn, untrusted FFI, impure builtin, or calling a `ghost`/`lemma` function from runtime code) | Prove divisor `!= 0`, mark helpers `total`, wrap pure C FFI as `trusted external define`, or invoke `ghost`/`lemma` helpers only via `By <lemma>(...).` or inside another `ghost`/`lemma`. |
-| `E0058` | Zero-GC linear/affine ownership violation (use-after-move in `nogc` / `--no-gc` mode) | Pass owned `List`/`Map`/struct values by borrow (`borrow x`), avoid using a variable after transferring ownership by value, or clone explicitly before moving. |
+| `E0056` | Totality, ghost-separation, or `--no-axioms` violation (hole in total fn, unproven `/`/`%` divisor, calling non-total fn, untrusted FFI, impure builtin, calling a `ghost`/`lemma` function from runtime code, or body-less lemma / `trusted external` under `--no-axioms`) | Prove divisor `!= 0`, mark helpers `total`, wrap pure C FFI as `trusted external define`, provide a proof body for lemmas under `--no-axioms`, or invoke `ghost`/`lemma` helpers only via `By <lemma>(...).` or inside another `ghost`/`lemma`. |
+| `E0057` | Signed 64-bit integer overflow (`--check-overflow`) statically refuted or unproven under `--verify --check-overflow` | Bound operands with `requires` / `invariant` / branch guards so the result provably fits within `[i64::MIN, i64::MAX]`, or compile without `--verify` to trap at runtime via `ep_checked_*` / hardware `brk #3` / `ud2`. |
+| `E0058` | Zero-GC linear/affine ownership violation (use-after-move, double-move, returning local borrow, or async/spawn/channel in `nogc` / `--no-gc` mode) | Pass owned `List`/`Map`/struct/enum values by `borrow` / `mut borrow`, avoid reusing moved variables, and never return a local borrow. |
+| `E0059` | Zero-GC static leak-freedom violation (discarded fresh heap allocation or temporary allocation passed directly to a non-consuming builtin) | Bind fresh heap allocations (`create_list()`, `create_map()`, `create Struct`, `concat(...)`, etc.) to an owned local variable so deterministic RAII drops them at scope exit. |
 
 ## 3. Patterns That Trigger Static Proofs & Check Elision
 

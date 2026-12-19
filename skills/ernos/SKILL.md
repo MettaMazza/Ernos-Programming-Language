@@ -84,28 +84,36 @@ epc   to-prose app.ep --lang ja -o app_ja.ep --verify
    ```
    Returns JSON with `schema_version: 1`, `ok`, `diagnostics` (file, line, col, code, message, hint), `holes`, and `verification` stats.
 
-2. **Strict static verification, proof kernel audit & MIR/SMT inspection**:
+2. **Strict static verification, proof kernel audit, overflow & MIR/SMT inspection (both `ernos` and `epc`)**:
    ```bash
-   ernos --verify --verify-report --check-proofs app.ep
+   ernos --verify --verify-report --check-proofs --check-overflow --no-axioms app.ep
+   epc   check --verify --verify-report --check-proofs --check-overflow --no-axioms app.ep
    ernos --verify --emit-proofs app.ep        # dump ErnosTT proof certificates
    ernos --verify --emit-mir-opt app.ep       # proof-carrying MIR optimizer + translation validation
    ernos --verify --emit-smt app.ep           # export SMT-LIB2 obligations
    ernos --verify --smt=auto app.ep           # optional z3/cvc5 solver bridge (auto|z3|cvc5|off)
    ```
-   Rejects any unproven precondition, postcondition, assertion, or loop invariant (`E0054`) and reports proven obligations, cache hits, elided bounds checks, elided division checks, and elided contracts.
+   Rejects any unproven precondition, postcondition, assertion, overflow (`E0057`), or loop invariant (`E0054`) and reports proven obligations, cache hits, elided bounds checks, elided division checks, and elided contracts.
 
-3. **Formal ARM64 / x86-64 native verification**:
+3. **Formal ARM64 / x86-64 native verification (both `ernos` and `epc`)**:
    ```bash
-   ernos --native --verify --verify-native app.ep
+   ernos --native --verify --verify-native --check-overflow app.ep
+   epc   --native --verify --verify-native --check-overflow app.ep
    ```
-   Compiles directly to ARM64 (AAPCS64) or x86-64 (System V) assembly and formally validates ghost erasure, division guards/elisions, stack/ABI invariants, and MIR return-value equivalence via `MachineModel`.
+   Compiles directly to ARM64 (AAPCS64) or x86-64 (System V) assembly (supporting structs, enums, floats, lists with native bounds-check elision, and overflow traps/elision) and formally validates ghost erasure, division guards/elisions, full-CFG stack/ABI invariants, and MIR return-value equivalence via `MachineModel`.
 
-4. **Deterministic Zero-GC Ownership Mode (`--no-gc` / `Without GC.`)**:
+4. **Deterministic Zero-GC Ownership Mode (`--no-gc` / `Without GC.`) & Exclusive `mut borrow`**:
    ```bash
    ernos --no-gc --verify --asan app.ep
    epc   --no-gc --verify --asan app.ep
    ```
-   Compiles with **0 GC roots**, linear/affine move checking (`E0058`), deterministic RAII drops (`ep_nogc_drop_*`), and exit-time `ep_nogc_assert_zero_leaks()`.
+   Compiles with **0 GC roots**, exclusive `mut borrow` aliasing checking (`E0037`), linear/affine move checking (`E0058`), static leak-freedom (`E0059`), deep recursive RAII destructors (`ep_nogc_drop_struct_*`, `ep_nogc_drop_enum_*`, `ep_nogc_drop_list_deep`, `ep_nogc_drop_map_deep`, `ep_nogc_drop_str`), and exit-time `ep_nogc_assert_zero_leaks()`.
+
+5. **Language Server Protocol (LSP) in Both Compilers**:
+   ```bash
+   ernos lsp
+   epc   --lsp
+   ```
 
 5. **Inspect Typed CFG MIR + Polonius-style Liveness**:
    ```bash
@@ -122,8 +130,8 @@ epc   to-prose app.ep --lang ja -o app_ja.ep --verify
 
 ## 4. Key Built-ins & Types
 
-- Primitives: `Int` (`Number`), `Float` (`Decimal`), `Bool` (`Flag`), `Str` (`Text`).
+- Primitives: `Int` (`Number`), `Float` (`Decimal`), `Bool` (`Flag`), `Str` (`Text`), `DynStr` (owned heap string).
 - Collections: `List<T>` / `List of T` (`[1, 2, 3]`, `create_list()`, `append_list`, `get_list`, `set_list`, `length_list`), `Map<K, V>` (`{"a": 1}`, `create_map()`, `map_insert`, `map_get_val`, `map_contains`).
-- Custom types: `define structure Point:` / `A Point has an x (Number) and a y (Number).`, `define choice Option:` / `An Option can be Some with value (Number), or None.`, `define trait ...`, `implement ... for ...`.
+- Custom types & traits: `define structure Point:`, `define choice Option:`, `define trait ...` (with associated `type Item`), `implement ... for ...` (`type Item is Int`), dynamic trait objects `any <Trait>` / `dyn <Trait>`, mutable closures (`EpCell`), and exclusive `mut borrow`.
 - Concurrency: `channel`, `spawn`, `send ... to ...`, `receive from ...`, `async define`, `await`.
 - See `skills/ernos-contracts/SKILL.md` for full contract verification, totality, FFI trust boundaries, and bounds-check elision patterns.

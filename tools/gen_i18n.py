@@ -30,8 +30,8 @@ EMIT_FIELDS = [
     "remove_item", "remove_last_item_from", "from",
     "write", "to_the_file", "ask", "ask_low", "to_method",
     "spawn", "send", "send_low", "to_chan", "channel", "receive_from",
-    "borrow", "await", "try", "given",
-    "define_trait", "define", "implement", "for_trait", "external_define",
+    "borrow", "mut_borrow", "await", "try", "given",
+    "define_trait", "define", "implement", "for_trait", "external_define", "any_trait", "assoc_type",
     "it_requires", "it_guarantees", "maintaining", "decreasing", "it_always_finishes", "trusted",
     "ghost", "lemma", "assert_that", "by_lemma", "without_gc", "for_every", "there_exists", "satisfies",
     "yes", "no", "not",
@@ -334,17 +334,19 @@ def gen_tmlanguage(spec: dict) -> str:
         "for", "each", "every", "in", "range", "break", "stop", "continue", "skip",
         "check", "when", "try", "async", "await", "spawn", "done", "unless", "until", "where",
         "requires", "ensures", "guarantees", "invariant", "maintaining", "decreases", "decreasing",
-        "always finishes", "never crashes", "to be decided"
+        "always finishes", "never crashes", "to be decided", "assert", "assert that",
+        "forall", "exists", "for every", "there exists", "satisfies", "without gc"
     }
     nonlatin_ctrl = set()
     latin_other = {
         "define", "describe", "with", "and", "or", "set", "let", "remember", "change", "put",
         "to", "be", "display", "show", "print", "say", "import", "use", "send", "receive",
-        "from", "external", "borrow", "is", "create", "on", "of", "given", "private",
+        "from", "external", "borrow", "mut borrow", "mutable borrow", "mut", "mutable",
+        "is", "create", "on", "of", "given", "private",
         "increase", "decrease", "append", "remove", "write", "ask", "my", "me", "structure",
         "choice", "trait", "variant", "field", "as", "returning", "returns", "implement",
         "has", "can be", "a new", "an empty list", "an empty map",
-        "total", "trusted", "old", "todo"
+        "total", "trusted", "old", "todo", "ghost", "lemma", "nogc", "any", "dyn", "type"
     }
     nonlatin_other = set()
 

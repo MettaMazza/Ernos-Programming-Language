@@ -14,6 +14,7 @@ enum Type {
     RefStr,
     Struct(String),
     Enum(String),
+    TraitObj(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -23,7 +24,7 @@ enum OwnerState {
 }
 
 fn is_tracked(t: &Type) -> bool {
-    matches!(t, Type::List | Type::Map | Type::Str | Type::DynStr | Type::RefList | Type::RefStr | Type::Struct(_) | Type::Enum(_))
+    matches!(t, Type::List | Type::Map | Type::Str | Type::DynStr | Type::RefList | Type::RefStr | Type::Struct(_) | Type::Enum(_) | Type::TraitObj(_))
 }
 
 fn expr_contains_var(expr: &Expr, var_name: &str) -> bool {
@@ -47,7 +48,7 @@ fn expr_contains_var(expr: &Expr, var_name: &str) -> bool {
         ExprNode::EnumCreate(_, _, args) => {
             args.iter().any(|arg| expr_contains_var(arg, var_name))
         }
-        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Borrow(inner) | ExprNode::Receive(inner) => {
+        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) | ExprNode::Receive(inner) => {
             expr_contains_var(inner, var_name)
         }
         ExprNode::ListLiteral(elements) => {
@@ -203,11 +204,16 @@ pub struct Codegen {
     await_counter: usize,
     match_counter: usize,
     trait_impls: std::collections::HashSet<(String, String)>,
+    trait_defs: HashMap<String, Vec<(String, usize)>>,
+    func_param_types: HashMap<String, Vec<Type>>,
+    boxed_cell_vars: std::collections::HashSet<String>,
     /// Static verification proofs forwarded from `ContractVerifier`:
     /// spans `(line, col)` where runtime bounds/contract/div checks can be elided.
     pub proven_bounds_spans: std::collections::HashSet<(usize, usize)>,
     pub proven_contract_spans: std::collections::HashSet<(usize, usize)>,
     pub proven_div_spans: std::collections::HashSet<(usize, usize)>,
+    pub proven_overflow_spans: std::collections::HashSet<(usize, usize)>,
+    pub check_overflow: bool,
     /// Active function metadata for runtime contract checks (`requires`/`ensures`/`old`).
     current_fn_name: String,
     current_fn_ensures: Vec<(Expr, crate::ast::Span)>,
@@ -249,9 +255,14 @@ impl Codegen {
             await_counter: 0,
             match_counter: 0,
             trait_impls: std::collections::HashSet::new(),
+            trait_defs: HashMap::new(),
+            func_param_types: HashMap::new(),
+            boxed_cell_vars: std::collections::HashSet::new(),
             proven_bounds_spans: std::collections::HashSet::new(),
             proven_contract_spans: std::collections::HashSet::new(),
             proven_div_spans: std::collections::HashSet::new(),
+            proven_overflow_spans: std::collections::HashSet::new(),
+            check_overflow: false,
             current_fn_name: String::new(),
             current_fn_ensures: Vec::new(),
             old_bindings: HashMap::new(),
@@ -316,7 +327,7 @@ impl Codegen {
             ExprNode::Binary(left, _, right) | ExprNode::Comparison(left, _, right) | ExprNode::Logical(left, _, right) => {
                 count += self.count_awaits_in_expr(left) + self.count_awaits_in_expr(right);
             }
-            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Borrow(inner) | ExprNode::Receive(inner) | ExprNode::FieldAccess(inner, _) => {
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) | ExprNode::Receive(inner) | ExprNode::FieldAccess(inner, _) => {
                 count += self.count_awaits_in_expr(inner);
             }
             ExprNode::Call(_, args) | ExprNode::MethodCall(_, _, args) | ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
@@ -401,7 +412,7 @@ impl Codegen {
                 self.emit_yields_for_expr(left, var_types)?;
                 self.emit_yields_for_expr(right, var_types)?;
             }
-            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Borrow(inner) | ExprNode::Receive(inner) | ExprNode::FieldAccess(inner, _) => {
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) | ExprNode::Receive(inner) | ExprNode::FieldAccess(inner, _) => {
                 self.emit_yields_for_expr(inner, var_types)?;
             }
             ExprNode::Call(_, args) | ExprNode::MethodCall(_, _, args) | ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
@@ -477,6 +488,10 @@ impl Codegen {
             TypeAnnotation::UserDefined(name) => {
                 if name == "Any" {
                     Type::Int
+                } else if name == "Map" {
+                    Type::Map
+                } else if self.trait_defs.contains_key(name) {
+                    Type::TraitObj(name.clone())
                 } else if self.enum_defs.contains_key(name) {
                     Type::Enum(name.clone())
                 } else if self.struct_defs.contains_key(name) {
@@ -485,6 +500,7 @@ impl Codegen {
                     Type::Int
                 }
             }
+            TypeAnnotation::TraitObj(name) => Type::TraitObj(name.clone()),
             TypeAnnotation::Generic(name, _) => {
                 if name == "List" {
                     Type::List
@@ -857,7 +873,7 @@ impl Codegen {
                 self.collect_field_accesses_expr(param_name, obj, fields);
                 for a in args { self.collect_field_accesses_expr(param_name, a, fields); }
             }
-            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Borrow(inner) | ExprNode::Receive(inner) => {
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) | ExprNode::Receive(inner) => {
                 self.collect_field_accesses_expr(param_name, inner, fields);
             }
             ExprNode::StructCreate(_, field_inits) => {
@@ -1015,7 +1031,7 @@ impl Codegen {
                     scan_expr(l, var_types);
                     scan_expr(r, var_types);
                 }
-                ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Borrow(inner) | ExprNode::Receive(inner) => {
+                ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) | ExprNode::Receive(inner) => {
                     scan_expr(inner, var_types);
                 }
                 ExprNode::StructCreate(_, field_inits) => {
@@ -1093,6 +1109,8 @@ impl Codegen {
                 StmtNode::Set(name, expr, type_ann) => {
                     let t = if let Some(ann) = type_ann {
                         self.type_annotation_to_type(ann)
+                    } else if matches!(var_types.get(name), Some(Type::TraitObj(_))) {
+                        var_types.get(name).unwrap().clone()
                     } else {
                         self.infer_type(expr, var_types)
                     };
@@ -1110,7 +1128,7 @@ impl Codegen {
                             if let ExprNode::Identifier(list_name) = &args[0].node {
                                 let elem_type = self.infer_type(&args[1], var_types);
                                 match &elem_type {
-                                    Type::Struct(_) | Type::Enum(_) | Type::Str => {
+                                    Type::Struct(_) | Type::Enum(_) | Type::Str | Type::TraitObj(_) => {
                                         self.list_element_types.insert(list_name.clone(), elem_type);
                                     }
                                     _ => {}
@@ -1271,11 +1289,12 @@ impl Codegen {
             }
             ExprNode::Channel => Type::Int,
             ExprNode::Receive(_) => Type::Int,
-            ExprNode::Borrow(inner) => {
+            ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
                 let t = self.infer_type(inner, var_types);
                 match t {
                     Type::List | Type::RefList => Type::RefList,
                     Type::Str | Type::DynStr | Type::RefStr => Type::RefStr,
+                    Type::Struct(_) | Type::Enum(_) | Type::Map | Type::TraitObj(_) => t,
                     _ => Type::RefList,
                 }
             }
@@ -1310,6 +1329,7 @@ impl Codegen {
                 let type_name = match &obj_type {
                     Type::Struct(s) => Some(s.clone()),
                     Type::Enum(e) => Some(e.clone()),
+                    Type::TraitObj(t) => Some(t.clone()),
                     _ => None,
                 };
                 if let Some(name) = type_name {
@@ -1352,7 +1372,7 @@ impl Codegen {
                 }
                 Ok(())
             }
-            ExprNode::Borrow(inner) => {
+            ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
                 self.check_expr_reads(inner, var_types, owner_states)
             }
             ExprNode::Binary(left, _, right) | ExprNode::Comparison(left, _, right) | ExprNode::Logical(left, _, right) => {
@@ -1589,7 +1609,7 @@ impl Codegen {
                     }
 
                     match &expr.node {
-                        ExprNode::Borrow(inner) => {
+                        ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
                             if let ExprNode::Identifier(target) = &inner.node {
                                 if let Some(OwnerState::Moved) = owner_states.get(target) {
                                     return Err(format!("Safety Error: Cannot borrow moved variable: {}", target));
@@ -1682,7 +1702,7 @@ impl Codegen {
                 }
                 StmtNode::Return(expr) => {
                     self.check_expr_reads(expr, var_types, owner_states)?;
-                    if let ExprNode::Borrow(inner) = &expr.node {
+                    if let ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) = &expr.node {
                         if let ExprNode::Identifier(target) = &inner.node {
                             let is_borrowed_param = func.params.iter().any(|(p_name, is_borrow, _)| {
                                 p_name == target && *is_borrow
@@ -1907,18 +1927,23 @@ impl Codegen {
                     let owned_kind = self
                         .current_fn_drop_plan
                         .as_ref()
-                        .and_then(|p| p.owned_vars.get(name).copied());
-                    if let Some(kind) = owned_kind {
+                        .and_then(|p| p.owned_vars.get(name).cloned());
+                    if self.boxed_cell_vars.contains(name) {
+                        self.out.push_str(&format!("    ep_cell_set({}, (long long)({}));\n", safe_name, expr_str));
+                    } else if let Some(kind) = owned_kind {
                         let tmp_id = self.contract_counter;
                         self.contract_counter += 1;
-                        let drop_fn = match kind {
-                            crate::ownership::OwnedKind::List => "ep_nogc_drop_list",
-                            crate::ownership::OwnedKind::Map => "ep_nogc_drop_map",
-                            crate::ownership::OwnedKind::Struct | crate::ownership::OwnedKind::Enum => "ep_nogc_drop_obj",
+                        let effective_val = if kind == crate::ownership::OwnedKind::DynStr
+                            && matches!(expr.node, ExprNode::StringLiteral(_))
+                        {
+                            format!("(long long)ep_nogc_alloc_str((const char*)({}))", expr_str)
+                        } else {
+                            expr_str.clone()
                         };
+                        let drop_call = kind.emit_c_drop_call(&safe_name);
                         self.out.push_str(&format!(
-                            "    {{ long long _ng_new_{id} = {val}; if ({var} != 0 && {var} != _ng_new_{id}) {{ {drop}({var}); }} {var} = _ng_new_{id}; }}\n",
-                            id = tmp_id, val = expr_str, var = safe_name, drop = drop_fn
+                            "    {{ long long _ng_new_{id} = (long long)({val}); if ({var} != 0 && {var} != _ng_new_{id}) {{ {drop}; }} {var} = _ng_new_{id}; }}\n",
+                            id = tmp_id, val = effective_val, var = safe_name, drop = drop_call
                         ));
                     } else {
                         self.out.push_str(&format!("    {} = {};\n", safe_name, expr_str));
@@ -1935,13 +1960,22 @@ impl Codegen {
                         }
                     }
                 } else {
-                    // For all types: simple assignment.
-                    // We intentionally do NOT pre-free lists/enums/structs here because
-                    // the new value may alias the old value through another variable
-                    // (e.g. set current_level to next_level; set next_level to create_list()
-                    // would free the list that current_level still references).
-                    // The GC handles the old allocations.
-                    self.out.push_str(&format!("    {} = {};\n", safe_name, expr_str));
+                    if self.boxed_cell_vars.contains(name) {
+                        self.out.push_str(&format!("    ep_cell_set({}, (long long)({}));\n", safe_name, expr_str));
+                    } else {
+                        let wrapped_expr = if let Some(Type::TraitObj(ref tname)) = var_types.get(name) {
+                            match self.infer_type(expr, var_types) {
+                                Type::Struct(ref sn) | Type::Enum(ref sn) => {
+                                    let mk = if self.current_fn_nogc { "ep_nogc_make_trait_obj" } else { "ep_make_trait_obj" };
+                                    format!("{}({}, (long long)&_ep_vt_{}_{})", mk, expr_str, Self::mangle_c_ident(tname), Self::mangle_c_ident(sn))
+                                }
+                                _ => expr_str.clone(),
+                            }
+                        } else {
+                            expr_str.clone()
+                        };
+                        self.out.push_str(&format!("    {} = {};\n", safe_name, wrapped_expr));
+                    }
                 }
 
                 // After free_list/free_map calls, null-out the freed variable to prevent
@@ -2489,7 +2523,13 @@ impl Codegen {
         var_types: &HashMap<String, Type>,
     ) -> Result<String, String> {
         match &expr.node {
-            ExprNode::Integer(val) => Ok(format!("{}", val)),
+            ExprNode::Integer(val) => {
+                if *val == i64::MIN {
+                    Ok("(-9223372036854775807LL - 1LL)".to_string())
+                } else {
+                    Ok(format!("{}", val))
+                }
+            }
             ExprNode::FloatLiteral(val) => {
                 Ok(format!("(long long)0x{:016x}ULL", val.to_bits()))
             }
@@ -2513,7 +2553,8 @@ impl Codegen {
                 if !var_types.contains_key(name) {
                     if let Some(enum_name) = self.variant_to_enum.get(name) {
                         // It's a bare variant — generate enum creation with no args
-                        return Ok(format!("create_{}_{}()", Self::mangle_c_ident(enum_name), Self::mangle_c_ident(name)));
+                        let pfx = if self.current_fn_nogc { "create_nogc" } else { "create" };
+                        return Ok(format!("{}_{}_{}()", pfx, Self::mangle_c_ident(enum_name), Self::mangle_c_ident(name)));
                     }
                 }
                 // If this identifier is a known function name (not a variable),
@@ -2523,6 +2564,9 @@ impl Codegen {
                 }
                 if self.is_async_func && (var_types.contains_key(name) || self.current_async_func_locals.contains(name)) {
                     return Ok(format!("args->{}", Self::sanitize_c_name(name)));
+                }
+                if self.boxed_cell_vars.contains(name) {
+                    return Ok(format!("ep_cell_get({})", Self::sanitize_c_name(name)));
                 }
                 Ok(Self::sanitize_c_name(name))
             }
@@ -2554,9 +2598,39 @@ impl Codegen {
                     Ok(format!("({{ double _r = {} {} {}; long long _v; memcpy(&_v, &_r, sizeof(double)); _v; }})", l_unpack, op_str, r_unpack))
                 } else {
                     match op {
-                        Op::Add => Ok(format!("({} + {})", left_str, right_str)),
-                        Op::Sub => Ok(format!("({} - {})", left_str, right_str)),
-                        Op::Mul => Ok(format!("({} * {})", left_str, right_str)),
+                        Op::Add => {
+                            if self.check_overflow {
+                                if self.proven_overflow_spans.contains(&(expr.span.line, expr.span.col)) {
+                                    Ok(format!("(/* overflow-free proven statically */ ({} + {}))", left_str, right_str))
+                                } else {
+                                    Ok(format!("ep_checked_add({}, {})", left_str, right_str))
+                                }
+                            } else {
+                                Ok(format!("({} + {})", left_str, right_str))
+                            }
+                        }
+                        Op::Sub => {
+                            if self.check_overflow {
+                                if self.proven_overflow_spans.contains(&(expr.span.line, expr.span.col)) {
+                                    Ok(format!("(/* overflow-free proven statically */ ({} - {}))", left_str, right_str))
+                                } else {
+                                    Ok(format!("ep_checked_sub({}, {})", left_str, right_str))
+                                }
+                            } else {
+                                Ok(format!("({} - {})", left_str, right_str))
+                            }
+                        }
+                        Op::Mul => {
+                            if self.check_overflow {
+                                if self.proven_overflow_spans.contains(&(expr.span.line, expr.span.col)) {
+                                    Ok(format!("(/* overflow-free proven statically */ ({} * {}))", left_str, right_str))
+                                } else {
+                                    Ok(format!("ep_checked_mul({}, {})", left_str, right_str))
+                                }
+                            } else {
+                                Ok(format!("({} * {})", left_str, right_str))
+                            }
+                        }
                         Op::Div => {
                             if self.proven_div_spans.contains(&(expr.span.line, expr.span.col)) {
                                 Ok(format!("(/* nonzero proven statically */ ep_div_nonzero({}, {}))", left_str, right_str))
@@ -2733,6 +2807,14 @@ impl Codegen {
                         let a0 = self.gen_expr(&args[0], var_types)?;
                         return Ok(format!("ep_nogc_drop_map({})", a0));
                     }
+                    if (name == "concat" || name == "ep_join_text") && args.len() == 2 {
+                        let a0 = self.gen_expr(&args[0], var_types)?;
+                        let a1 = self.gen_expr(&args[1], var_types)?;
+                        return Ok(format!(
+                            "(long long)ep_nogc_concat_str((const char*)({}), (const char*)({}))",
+                            a0, a1
+                        ));
+                    }
                 }
 
                 // F-string interpolation of a Float: ep_auto_to_string would print
@@ -2785,7 +2867,23 @@ impl Codegen {
                         "ep_net_send" if i == 1 => {
                             format!("(char*){}", arg_val)
                         }
-                        _ => arg_val.clone(),
+                        _ => {
+                            if let Some(pts) = self.func_param_types.get(name) {
+                                if let Some(Type::TraitObj(tname)) = pts.get(i) {
+                                    match self.infer_type(&args[i], var_types) {
+                                        Type::Struct(ref sn) | Type::Enum(ref sn) => {
+                                            let mk = if self.current_fn_nogc { "ep_nogc_make_trait_obj" } else { "ep_make_trait_obj" };
+                                            format!("{}({}, (long long)&_ep_vt_{}_{})", mk, arg_val, Self::mangle_c_ident(tname), Self::mangle_c_ident(sn))
+                                        }
+                                        _ => arg_val.clone(),
+                                    }
+                                } else {
+                                    arg_val.clone()
+                                }
+                            } else {
+                                arg_val.clone()
+                            }
+                        }
                     };
                     formatted_args.push(casted);
                 }
@@ -2878,7 +2976,7 @@ impl Codegen {
                 let chan_str = self.gen_expr(chan, var_types)?;
                 Ok(format!("receive_channel({})", chan_str))
             }
-            ExprNode::Borrow(inner) => self.gen_expr(inner, var_types),
+            ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => self.gen_expr(inner, var_types),
             ExprNode::FieldAccess(obj, field_name) => {
                 let obj_str = self.gen_expr(obj, var_types)?;
                 let obj_type = self.infer_type(obj, var_types);
@@ -2921,10 +3019,24 @@ impl Codegen {
                 for (fname, fexpr) in fields {
                     let c_fname = Self::mangle_c_ident(fname);
                     let fval = self.gen_expr(fexpr, var_types)?;
-                    let is_float = sd_opt.as_ref()
+                    let field_ann = sd_opt.as_ref()
                         .and_then(|sd| sd.fields.iter().find(|(n, _, _)| n == fname))
-                        .is_some_and(|(_, ft, _)| matches!(ft, TypeAnnotation::Float));
-                    if self.current_fn_nogc || is_float {
+                        .map(|(_, ft, _)| ft);
+                    let is_float = field_ann.is_some_and(|ft| matches!(ft, TypeAnnotation::Float));
+                    let is_dynstr = field_ann.is_some_and(|ft| matches!(ft, TypeAnnotation::DynStr));
+                    if self.current_fn_nogc {
+                        let effective_fval = if is_dynstr && matches!(fexpr.node, ExprNode::StringLiteral(_)) {
+                            format!("(long long)ep_nogc_alloc_str((const char*)({}))", fval)
+                        } else {
+                            fval
+                        };
+                        lines.push(format!("    _s_{}->{} = (long long)({});", sc_id, c_fname, effective_fval));
+                        if let ExprNode::Identifier(src) = &fexpr.node {
+                            if self.current_fn_drop_plan.as_ref().is_some_and(|p| p.owned_vars.contains_key(src)) {
+                                lines.push(format!("    {} = 0;", Self::sanitize_c_name(src)));
+                            }
+                        }
+                    } else if is_float {
                         lines.push(format!("    _s_{}->{} = {};", sc_id, c_fname, fval));
                     } else {
                         lines.push(format!("    {{ long long _fv = {}; _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", fval, sc_id, c_fname, sc_id));
@@ -2944,6 +3056,9 @@ impl Codegen {
                                 }
                             } else {
                                 match ftype {
+                                    TypeAnnotation::DynStr if self.current_fn_nogc => {
+                                        lines.push(format!("    _s_{}->{} = (long long)ep_nogc_alloc_str(\"\");", sc_id, c_fname));
+                                    }
                                     TypeAnnotation::Str | TypeAnnotation::DynStr => {
                                         lines.push(format!("    _s_{}->{} = (long long)\"\";", sc_id, c_fname));
                                     }
@@ -2980,7 +3095,31 @@ impl Codegen {
                 for arg in args {
                     args_str.push(self.gen_expr(arg, var_types)?);
                 }
-                if args_str.len() >= 2 && !self.current_fn_nogc {
+                if self.current_fn_nogc {
+                    let ec_id = self.spawn_index;
+                    self.spawn_index += 1;
+                    let mut parts = vec!["({".to_string()];
+                    let mut names = Vec::new();
+                    for (i, a) in args_str.iter().enumerate() {
+                        let tmp = format!("_ea_{}_{}", ec_id, i);
+                        parts.push(format!(" long long {} = (long long)({});", tmp, a));
+                        if let ExprNode::Identifier(src) = &args[i].node {
+                            if self.current_fn_drop_plan.as_ref().is_some_and(|p| p.owned_vars.contains_key(src)) {
+                                parts.push(format!(" {} = 0;", Self::sanitize_c_name(src)));
+                            }
+                        }
+                        names.push(tmp);
+                    }
+                    parts.push(format!(
+                        " long long _er_{} = create_nogc_{}_{}({}); _er_{}; }})",
+                        ec_id,
+                        Self::mangle_c_ident(&resolved_enum),
+                        Self::mangle_c_ident(variant_name),
+                        names.join(", "),
+                        ec_id
+                    ));
+                    Ok(parts.join(""))
+                } else if args_str.len() >= 2 {
                     let ec_id = self.spawn_index;
                     self.spawn_index += 1;
                     let mut parts = vec!["({".to_string()];
@@ -3000,6 +3139,25 @@ impl Codegen {
             ExprNode::MethodCall(obj, method_name, args) => {
                 let obj_str = self.gen_expr(obj, var_types)?;
                 let obj_type = self.infer_type(obj, var_types);
+                if let Type::TraitObj(ref trait_name) = obj_type {
+                    let mut extra_args = Vec::new();
+                    for arg in args {
+                        extra_args.push(self.gen_expr(arg, var_types)?);
+                    }
+                    let tc_id = self.spawn_index;
+                    self.spawn_index += 1;
+                    let c_tn = Self::mangle_c_ident(trait_name);
+                    let c_mn = Self::mangle_c_ident(method_name);
+                    let call_args = if extra_args.is_empty() {
+                        format!("_to_{}->data", tc_id)
+                    } else {
+                        format!("_to_{}->data, {}", tc_id, extra_args.join(", "))
+                    };
+                    return Ok(format!(
+                        "({{ EpTraitObj* _to_{id} = (EpTraitObj*)({obj}); ((EpVTable_{tn}*)_to_{id}->vtable)->{mn}({args}); }})",
+                        id = tc_id, obj = obj_str, tn = c_tn, mn = c_mn, args = call_args
+                    ));
+                }
                 let struct_name = match &obj_type {
                     Type::Struct(s) => s.clone(),
                     Type::Enum(e) => e.clone(),
@@ -3205,19 +3363,31 @@ impl Codegen {
                 self.collect_var_types(body, &mut body_var_types);
                 let mut sorted_body_vars: Vec<&String> = body_var_types.keys().collect();
                 sorted_body_vars.sort();
-                for var_name in sorted_body_vars {
+                for var_name in &sorted_body_vars {
                     let safe = Self::sanitize_c_name(var_name);
-                    let is_param = params.iter().any(|p| p == var_name);
-                    let is_capture = captured.iter().any(|c| c == var_name);
-                    if !is_param && !is_capture && var_name != "ret_val" {
+                    let is_param = params.iter().any(|p| p == *var_name);
+                    let is_capture = captured.iter().any(|c| c == *var_name);
+                    if !is_param && !is_capture && *var_name != "ret_val" {
                         self.out.push_str(&format!("    long long {} = 0;\n", safe));
                         self.out.push_str(&format!("    ep_gc_push_root(&{});\n", safe));
                     }
                 }
 
+                let saved_cl_boxed = self.boxed_cell_vars.clone();
+                for p in params {
+                    self.boxed_cell_vars.remove(p);
+                }
+                for var_name in &sorted_body_vars {
+                    let is_param = params.iter().any(|p| p == *var_name);
+                    let is_capture = captured.iter().any(|c| c == *var_name);
+                    if !is_param && !is_capture && *var_name != "ret_val" {
+                        self.boxed_cell_vars.remove(*var_name);
+                    }
+                }
                 for stmt in body {
                     self.gen_statement(stmt, &closure_var_types)?;
                 }
+                self.boxed_cell_vars = saved_cl_boxed;
                 self.out.push_str("L_cleanup:\n");
                 self.out.push_str("    if (ep_gc_root_sp != _ep_saved_root_sp) ep_gc_restore_root_sp(_ep_saved_root_sp);\n");
                 self.out.push_str("    return ret_val;\n");
@@ -3240,14 +3410,25 @@ impl Codegen {
                 let cl_id = self.spawn_index;
                 self.spawn_index += 1;
                 let mut create_parts = Vec::new();
-                create_parts.push(format!(
-                    "({{ EpClosure* _cl_{0} = (EpClosure*)calloc(1, sizeof(EpClosure) + {1} * sizeof(long long)); _cl_{0}->magic = EP_CLOSURE_MAGIC; _cl_{0}->fn_ptr = (long long){2};",
-                    cl_id, n_captures, closure_name
-                ));
-                for (i, cap) in captured.iter().enumerate() {
-                    create_parts.push(format!(" _cl_{}->env[{}] = {};", cl_id, i, Self::sanitize_c_name(cap)));
+                if self.current_fn_nogc {
+                    create_parts.push(format!(
+                        "({{ EpClosure* _cl_{0} = (EpClosure*)ep_nogc_alloc_obj(sizeof(EpClosure) + {1} * sizeof(long long)); _cl_{0}->magic = EP_CLOSURE_MAGIC; _cl_{0}->fn_ptr = (long long){2};",
+                        cl_id, n_captures, closure_name
+                    ));
+                    for (i, cap) in captured.iter().enumerate() {
+                        create_parts.push(format!(" _cl_{}->env[{}] = {};", cl_id, i, Self::sanitize_c_name(cap)));
+                    }
+                    create_parts.push(format!(" (long long)_cl_{0}; }})", cl_id));
+                } else {
+                    create_parts.push(format!(
+                        "({{ EpClosure* _cl_{0} = (EpClosure*)calloc(1, sizeof(EpClosure) + {1} * sizeof(long long)); _cl_{0}->magic = EP_CLOSURE_MAGIC; _cl_{0}->fn_ptr = (long long){2};",
+                        cl_id, n_captures, closure_name
+                    ));
+                    for (i, cap) in captured.iter().enumerate() {
+                        create_parts.push(format!(" _cl_{}->env[{}] = {};", cl_id, i, Self::sanitize_c_name(cap)));
+                    }
+                    create_parts.push(format!(" ep_gc_register_fields(_cl_{0}, EP_OBJ_CLOSURE, {1}); (long long)_cl_{0}; }})", cl_id, n_captures));
                 }
-                create_parts.push(format!(" ep_gc_register_fields(_cl_{0}, EP_OBJ_CLOSURE, {1}); (long long)_cl_{0}; }})", cl_id, n_captures));
                 Ok(create_parts.join(""))
             }
             ExprNode::ListLiteral(elements) => {
@@ -3269,6 +3450,13 @@ impl Codegen {
                         _ => elem_str,
                     };
                     parts.push(format!(" append_list(_ll_{}, {});", ll_id, cast));
+                    if self.current_fn_nogc {
+                        if let ExprNode::Identifier(src) = &elem.node {
+                            if self.current_fn_drop_plan.as_ref().is_some_and(|p| p.owned_vars.contains_key(src)) {
+                                parts.push(format!(" {} = 0;", Self::sanitize_c_name(src)));
+                            }
+                        }
+                    }
                 }
                 if self.current_fn_nogc {
                     parts.push(format!(" _ll_{}; }})", ll_id));
@@ -3290,6 +3478,13 @@ impl Codegen {
                     let k_str = self.gen_expr(k, var_types)?;
                     let v_str = self.gen_expr(v, var_types)?;
                     parts.push(format!(" map_insert(_ml_{}, (long long)({}), (long long)({}));", ml_id, k_str, v_str));
+                    if self.current_fn_nogc {
+                        if let ExprNode::Identifier(src) = &v.node {
+                            if self.current_fn_drop_plan.as_ref().is_some_and(|p| p.owned_vars.contains_key(src)) {
+                                parts.push(format!(" {} = 0;", Self::sanitize_c_name(src)));
+                            }
+                        }
+                    }
                 }
                 if self.current_fn_nogc {
                     parts.push(format!(" _ml_{}; }})", ml_id));
@@ -3418,7 +3613,7 @@ impl Codegen {
                 for a in args { Self::collect_identifiers_in_expr(a, callback); }
             }
             ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner)
-            | ExprNode::Borrow(inner) | ExprNode::Receive(inner) => {
+            | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) | ExprNode::Receive(inner) => {
                 Self::collect_identifiers_in_expr(inner, callback);
             }
             ExprNode::FieldAccess(obj, _) => {
@@ -3542,6 +3737,7 @@ impl Codegen {
                 name: format!("{}_{}", md.struct_name, md.name),
                 type_params: Vec::new(),
                 params: md.params.clone(),
+                mut_borrow_params: md.mut_borrow_params.clone(),
                 return_type: md.return_type.clone(),
                 body: Vec::new(),
                 is_async: false,
@@ -3987,6 +4183,32 @@ impl Codegen {
             }
         }
 
+        // Register trait definitions & function parameter types (for dynamic TraitObj wrapping)
+        self.trait_defs.clear();
+        for td in &program.trait_defs {
+            let sigs: Vec<(String, usize)> = td
+                .method_signatures
+                .iter()
+                .map(|(m, ps, _)| (m.clone(), ps.len()))
+                .collect();
+            for (m, _, ret_ann) in &td.method_signatures {
+                if let Some(ra) = ret_ann {
+                    let rt = self.type_annotation_to_type(ra);
+                    self.func_return_types.insert(format!("{}_{}", td.name, m), rt);
+                }
+            }
+            self.trait_defs.insert(td.name.clone(), sigs);
+        }
+        self.func_param_types.clear();
+        for f in &program.functions {
+            let pts: Vec<Type> = f
+                .params
+                .iter()
+                .map(|(_, _, ann)| ann.as_ref().map(|a| self.type_annotation_to_type(a)).unwrap_or(Type::Int))
+                .collect();
+            self.func_param_types.insert(f.name.clone(), pts);
+        }
+
         // Register trait implementations
         for ti in &program.trait_impls {
             self.trait_impls.insert((ti.trait_name.clone(), ti.for_type.clone()));
@@ -4042,6 +4264,7 @@ impl Codegen {
                         TypeAnnotation::List => "long long",
                         TypeAnnotation::UserDefined(_) => "long long",
                         TypeAnnotation::Generic(_, _) => "long long",
+                        TypeAnnotation::TraitObj(_) => "long long",
                     };
                     self.out.push_str(&format!("    {} {};\n", c_type, Self::mangle_c_ident(fname)));
                 }
@@ -4190,6 +4413,86 @@ impl Codegen {
             }
         }
 
+        // Deterministic Zero-GC Deep Recursive RAII Destructors + Zero-GC Enum Constructors
+        let has_any_nogc = self.nogc_mode
+            || program.functions.iter().any(|f| f.is_nogc)
+            || program.method_defs.iter().any(|m| m.is_nogc)
+            || program.trait_impls.iter().any(|ti| ti.methods.iter().any(|m| m.is_nogc));
+        if has_any_nogc && (!program.struct_defs.is_empty() || !program.enum_defs.is_empty()) {
+            let struct_names_set: std::collections::HashSet<String> =
+                program.struct_defs.iter().map(|s| s.name.clone()).collect();
+            let enum_names_set: std::collections::HashSet<String> =
+                program.enum_defs.iter().map(|e| e.name.clone()).collect();
+            self.out.push_str("\n/* Deterministic Zero-GC Deep Recursive RAII Destructors */\n");
+            // Forward declarations first so mutually recursive structs/enums drop cleanly
+            for sd in &program.struct_defs {
+                let c_sd = Self::mangle_c_ident(&sd.name);
+                self.out.push_str(&format!("static void ep_nogc_drop_struct_{}(long long ptr);\n", c_sd));
+            }
+            for ed in &program.enum_defs {
+                let c_ed = Self::mangle_c_ident(&ed.name);
+                self.out.push_str(&format!("static void ep_nogc_drop_enum_{}(long long ptr);\n", c_ed));
+            }
+            self.out.push_str("\n");
+            // Zero-GC enum constructors
+            for ed in &program.enum_defs {
+                let c_ed = Self::mangle_c_ident(&ed.name);
+                for (vname, fields) in &ed.variants {
+                    let c_vn = Self::mangle_c_ident(vname);
+                    let params: Vec<String> = (0..fields.len()).map(|j| format!("long long arg{}", j)).collect();
+                    let params_str = if params.is_empty() { "void".to_string() } else { params.join(", ") };
+                    self.out.push_str(&format!("static long long create_nogc_{}_{}({}) {{\n", c_ed, c_vn, params_str));
+                    self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)ep_nogc_alloc_obj(sizeof(EpEnum_{}));\n", c_ed, c_ed, c_ed));
+                    self.out.push_str(&format!("    e->tag = EP_TAG_{}_{};\n", c_ed, c_vn));
+                    for j in 0..fields.len() {
+                        self.out.push_str(&format!("    e->data{} = arg{};\n", j, j));
+                    }
+                    self.out.push_str("    return (long long)e;\n}\n\n");
+                }
+            }
+            // Recursive struct destructors
+            for sd in &program.struct_defs {
+                let c_sd = Self::mangle_c_ident(&sd.name);
+                self.out.push_str(&format!("static void ep_nogc_drop_struct_{}(long long ptr) {{\n", c_sd));
+                self.out.push_str("    if (ptr == 0) return;\n");
+                self.out.push_str(&format!("    EpStruct_{}* s = (EpStruct_{}*)ptr;\n", c_sd, c_sd));
+                for (fname, ftype, _) in &sd.fields {
+                    if let Some(kind) = crate::ownership::type_ann_to_owned_kind(ftype, &struct_names_set, &enum_names_set) {
+                        let c_fn = Self::mangle_c_ident(fname);
+                        let drop_call = kind.emit_c_drop_call(&format!("s->{}", c_fn));
+                        self.out.push_str(&format!("    if (s->{0} != 0) {{ {1}; s->{0} = 0; }}\n", c_fn, drop_call));
+                    }
+                }
+                self.out.push_str("    ep_nogc_drop_obj(ptr);\n}\n\n");
+            }
+            // Recursive enum destructors
+            for ed in &program.enum_defs {
+                let c_ed = Self::mangle_c_ident(&ed.name);
+                self.out.push_str(&format!("static void ep_nogc_drop_enum_{}(long long ptr) {{\n", c_ed));
+                self.out.push_str("    if (ptr == 0) return;\n");
+                self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)ptr;\n", c_ed, c_ed));
+                for (vname, fields) in &ed.variants {
+                    let owned_fields: Vec<(usize, crate::ownership::OwnedKind)> = fields
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, (_, ft))| {
+                            crate::ownership::type_ann_to_owned_kind(ft, &struct_names_set, &enum_names_set)
+                                .map(|k| (j, k))
+                        })
+                        .collect();
+                    if !owned_fields.is_empty() {
+                        self.out.push_str(&format!("    if (e->tag == EP_TAG_{}_{}) {{\n", c_ed, Self::mangle_c_ident(vname)));
+                        for (j, kind) in owned_fields {
+                            let drop_call = kind.emit_c_drop_call(&format!("e->data{}", j));
+                            self.out.push_str(&format!("        if (e->data{0} != 0) {{ {1}; e->data{0} = 0; }}\n", j, drop_call));
+                        }
+                        self.out.push_str("    }\n");
+                    }
+                }
+                self.out.push_str("    ep_nogc_drop_obj(ptr);\n}\n\n");
+            }
+        }
+
         // Static builtin layer shared with the self-hosted compiler — single
         // source of truth in runtime/ep_builtins.c (see runtime/ep_runtime.c note).
         self.out.push_str(EP_BUILTINS_SRC);
@@ -4254,6 +4557,46 @@ impl Codegen {
                     params_str.push("long long".to_string());
                 }
                 self.out.push_str(&format!("long long {}__{}({});\n", Self::mangle_c_ident(&ti.for_type), Self::mangle_c_ident(&m.name), params_str.join(", ")));
+            }
+        }
+        // Dynamic trait object vtable definitions & per-impl static vtable instances
+        if !program.trait_defs.is_empty() {
+            self.out.push_str("\n/* Dynamic Trait Object VTables */\n");
+            for td in &program.trait_defs {
+                let c_tn = Self::mangle_c_ident(&td.name);
+                self.out.push_str("typedef struct {\n");
+                for (mname, params, _) in &td.method_signatures {
+                    let mut sig_args = vec!["long long".to_string()]; // self
+                    for _ in params {
+                        sig_args.push("long long".to_string());
+                    }
+                    self.out.push_str(&format!(
+                        "    long long (*{})({});\n",
+                        Self::mangle_c_ident(mname),
+                        sig_args.join(", ")
+                    ));
+                }
+                if td.method_signatures.is_empty() {
+                    self.out.push_str("    int _dummy;\n");
+                }
+                self.out.push_str(&format!("}} EpVTable_{};\n", c_tn));
+            }
+            for ti in &program.trait_impls {
+                if let Some(td) = program.trait_defs.iter().find(|t| t.name == ti.trait_name) {
+                    let c_tn = Self::mangle_c_ident(&ti.trait_name);
+                    let c_ft = Self::mangle_c_ident(&ti.for_type);
+                    let mut entries = Vec::new();
+                    for (mname, _, _) in &td.method_signatures {
+                        entries.push(format!("{}__{}", c_ft, Self::mangle_c_ident(mname)));
+                    }
+                    if entries.is_empty() {
+                        entries.push("0".to_string());
+                    }
+                    self.out.push_str(&format!(
+                        "static EpVTable_{} _ep_vt_{}_{} = {{ {} }};\n",
+                        c_tn, c_tn, c_ft, entries.join(", ")
+                    ));
+                }
             }
         }
         self.out.push_str("\n");
@@ -4335,6 +4678,7 @@ impl Codegen {
                     name: m.name.clone(),
                     struct_name: ti.for_type.clone(),
                     params: m.params.clone(),
+                    mut_borrow_params: m.mut_borrow_params.clone(),
                     return_type: m.return_type.clone(),
                     body: m.body.clone(),
                     is_total: m.is_total,
@@ -4638,7 +4982,7 @@ int main(int argc, char** argv) {{
 
         fn is_borrow_expr(expr: &Expr, borrowed: &std::collections::HashSet<String>) -> bool {
             match &expr.node {
-                ExprNode::Borrow(_) => true,
+                ExprNode::Borrow(_) | ExprNode::MutBorrow(_) => true,
                 ExprNode::FieldAccess(_, _) => true,
                 ExprNode::Identifier(name) => borrowed.contains(name),
                 ExprNode::Call(name, _) => {
@@ -4693,6 +5037,14 @@ int main(int argc, char** argv) {{
         }
 
         scan_stmts_for_borrows(&func.body, &mut borrowed_vars);
+
+        // Identify variables mutated inside nested closures and box them in shared EpCells!
+        let saved_boxed = std::mem::take(&mut self.boxed_cell_vars);
+        let mut closure_mut_vars = std::collections::HashSet::new();
+        Self::collect_closure_mutated_vars(&func.body, &var_types, &mut closure_mut_vars);
+        self.boxed_cell_vars = closure_mut_vars;
+        self.current_fn_nogc = self.nogc_mode || func.is_nogc;
+        self.current_fn_drop_plan = self.drop_plans.get(&func.name).cloned();
         
         // Sorted iteration: HashMap order is nondeterministic and would make the
         // emitted C differ run-to-run (breaks reproducible builds + the
@@ -4702,11 +5054,22 @@ int main(int argc, char** argv) {{
             let is_global = self.global_constants.contains(var_name);
             if !is_param && !is_global {
                 let safe_var = Self::sanitize_c_name(var_name);
-                self.out.push_str(&format!("    long long {} = 0;\n", safe_var));
+                if self.boxed_cell_vars.contains(var_name) {
+                    let cell_fn = if self.current_fn_nogc { "ep_nogc_cell_new" } else { "ep_cell_new" };
+                    self.out.push_str(&format!("    long long {} = {}(0);\n", safe_var, cell_fn));
+                } else {
+                    self.out.push_str(&format!("    long long {} = 0;\n", safe_var));
+                }
             }
         }
-        self.current_fn_nogc = self.nogc_mode || func.is_nogc;
-        self.current_fn_drop_plan = self.drop_plans.get(&func.name).cloned();
+        // Box mutated-in-closure parameters into EpCells too
+        for param in &func.params {
+            if self.boxed_cell_vars.contains(&param.0) {
+                let safe_p = Self::sanitize_c_name(&param.0);
+                let cell_fn = if self.current_fn_nogc { "ep_nogc_cell_new" } else { "ep_cell_new" };
+                self.out.push_str(&format!("    {0} = {1}({0});\n", safe_p, cell_fn));
+            }
+        }
 
         if self.current_fn_nogc {
             self.out.push_str("    /* zero-GC deterministic ownership mode: 0 GC roots, deterministic RAII drops */\n");
@@ -4724,7 +5087,7 @@ int main(int argc, char** argv) {{
                 let is_global = self.global_constants.contains(var_name);
                 if !is_param && !is_global {
                     let t = var_types.get(var_name);
-                    let should_root = t.map(|ty| {
+                    let should_root = self.boxed_cell_vars.contains(var_name) || t.map(|ty| {
                         if !needs_gc_root(ty) {
                             func.body.iter().any(|s| stmt_contains_non_primitive_usage(s, var_name, &self.prim_param_flags))
                         } else {
@@ -4740,7 +5103,7 @@ int main(int argc, char** argv) {{
             // Also push params as GC roots
             for param in &func.params {
                 let t = var_types.get(&param.0);
-                let should_root = t.map(|ty| {
+                let should_root = self.boxed_cell_vars.contains(&param.0) || t.map(|ty| {
                     if !needs_gc_root(ty) {
                         func.body.iter().any(|s| stmt_contains_non_primitive_usage(s, &param.0, &self.prim_param_flags))
                     } else {
@@ -4758,7 +5121,7 @@ int main(int argc, char** argv) {{
 
             // GC safe point: collect only if this function uses heap-allocated data
             let needs_gc = gc_root_count > 0 || var_types.values().any(|t| 
-                matches!(t, Type::List | Type::Map | Type::DynStr | Type::Struct(_) | Type::Enum(_) | Type::RefList)
+                matches!(t, Type::List | Type::Map | Type::DynStr | Type::Struct(_) | Type::Enum(_) | Type::RefList | Type::TraitObj(_))
             );
             if needs_gc {
                 self.out.push_str("    ep_gc_maybe_collect();\n\n");
@@ -4776,16 +5139,16 @@ int main(int argc, char** argv) {{
             if let Some(ref plan) = self.current_fn_drop_plan {
                 for (var_name, kind) in plan.owned_vars.iter().rev() {
                     let safe_v = Self::sanitize_c_name(var_name);
-                    let drop_fn = match kind {
-                        crate::ownership::OwnedKind::List => "ep_nogc_drop_list",
-                        crate::ownership::OwnedKind::Map => "ep_nogc_drop_map",
-                        crate::ownership::OwnedKind::Struct | crate::ownership::OwnedKind::Enum => "ep_nogc_drop_obj",
-                    };
+                    let drop_call = kind.emit_c_drop_call(&safe_v);
                     self.out.push_str(&format!(
-                        "    if ({0} != 0) {{ {1}({0}); {0} = 0; }}\n",
-                        safe_v, drop_fn
+                        "    if ({0} != 0) {{ {1}; {0} = 0; }}\n",
+                        safe_v, drop_call
                     ));
                 }
+            }
+            for cell_var in { let mut cv: Vec<&String> = self.boxed_cell_vars.iter().collect(); cv.sort(); cv } {
+                let safe_c = Self::sanitize_c_name(cell_var);
+                self.out.push_str(&format!("    if ({0} != 0) {{ ep_nogc_drop_cell({0}); {0} = 0; }}\n", safe_c));
             }
         } else {
             // Restore GC root stack — unreachable locals are reclaimed by the tracing GC
@@ -4801,8 +5164,143 @@ int main(int argc, char** argv) {{
         self.current_fn_ensures.clear();
         self.old_bindings.clear();
         self.ensures_result_var = None;
+        self.boxed_cell_vars = saved_boxed;
 
         Ok(())
+    }
+
+    /// Collect outer variables mutated (`StmtNode::Set`) inside any nested closure.
+    fn collect_closure_mutated_vars(
+        stmts: &[Stmt],
+        outer_vars: &HashMap<String, Type>,
+        out: &mut std::collections::HashSet<String>,
+    ) {
+        for s in stmts {
+            match &s.node {
+                StmtNode::Set(_, e, _)
+                | StmtNode::GhostSet(_, e, _)
+                | StmtNode::Display(e)
+                | StmtNode::Return(e)
+                | StmtNode::ExprStmt(e)
+                | StmtNode::MatchGuard(e) => {
+                    Self::collect_closure_mutated_expr(e, outer_vars, out);
+                }
+                StmtNode::FieldSet(o, _, v) => {
+                    Self::collect_closure_mutated_expr(o, outer_vars, out);
+                    Self::collect_closure_mutated_expr(v, outer_vars, out);
+                }
+                StmtNode::Send(o, v) => {
+                    Self::collect_closure_mutated_expr(o, outer_vars, out);
+                    Self::collect_closure_mutated_expr(v, outer_vars, out);
+                }
+                StmtNode::If(c, tb, eb) => {
+                    Self::collect_closure_mutated_expr(c, outer_vars, out);
+                    Self::collect_closure_mutated_vars(tb, outer_vars, out);
+                    if let Some(e) = eb {
+                        Self::collect_closure_mutated_vars(e, outer_vars, out);
+                    }
+                }
+                StmtNode::RepeatWhile(c, b) | StmtNode::ForEach(_, c, b) => {
+                    Self::collect_closure_mutated_expr(c, outer_vars, out);
+                    Self::collect_closure_mutated_vars(b, outer_vars, out);
+                }
+                StmtNode::Match(sc, arms) => {
+                    Self::collect_closure_mutated_expr(sc, outer_vars, out);
+                    for (_, _, ab) in arms {
+                        Self::collect_closure_mutated_vars(ab, outer_vars, out);
+                    }
+                }
+                StmtNode::Spawn(_, args) => {
+                    for a in args {
+                        Self::collect_closure_mutated_expr(a, outer_vars, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_closure_mutated_expr(
+        expr: &Expr,
+        outer_vars: &HashMap<String, Type>,
+        out: &mut std::collections::HashSet<String>,
+    ) {
+        match &expr.node {
+            ExprNode::Closure(params, body) => {
+                let pset: std::collections::HashSet<&String> = params.iter().collect();
+                let mut mutated = std::collections::HashSet::new();
+                Self::collect_assigned_names(body, &mut mutated);
+                for v in mutated {
+                    if !pset.contains(&v) && outer_vars.contains_key(&v) {
+                        out.insert(v);
+                    }
+                }
+                // Recurse into nested closures too
+                Self::collect_closure_mutated_vars(body, outer_vars, out);
+            }
+            ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
+                Self::collect_closure_mutated_expr(l, outer_vars, out);
+                Self::collect_closure_mutated_expr(r, outer_vars, out);
+            }
+            ExprNode::Call(_, args) | ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
+                for a in args {
+                    Self::collect_closure_mutated_expr(a, outer_vars, out);
+                }
+            }
+            ExprNode::MethodCall(o, _, args) => {
+                Self::collect_closure_mutated_expr(o, outer_vars, out);
+                for a in args {
+                    Self::collect_closure_mutated_expr(a, outer_vars, out);
+                }
+            }
+            ExprNode::StructCreate(_, fields) => {
+                for (_, fe) in fields {
+                    Self::collect_closure_mutated_expr(fe, outer_vars, out);
+                }
+            }
+            ExprNode::MapLiteral(entries) => {
+                for (k, v) in entries {
+                    Self::collect_closure_mutated_expr(k, outer_vars, out);
+                    Self::collect_closure_mutated_expr(v, outer_vars, out);
+                }
+            }
+            ExprNode::UnaryNot(i)
+            | ExprNode::UnaryNeg(i)
+            | ExprNode::TryExpr(i)
+            | ExprNode::Await(i)
+            | ExprNode::Borrow(i)
+            | ExprNode::MutBorrow(i)
+            | ExprNode::Receive(i)
+            | ExprNode::FieldAccess(i, _) => {
+                Self::collect_closure_mutated_expr(i, outer_vars, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_assigned_names(stmts: &[Stmt], out: &mut std::collections::HashSet<String>) {
+        for s in stmts {
+            match &s.node {
+                StmtNode::Set(name, _, _) => {
+                    out.insert(name.clone());
+                }
+                StmtNode::If(_, tb, eb) => {
+                    Self::collect_assigned_names(tb, out);
+                    if let Some(e) = eb {
+                        Self::collect_assigned_names(e, out);
+                    }
+                }
+                StmtNode::RepeatWhile(_, b) | StmtNode::ForEach(_, _, b) => {
+                    Self::collect_assigned_names(b, out);
+                }
+                StmtNode::Match(_, arms) => {
+                    for (_, _, ab) in arms {
+                        Self::collect_assigned_names(ab, out);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Scan statements for explicit free_list/free_map calls and collect the variable names
@@ -5084,6 +5582,7 @@ int main(int argc, char** argv) {{
             ExprNode::UnaryNot(i)
             | ExprNode::UnaryNeg(i)
             | ExprNode::Borrow(i)
+            | ExprNode::MutBorrow(i)
             | ExprNode::Receive(i)
             | ExprNode::FieldAccess(i, _)
             | ExprNode::TryExpr(i)

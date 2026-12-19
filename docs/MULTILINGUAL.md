@@ -206,13 +206,15 @@ Both `ernos` and `epc` compile and link all four languages into one native binar
 
 ## Architecture
 
-- **Single Source of Truth**: [`i18n/languages.json`](../i18n/languages.json) defines all 10 language specifications, disambiguation rules, and prose emission vocabularies (**1,398 rules** total, including localized contract, ghost/lemma, quantifier, totality, and zero-GC ownership phrases: `It requires`, `It guarantees`, `Maintaining`, `Decreasing`, `It always finishes.`, `Ghost`, `Lemma`, `Assert that`, `By`, `Without GC.`, `for every`, `there exists`, `satisfies`).
+- **Single Source of Truth**: [`i18n/languages.json`](../i18n/languages.json) defines all 10 language specifications, disambiguation rules, and prose emission vocabularies (**1,426 rules** total, including localized contract, ghost/lemma, quantifier, totality, zero-GC ownership, exclusive `mut borrow`, dynamic `any <Trait>`, and associated `type` phrases: `It requires`, `It guarantees`, `Maintaining`, `Decreasing`, `It always finishes.`, `Ghost`, `Lemma`, `Assert that`, `By`, `Without GC.`, `for every`, `there exists`, `satisfies`, `mut borrow`, `any`, `type`).
 - **Code Generator**: [`tools/gen_i18n.py`](../tools/gen_i18n.py) generates [`src/i18n_tables.rs`](../src/i18n_tables.rs) (for Rust `ernos`), [`ep_i18n_tables.ep`](../ep_i18n_tables.ep) (for self-hosted `epc` including 10-language emit profiles for `epc to-prose`), and [`ernosplain-syntax/ernosplain.tmLanguage.json`](../ernosplain-syntax/ernosplain.tmLanguage.json) (VS Code grammar), guaranteeing zero drift.
 - **Zero-Overhead English Fast Path**: Standard English `.ep` files bypass normalization in $O(1)$ without touching a single character.
 - **Context-Aware Disambiguation**: Rules are scoped (`stmt`, `infix`, `prefix`, `my_prefix`, `possessive`, `type`, `any`) so single-letter keywords (`y`, `o`, `e`, `a`, `و`, `и`, `в`, `с`, `は`, `を`, `と`, `和`, `或`, `的`) never collide with user variable names, field names after `.`, strings, or comments.
+- **Dual LSP Support**: Both `ernos lsp` and self-hosted `epc --lsp` provide JSON-RPC 2.0 editor diagnostics, hover, and completions.
 - **Verification**: Run the dedicated parity gates at any time (all pass across both `ernos` and self-hosted `epc`):
 
 ```bash
+bash tests/run_full_parity_gate.sh
 bash tests/run_multilingual_gate.sh
 bash tests/run_v2_features_gate.sh
 bash tests/run_contracts_gate.sh

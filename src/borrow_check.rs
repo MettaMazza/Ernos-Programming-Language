@@ -57,24 +57,26 @@ impl LiveBorrow {
 }
 
 /// Collects all variable read/write locations in a function body.
-/// Used to compute "last use" for NLL.
+/// Used to compute "last use" for NLL via statement-position indices.
 struct UseCollector {
-    /// variable_name → set of line numbers where it's used
+    /// variable_name → statement positions where it's used
     uses: HashMap<String, Vec<usize>>,
+    /// Monotonically increasing statement counter (matches BorrowChecker::stmt_pos)
+    pos: usize,
 }
 
 impl UseCollector {
     fn new() -> Self {
-        Self { uses: HashMap::new() }
+        Self { uses: HashMap::new(), pos: 0 }
     }
 
-    fn record_use(&mut self, name: &str, line: usize) {
-        self.uses.entry(name.to_string()).or_default().push(line);
+    fn record_use(&mut self, name: &str, pos: usize) {
+        self.uses.entry(name.to_string()).or_default().push(pos);
     }
 
-    /// Get the last line where a variable is used, or None if never used
+    /// Get the last statement position where a variable is used, or None if never used
     fn last_use_of(&self, name: &str) -> Option<usize> {
-        self.uses.get(name).and_then(|lines| lines.iter().max().copied())
+        self.uses.get(name).and_then(|positions| positions.iter().max().copied())
     }
 
     /// Collect all variable uses from a statement list
@@ -85,9 +87,11 @@ impl UseCollector {
     }
 
     fn collect_stmt(&mut self, stmt: &Stmt) {
+        self.pos += 1;
+        let cur_pos = self.pos;
         match &stmt.node {
             StmtNode::Set(name, expr, _) => {
-                self.record_use(name, stmt.span.line);
+                self.record_use(name, cur_pos);
                 self.collect_expr(expr);
             }
             StmtNode::If(cond, then_body, else_body) => {
@@ -124,33 +128,25 @@ impl UseCollector {
                 self.collect_expr(expr);
                 for (_, bindings, body) in arms {
                     for b in bindings {
-                        self.record_use(b, stmt.span.line);
+                        self.record_use(b, cur_pos);
                     }
                     self.collect_stmts(body);
                 }
             }
             StmtNode::ForEach(loop_var, iterable, body) => {
-                self.record_use(loop_var, stmt.span.line);
+                self.record_use(loop_var, cur_pos);
                 self.collect_expr(iterable);
                 self.collect_stmts(body);
             }
             StmtNode::ExprStmt(expr)
             | StmtNode::MatchGuard(expr)
             | StmtNode::Requires(expr)
-            | StmtNode::Ensures(expr)
             | StmtNode::Invariant(expr)
             | StmtNode::Decreases(expr)
             | StmtNode::Assert(expr) => {
                 self.collect_expr(expr);
             }
-            StmtNode::GhostSet(_, expr, _) => {
-                self.collect_expr(expr);
-            }
-            StmtNode::UseLemma(_, args) => {
-                for a in args {
-                    self.collect_expr(a);
-                }
-            }
+            StmtNode::Ensures(_) | StmtNode::GhostSet(_, _, _) | StmtNode::UseLemma(_, _) => {}
             StmtNode::Break | StmtNode::Continue => {}
         }
     }
@@ -158,7 +154,7 @@ impl UseCollector {
     fn collect_expr(&mut self, expr: &Expr) {
         match &expr.node {
             ExprNode::Identifier(name) => {
-                self.record_use(name, expr.span.line);
+                self.record_use(name, self.pos);
             }
             ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
                 self.collect_expr(l);
@@ -169,7 +165,7 @@ impl UseCollector {
                     self.collect_expr(arg);
                 }
             }
-            ExprNode::Borrow(inner) => {
+            ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
                 self.collect_expr(inner);
             }
             ExprNode::FieldAccess(obj, _) => {
@@ -237,6 +233,14 @@ pub struct BorrowChecker {
     scopes: Vec<BorrowScope>,
     /// Functions that are async
     async_functions: HashSet<String>,
+    /// Function parameter mut-borrow flags (callee -> per-param is_mut_borrow)
+    fn_param_mut_borrows: HashMap<String, Vec<bool>>,
+    /// Function parameter shared-borrow flags (callee -> per-param is_borrow)
+    fn_param_borrows: HashMap<String, Vec<bool>>,
+    /// Bindings currently holding an exclusive mutable borrow
+    mut_borrow_bindings: HashSet<String>,
+    /// Bindings currently holding a shared (immutable) borrow
+    shared_borrow_bindings: HashSet<String>,
     /// Collected diagnostics
     pub diagnostics: Vec<Diagnostic>,
     /// Types that are heap-allocated (need ownership tracking)
@@ -244,6 +248,8 @@ pub struct BorrowChecker {
     heap_types: HashSet<String>,
     /// NLL: pre-computed last-use information for current function
     use_info: UseCollector,
+    /// Monotonically increasing statement counter (matches UseCollector::pos)
+    stmt_pos: usize,
 }
 
 impl BorrowChecker {
@@ -252,9 +258,14 @@ impl BorrowChecker {
             var_states: vec![HashMap::new()],
             scopes: vec![BorrowScope { defined: HashSet::new(), live_borrows: Vec::new() }],
             async_functions: HashSet::new(),
+            fn_param_mut_borrows: HashMap::new(),
+            fn_param_borrows: HashMap::new(),
+            mut_borrow_bindings: HashSet::new(),
+            shared_borrow_bindings: HashSet::new(),
             diagnostics: Vec::new(),
             heap_types: HashSet::new(),
             use_info: UseCollector::new(),
+            stmt_pos: 0,
         }
     }
 
@@ -321,7 +332,7 @@ impl BorrowChecker {
         }
     }
 
-    fn borrow_var(&mut self, name: &str, mutable: bool, span: Span) {
+    fn borrow_var(&mut self, name: &str, borrower: Option<&str>, mutable: bool, span: Span) {
         if let Some(state) = self.get_state(name) {
             match state {
                 VarState::Moved(target) => {
@@ -333,13 +344,13 @@ impl BorrowChecker {
                 }
                 VarState::BorrowedMutable => {
                     // NLL: only conflict if the existing mutable borrow is still active
-                    if self.has_active_mutable_borrow_of(name, span.line) {
+                    if self.has_active_mutable_borrow_of(name, self.stmt_pos) {
                         if mutable {
                             self.diagnostics.push(
                                 Diagnostic::error(format!(
                                     "cannot borrow '{}' as mutable more than once at a time", name
                                 ))
-                                .with_code(ErrorCode::MUTABLE_BORROW_CONFLICT)
+                                .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
                                 .at("", span.line, span.col)
                                 .with_suggestion(
                                     "With NLL, this borrow conflicts because the previous mutable borrow \
@@ -351,24 +362,29 @@ impl BorrowChecker {
                                 Diagnostic::error(format!(
                                     "cannot borrow '{}' as immutable because it is already borrowed as mutable", name
                                 ))
-                                .with_code(ErrorCode::MUTABLE_BORROW_CONFLICT)
+                                .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
                                 .at("", span.line, span.col)
                             );
                         }
                     } else {
                         // NLL: previous mutable borrow has expired — allow this new borrow
-                        self.register_borrow(name, None, mutable, span);
+                        if mutable {
+                            self.set_state(name, VarState::BorrowedMutable);
+                        } else {
+                            self.set_state(name, VarState::BorrowedImmutable(1));
+                        }
+                        self.register_borrow(name, borrower, mutable, span);
                     }
                 }
                 VarState::BorrowedImmutable(count) => {
                     if mutable {
                         // NLL: only conflict if any immutable borrow is still active
-                        if self.has_active_immutable_borrow_of(name, span.line) {
+                        if self.has_active_immutable_borrow_of(name, self.stmt_pos) {
                             self.diagnostics.push(
                                 Diagnostic::error(format!(
                                     "cannot borrow '{}' as mutable because it is already borrowed as immutable", name
                                 ))
-                                .with_code(ErrorCode::MUTABLE_BORROW_CONFLICT)
+                                .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
                                 .at("", span.line, span.col)
                                 .with_suggestion(
                                     "With NLL, borrows expire at their last use. Ensure all immutable borrows \
@@ -377,12 +393,13 @@ impl BorrowChecker {
                             );
                         } else {
                             // NLL: all immutable borrows have expired — allow mutable borrow
-                            self.register_borrow(name, None, mutable, span);
+                            self.set_state(name, VarState::BorrowedMutable);
+                            self.register_borrow(name, borrower, mutable, span);
                         }
                     } else {
                         // Additional immutable borrow — always OK
                         self.set_state(name, VarState::BorrowedImmutable(count + 1));
-                        self.register_borrow(name, None, false, span);
+                        self.register_borrow(name, borrower, false, span);
                     }
                 }
                 VarState::Owned => {
@@ -391,7 +408,7 @@ impl BorrowChecker {
                     } else {
                         self.set_state(name, VarState::BorrowedImmutable(1));
                     }
-                    self.register_borrow(name, None, mutable, span);
+                    self.register_borrow(name, borrower, mutable, span);
                 }
             }
         }
@@ -402,22 +419,32 @@ impl BorrowChecker {
     // ──────────────────────────────────────────
 
     /// Register a new borrow with NLL lifetime information
-    fn register_borrow(&mut self, lender: &str, borrower: Option<&str>, is_mutable: bool, span: Span) {
+    fn register_borrow(&mut self, lender: &str, borrower: Option<&str>, is_mutable: bool, _span: Span) {
+        let cur_pos = self.stmt_pos;
         let borrower_name = borrower
             .map(|b| b.to_string())
-            .unwrap_or_else(|| format!("_borrow_{}_{}", lender, span.line));
-        let last_use = borrower.and_then(|b| self.use_info.last_use_of(b));
+            .unwrap_or_else(|| format!("_borrow_{}_{}", lender, cur_pos));
+        let last_use = match borrower {
+            Some(b) => self.use_info.last_use_of(b),
+            None => Some(cur_pos), // temporary call-argument borrow expires after this statement
+        };
 
         let borrow = LiveBorrow {
             borrower: borrower_name,
             lender: lender.to_string(),
             is_mutable,
-            borrow_line: span.line,
+            borrow_line: cur_pos,
             last_use_line: last_use,
         };
 
         if let Some(scope) = self.scopes.last_mut() {
             scope.live_borrows.push(borrow);
+        }
+    }
+
+    fn expire_borrower(&mut self, borrower: &str) {
+        for scope in self.scopes.iter_mut() {
+            scope.live_borrows.retain(|b| b.borrower != borrower);
         }
     }
 
@@ -460,11 +487,22 @@ impl BorrowChecker {
     // ──────────────────────────────────────────
 
     pub fn check_program(&mut self, program: &Program) {
-        // Collect async function names
+        // Collect async function names and borrow parameter signatures
         for func in &program.functions {
             if func.is_async {
                 self.async_functions.insert(func.name.clone());
             }
+            self.fn_param_borrows.insert(
+                func.name.clone(),
+                func.params.iter().map(|(_, b, _)| *b).collect(),
+            );
+            self.fn_param_mut_borrows.insert(
+                func.name.clone(),
+                func.params
+                    .iter()
+                    .map(|(n, _, _)| func.mut_borrow_params.contains(n))
+                    .collect(),
+            );
         }
 
         for func in &program.functions {
@@ -486,13 +524,21 @@ impl BorrowChecker {
         // NLL Phase 1: pre-collect all variable uses for last-use computation
         self.use_info = UseCollector::new();
         self.use_info.collect_stmts(&func.body);
+        self.stmt_pos = 0;
+        self.mut_borrow_bindings.clear();
+        self.shared_borrow_bindings.clear();
 
         self.push_scope();
 
         // Define parameters
         for (name, is_borrowed, _) in &func.params {
             self.define_var(name);
-            if *is_borrowed {
+            let is_mut = func.mut_borrow_params.contains(name);
+            if is_mut {
+                self.mut_borrow_bindings.insert(name.clone());
+                self.register_borrow(name, Some(name), true, Span::default());
+            } else if *is_borrowed {
+                self.shared_borrow_bindings.insert(name.clone());
                 self.register_borrow(name, Some(name), false, Span::default());
             }
         }
@@ -508,11 +554,22 @@ impl BorrowChecker {
         // NLL Phase 1: pre-collect all variable uses
         self.use_info = UseCollector::new();
         self.use_info.collect_stmts(&md.body);
+        self.stmt_pos = 0;
+        self.mut_borrow_bindings.clear();
+        self.shared_borrow_bindings.clear();
 
         self.push_scope();
         self.define_var("self");
-        for (name, _, _) in &md.params {
+        for (name, is_borrowed, _) in &md.params {
             self.define_var(name);
+            let is_mut = md.mut_borrow_params.contains(name);
+            if is_mut {
+                self.mut_borrow_bindings.insert(name.clone());
+                self.register_borrow(name, Some(name), true, Span::default());
+            } else if *is_borrowed {
+                self.shared_borrow_bindings.insert(name.clone());
+                self.register_borrow(name, Some(name), false, Span::default());
+            }
         }
         for stmt in &md.body {
             self.check_stmt(stmt);
@@ -521,14 +578,45 @@ impl BorrowChecker {
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) {
+        self.stmt_pos += 1;
+        let cur_pos = self.stmt_pos;
         match &stmt.node {
             StmtNode::Set(name, expr, _) => {
-                self.check_expr_reads(expr);
-                self.define_var(name);
-                if let ExprNode::Borrow(inner) = &expr.node {
-                    if let ExprNode::Identifier(lender) = &inner.node {
-                        self.register_borrow(lender, Some(name), false, stmt.span);
+                // Reject mutating a variable that currently has an active borrow (NLL-checked)
+                if self.has_active_mutable_borrow_of(name, cur_pos)
+                    || self.has_active_immutable_borrow_of(name, cur_pos)
+                {
+                    // Avoid false positive when initializing a borrow binding itself or re-binding an expired borrow
+                    if !self.is_borrowed_binding(name) {
+                        self.diagnostics.push(
+                            Diagnostic::error(format!(
+                                "cannot assign to '{}' because it is currently borrowed",
+                                name
+                            ))
+                            .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
+                            .at("", stmt.span.line, stmt.span.col)
+                            .with_suggestion("Wait until the active borrow's last use before modifying this variable."),
+                        );
                     }
+                }
+                self.check_expr_reads(expr);
+                self.expire_borrower(name);
+                self.define_var(name);
+                if let ExprNode::MutBorrow(inner) = &expr.node {
+                    if let ExprNode::Identifier(lender) = &inner.node {
+                        self.borrow_var(lender, Some(name), true, stmt.span);
+                        self.mut_borrow_bindings.insert(name.clone());
+                        self.shared_borrow_bindings.remove(name);
+                    }
+                } else if let ExprNode::Borrow(inner) = &expr.node {
+                    if let ExprNode::Identifier(lender) = &inner.node {
+                        self.borrow_var(lender, Some(name), false, stmt.span);
+                        self.shared_borrow_bindings.insert(name.clone());
+                        self.mut_borrow_bindings.remove(name);
+                    }
+                } else {
+                    self.mut_borrow_bindings.remove(name);
+                    self.shared_borrow_bindings.remove(name);
                 }
             }
 
@@ -563,7 +651,7 @@ impl BorrowChecker {
                 // Send/Sync check: spawned functions must receive owned data
                 for arg in args {
                     let borrowed_name = match &arg.node {
-                        ExprNode::Borrow(inner) => {
+                        ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
                             if let ExprNode::Identifier(name) = &inner.node { Some(name.clone()) } else { None }
                         }
                         ExprNode::Identifier(name) if self.is_borrowed_binding(name) => Some(name.clone()),
@@ -587,7 +675,7 @@ impl BorrowChecker {
             StmtNode::Send(chan, val) => {
                 self.check_expr_reads(chan);
                 let borrowed_name = match &val.node {
-                    ExprNode::Borrow(inner) => {
+                    ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
                         if let ExprNode::Identifier(name) = &inner.node { Some(name.clone()) } else { None }
                     }
                     ExprNode::Identifier(name) if self.is_borrowed_binding(name) => Some(name.clone()),
@@ -608,6 +696,30 @@ impl BorrowChecker {
             }
 
             StmtNode::FieldSet(obj, _, val) => {
+                if let ExprNode::Identifier(name) = &obj.node {
+                    if self.shared_borrow_bindings.contains(name) && !self.mut_borrow_bindings.contains(name) {
+                        self.diagnostics.push(
+                            Diagnostic::error(format!(
+                                "cannot mutate field of '{}' through a shared immutable borrow — use `mut borrow` instead",
+                                name
+                            ))
+                            .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
+                            .at("", stmt.span.line, stmt.span.col)
+                            .with_suggestion(format!("Change the binding/parameter to `mut borrow {}`.", name)),
+                        );
+                    } else if self.has_active_mutable_borrow_of(name, cur_pos)
+                        || self.has_active_immutable_borrow_of(name, cur_pos)
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error(format!(
+                                "cannot mutate field of '{}' while it is borrowed",
+                                name
+                            ))
+                            .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
+                            .at("", stmt.span.line, stmt.span.col),
+                        );
+                    }
+                }
                 self.check_expr_reads(obj);
                 self.check_expr_reads(val);
             }
@@ -675,16 +787,115 @@ impl BorrowChecker {
             }
 
             ExprNode::Call(func_name, args) => {
-                for (_i, arg) in args.iter().enumerate() {
-                    if let ExprNode::Borrow(inner) = &arg.node {
-                        // This is a borrow — register it
-                        if let ExprNode::Identifier(name) = &inner.node {
-                            self.borrow_var(name, false, arg.span);
+                // Check mutating builtins against shared immutable borrows
+                if matches!(
+                    func_name.as_str(),
+                    "append_list" | "set_list" | "pop_list" | "remove_list" | "map_insert" | "map_delete"
+                ) {
+                    if let Some(first) = args.first() {
+                        if let ExprNode::Identifier(target) = &first.node {
+                            if self.shared_borrow_bindings.contains(target)
+                                && !self.mut_borrow_bindings.contains(target)
+                            {
+                                self.diagnostics.push(
+                                    Diagnostic::error(format!(
+                                        "cannot mutate '{}' via '{}' through a shared immutable borrow — use `mut borrow` instead",
+                                        target, func_name
+                                    ))
+                                    .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
+                                    .at("", expr.span.line, expr.span.col)
+                                    .with_suggestion(format!("Use `mut borrow {}` to grant exclusive mutable access.", target)),
+                                );
+                            }
                         }
-                    } else if let ExprNode::Identifier(_name) = &arg.node {
-                        // Non-borrowed argument to a function — this is a potential move
-                        // For simplicity, we only track moves of heap-allocated types
-                        // Currently we don't move on function calls (ErnosPlain copies long long)
+                    }
+                }
+
+                // Check same-call exclusive aliasing (e.g., `swap(mut borrow x and mut borrow x)` or `f(borrow x and mut borrow x)`)
+                let mut seen_shared: HashSet<String> = HashSet::new();
+                let mut seen_mut: HashSet<String> = HashSet::new();
+                let callee_muts = self.fn_param_mut_borrows.get(func_name).cloned();
+                let callee_borrows = self.fn_param_borrows.get(func_name).cloned();
+                for (i, arg) in args.iter().enumerate() {
+                    let param_is_mut = callee_muts.as_ref().and_then(|v| v.get(i).copied()).unwrap_or(false);
+                    let param_is_borrow = callee_borrows.as_ref().and_then(|v| v.get(i).copied()).unwrap_or(false);
+                    match &arg.node {
+                        ExprNode::MutBorrow(inner) => {
+                            if let ExprNode::Identifier(name) = &inner.node {
+                                if seen_mut.contains(name) || seen_shared.contains(name) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(format!(
+                                            "cannot pass aliasing mutable borrow of '{}' to '{}'",
+                                            name, func_name
+                                        ))
+                                        .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
+                                        .at("", arg.span.line, arg.span.col),
+                                    );
+                                } else {
+                                    seen_mut.insert(name.clone());
+                                    self.borrow_var(name, None, true, arg.span);
+                                }
+                            }
+                        }
+                        ExprNode::Borrow(inner) => {
+                            if let ExprNode::Identifier(name) = &inner.node {
+                                if seen_mut.contains(name) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(format!(
+                                            "cannot borrow '{}' as immutable while already mutably borrowed in call to '{}'",
+                                            name, func_name
+                                        ))
+                                        .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
+                                        .at("", arg.span.line, arg.span.col),
+                                    );
+                                } else {
+                                    seen_shared.insert(name.clone());
+                                    self.borrow_var(name, None, false, arg.span);
+                                }
+                            }
+                        }
+                        ExprNode::Identifier(name) if param_is_mut => {
+                            if self.shared_borrow_bindings.contains(name)
+                                && !self.mut_borrow_bindings.contains(name)
+                            {
+                                self.diagnostics.push(
+                                    Diagnostic::error(format!(
+                                        "cannot pass immutable borrow '{}' to `mut borrow` parameter of '{}'",
+                                        name, func_name
+                                    ))
+                                    .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
+                                    .at("", arg.span.line, arg.span.col),
+                                );
+                            } else if seen_mut.contains(name) || seen_shared.contains(name) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(format!(
+                                        "cannot pass aliasing mutable borrow of '{}' to '{}'",
+                                        name, func_name
+                                    ))
+                                    .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
+                                    .at("", arg.span.line, arg.span.col),
+                                );
+                            } else {
+                                seen_mut.insert(name.clone());
+                                self.borrow_var(name, None, true, arg.span);
+                            }
+                        }
+                        ExprNode::Identifier(name) if param_is_borrow => {
+                            if seen_mut.contains(name) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(format!(
+                                        "cannot borrow '{}' as immutable while already mutably borrowed in call to '{}'",
+                                        name, func_name
+                                    ))
+                                    .with_code(ErrorCode::EXCLUSIVE_MUT_BORROW)
+                                    .at("", arg.span.line, arg.span.col),
+                                );
+                            } else {
+                                seen_shared.insert(name.clone());
+                                self.borrow_var(name, None, false, arg.span);
+                            }
+                        }
+                        _ => {}
                     }
                     self.check_expr_reads(arg);
                 }
@@ -693,7 +904,7 @@ impl BorrowChecker {
                 if self.async_functions.contains(func_name) {
                     for arg in args {
                         let borrowed_name = match &arg.node {
-                            ExprNode::Borrow(inner) => {
+                            ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
                                 if let ExprNode::Identifier(name) = &inner.node { Some(name.clone()) } else { None }
                             }
                             ExprNode::Identifier(name) if self.is_borrowed_binding(name) => Some(name.clone()),
@@ -714,7 +925,7 @@ impl BorrowChecker {
                 }
             }
 
-            ExprNode::Borrow(inner) => {
+            ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
                 self.check_expr_reads(inner);
             }
 
@@ -902,5 +1113,74 @@ mod tests {
         assert!(collector.uses.contains_key("x"), "x should have recorded uses");
         // y should have uses
         assert!(collector.uses.contains_key("y"), "y should have recorded uses");
+    }
+
+    #[test]
+    fn test_exclusive_mut_borrow_and_aliasing_e0037() {
+        // 1. Valid mutation through `mut borrow` + NLL sequential re-borrow
+        let ok = check_source(
+            "define push_one with mut borrow xs as List:\n    append_list(xs and 99)\n    return 0\n\ndefine main:\n    set xs to [1, 2]\n    set r1 to mut borrow xs\n    append_list(r1 and 3)\n    push_one(mut borrow xs)\n    display length_list(xs)\n    return 0"
+        );
+        assert!(ok.is_empty(), "Valid exclusive mut borrow with NLL should pass, got: {:?}", ok);
+
+        // 2. Simultaneous double `mut borrow` -> E0037
+        let dbl_mut = check_source(
+            "define main:\n    set xs to [1, 2]\n    set r1 to mut borrow xs\n    set r2 to mut borrow xs\n    display length_list(r1)\n    display length_list(r2)\n    return 0"
+        );
+        assert!(
+            dbl_mut.iter().any(|e| e.code.as_deref() == Some(ErrorCode::EXCLUSIVE_MUT_BORROW)),
+            "Expected E0037 for double mut borrow, got: {:?}",
+            dbl_mut
+        );
+
+        // 3. Simultaneous shared `borrow` + `mut borrow` -> E0037
+        let shared_mut = check_source(
+            "define main:\n    set xs to [1, 2]\n    set r1 to borrow xs\n    set r2 to mut borrow xs\n    display length_list(r1)\n    display length_list(r2)\n    return 0"
+        );
+        assert!(
+            shared_mut.iter().any(|e| e.code.as_deref() == Some(ErrorCode::EXCLUSIVE_MUT_BORROW)),
+            "Expected E0037 for shared + mut borrow conflict, got: {:?}",
+            shared_mut
+        );
+
+        // 4. Same-call aliasing `f(mut borrow xs and mut borrow xs)` -> E0037
+        let call_alias = check_source(
+            "define alias_two with mut borrow a as List and mut borrow b as List:\n    return 0\n\ndefine main:\n    set xs to [1, 2]\n    alias_two(mut borrow xs and mut borrow xs)\n    return 0"
+        );
+        assert!(
+            call_alias.iter().any(|e| e.code.as_deref() == Some(ErrorCode::EXCLUSIVE_MUT_BORROW)),
+            "Expected E0037 for same-call mut borrow aliasing, got: {:?}",
+            call_alias
+        );
+
+        // 5. Mutating through shared immutable `borrow` -> E0037
+        let mut_via_shared = check_source(
+            "define bad_push with borrow xs as List:\n    append_list(xs and 1)\n    return 0"
+        );
+        assert!(
+            mut_via_shared.iter().any(|e| e.code.as_deref() == Some(ErrorCode::EXCLUSIVE_MUT_BORROW)),
+            "Expected E0037 for mutating through shared borrow, got: {:?}",
+            mut_via_shared
+        );
+
+        // 6. NLL: modifying lender AFTER borrow's last use is allowed
+        let nll_modify_after = check_source(
+            "define use_ref with borrow x:\n    return length_list(x)\n\ndefine main:\n    set a to [10, 20, 30]\n    set r to borrow a\n    set ok to use_ref(r)\n    set a to [99]\n    display length_list(a)\n    return 0"
+        );
+        assert!(
+            nll_modify_after.is_empty(),
+            "NLL should allow reassigning lender after borrow's last use, got: {:?}",
+            nll_modify_after
+        );
+
+        // 7. NLL: modifying lender BEFORE borrow's last use is rejected -> E0037
+        let nll_modify_during = check_source(
+            "define use_ref with borrow x:\n    return length_list(x)\n\ndefine main:\n    set a to [10, 20, 30]\n    set r to borrow a\n    set a to [99]\n    set ok to use_ref(r)\n    return 0"
+        );
+        assert!(
+            nll_modify_during.iter().any(|e| e.code.as_deref() == Some(ErrorCode::EXCLUSIVE_MUT_BORROW)),
+            "Expected E0037 when modifying lender while borrow is still live, got: {:?}",
+            nll_modify_during
+        );
     }
 }

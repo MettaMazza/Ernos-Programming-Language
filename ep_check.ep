@@ -74,7 +74,7 @@ define check_expr with expr and errs and in_spawn_arg and bvars:
             if ck_list_has(bvars and get_list(expr and 1)) == 1:
                 set ok to append_list(errs and "Send safety (E0036): a borrowed reference is not Send and cannot be sent to a spawned thread")
         return 0
-    if t == 20: # NODE_BORROW
+    if t == 20 || t == 58: # NODE_BORROW / NODE_MUT_BORROW
         if in_spawn_arg == 1:
             set ok to append_list(errs and "Send safety (E0036): a borrowed reference is not Send and cannot be sent to a spawned thread")
         return check_expr(get_list(expr and 1) and errs and 0 and bvars)
@@ -190,7 +190,7 @@ define check_foreach_mut_expr with expr and target and errs:
         set ok1 to check_foreach_mut_expr(get_list(expr and 1) and target and errs)
         set ok2 to check_foreach_mut_expr(get_list(expr and 3) and target and errs)
         return 0
-    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43:
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 58:
         return check_foreach_mut_expr(get_list(expr and 1) and target and errs)
     return 0
 
@@ -239,7 +239,7 @@ define check_stmts with stmts and errs and bvars:
             set is_b to 0
             if rhs != 0:
                 set rt to get_list(rhs and 0)
-                if rt == 20:
+                if rt == 20 || rt == 58:
                     set is_b to 1
                 if rt == 3:
                     if ck_list_has(bvars and get_list(rhs and 1)) == 1:
@@ -300,7 +300,7 @@ define check_function_parts with params and body and errs:
         set pname to string_concat(get_list(pnode and 0) and "")
         if pname equals "channel":
             set ok to append_list(errs and "cannot use the reserved keyword 'channel' as a parameter name")
-        if get_list(pnode and 1) == 1:
+        if get_list(pnode and 1) == 1 || get_list(pnode and 1) == 2:
             set okb to append_list(bvars and pname)
         set pi to pi + 1
     set okb2 to check_stmts(body and errs and bvars)
@@ -334,6 +334,8 @@ define en_arg_type with arg and vk and vo and var_k and var_v and fn_rk and fn_r
         return "Bool"
     if t == 35:
         return "List"
+    if t == 20 || t == 58: # NODE_BORROW / NODE_MUT_BORROW — auto-deref inner type
+        return en_arg_type(get_list(arg and 1) and vk and vo and var_k and var_v and fn_rk and fn_rv)
     if t == 43: # NODE_UNARY_NEG
         return en_arg_type(get_list(arg and 1) and vk and vo and var_k and var_v and fn_rk and fn_rv)
     if t == 3: # NODE_IDENT
@@ -422,10 +424,14 @@ define en_type_conflict with dt and arg and vk and vo and var_k and var_v and fn
     set dts to string_concat(dt and "")
     if string_length(dts) == 0:
         return 0
+    if string_length(dts) > 4 && substring(dts and 0 and 4) equals "any:":
+        return 0
     if ck_is_type_param(dts and tp_map) == 1:
         return 0
     set at to string_concat(en_arg_type(arg and vk and vo and var_k and var_v and fn_rk and fn_rv) and "")
     if string_length(at) == 0:
+        return 0
+    if string_length(at) > 4 && substring(at and 0 and 4) equals "any:":
         return 0
     if ck_is_type_param(at and tp_map) == 1:
         return 0
@@ -433,6 +439,10 @@ define en_type_conflict with dt and arg and vk and vo and var_k and var_v and fn
         return 0
     # Generic return/param check: e.g. declared `Option<Int>` vs `Some with "bad"`
     set dt_base to ck_base_type_name(dts)
+    if dt_base equals "List" && (at equals "List" || ck_base_type_name(at) equals "List"):
+        return 0
+    if dt_base equals "Map" && (at equals "Map" || ck_base_type_name(at) equals "Map"):
+        return 0
     set dt_arg0 to ck_first_generic_arg(dts)
     if string_length(dt_arg0) > 0 && get_list(arg and 0) == 26: # ENUM_CREATE
         set ev_owner to ck_base_type_name(at)
@@ -596,7 +606,7 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
             set okmv to en_check_expr(get_list(pair and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
             set mi to mi + 1
         return 0
-    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50:
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50 || t == 58:
         return en_check_expr(get_list(expr and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
     return 0
 
@@ -623,6 +633,10 @@ define en_check_stmts with stmts and errs and vk and vo and vf and fk and fp and
             set rhs to get_list(stmt and 2)
             set ok to en_check_expr(rhs and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
             set rhs_t to en_arg_type(rhs and vk and vo and var_k and var_v and fn_rk and fn_rv)
+            if length_list(stmt) > 3:
+                set decl_t to string_concat(get_list(stmt and 3) and "")
+                if string_length(decl_t) > 0:
+                    set rhs_t to decl_t
             set okp to ck_map_put(var_k and var_v and get_list(stmt and 1) and rhs_t)
         if t == 8: # RETURN — concrete type mismatch is a hard error (literal 0 exempt)
             if en_type_conflict(drt and get_list(stmt and 1) and vk and vo and var_k and var_v and fn_rk and fn_rv and 1 and tp_map) == 1:
@@ -950,6 +964,9 @@ define check_program with program:
                 set okim to check_function_parts(get_list(imf and 2) and get_list(imf and 3) and errs)
                 set imi to imi + 1
             set tii to tii + 1
+
+    set ok_mb to ck_check_mut_borrows(program and errs)
+    set ok_at to ck_check_trait_assoc_types(program and errs)
 
     set e_len to length_list(errs)
     if e_len == 0:
@@ -1336,12 +1353,26 @@ define cv_eval_iv with env and expr:
                 if hi < 0:
                     set ok3 to set_list(r and 4 and 1)
         if op == 3: # *
+            set lexpr to get_list(expr and 1)
+            set rexpr to get_list(expr and 3)
+            # Non-linear square tightening: `x * x >= 0` (and `>= 1` if `x != 0`)
+            if cv_fmt_expr(lexpr) equals cv_fmt_expr(rexpr):
+                set ok1 to set_list(r and 0 and 1)
+                set ok2 to set_list(r and 1 and 0)
+                if get_list(a and 4) == 1:
+                    set ok2b to set_list(r and 1 and 1)
+                    set ok3b to set_list(r and 4 and 1)
             if get_list(a and 0) == 1 && get_list(b and 0) == 1 && get_list(a and 1) >= 0 && get_list(b and 1) >= 0:
                 set lo to get_list(a and 1) * get_list(b and 1)
                 set ok1 to set_list(r and 0 and 1)
                 set ok2 to set_list(r and 1 and lo)
                 if lo > 0:
                     set ok3 to set_list(r and 4 and 1)
+            if get_list(a and 2) == 1 && get_list(b and 2) == 1 && get_list(a and 3) < 0 && get_list(b and 3) < 0:
+                set lo_nn to get_list(a and 3) * get_list(b and 3)
+                set ok1n to set_list(r and 0 and 1)
+                set ok2n to set_list(r and 1 and lo_nn)
+                set ok3n to set_list(r and 4 and 1)
             if get_list(a and 2) == 1 && get_list(b and 2) == 1 && get_list(a and 0) == 1 && get_list(b and 0) == 1 && get_list(a and 1) >= 0 && get_list(b and 1) >= 0:
                 set hi to get_list(a and 3) * get_list(b and 3)
                 set ok1 to set_list(r and 2 and 1)
@@ -1643,6 +1674,24 @@ define cv_check_cond with env and cond and ret_expr:
                         if delta != 0:
                             return 1
                         return 2
+        # Non-linear integer arithmetic (NIA): monotonicity `a <= b && c >= 0 => a * c <= b * c`
+        if get_list(l and 0) == 4 && get_list(l and 2) == 3 && get_list(r and 0) == 4 && get_list(r and 2) == 3:
+            set ll to get_list(l and 1)
+            set lr to get_list(l and 3)
+            set rl to get_list(r and 1)
+            set rr to get_list(r and 3)
+            if cv_fmt_expr(lr) equals cv_fmt_expr(rr):
+                set civ to cv_eval_iv(env and lr) + 0
+                if get_list(civ and 0) == 1 && get_list(civ and 1) >= 0:
+                    if op == 5 || op == 6: # <= or >=
+                        set subc to make_node_comp(ll and op and rl) + 0
+                        if cv_check_cond(env and subc and 0) == 1:
+                            return 1
+                if get_list(civ and 0) == 1 && get_list(civ and 1) > 0:
+                    if op == 1 || op == 2: # < or >
+                        set subc to make_node_comp(ll and op and rl) + 0
+                        if cv_check_cond(env and subc and 0) == 1:
+                            return 1
         # Check `var < length_list(xs)`
         if op == 1 && get_list(l and 0) == 3:
             set ln to cv_len_arg_ident(r)
@@ -1727,7 +1776,274 @@ define cv_push_hole with holes and fn_name and line and hint and exp_type and lo
     set ok6 to append_list(holes and item)
     return 0
 
-# Stats: [0:fns, 1:proven, 2:runtime, 3:bounds_elided, 4:div_elided, 5:contracts_elided]
+# Global verification context flags for self-hosted epc (set before ep_verify_contracts_ext)
+define cv_make_vopts with check_ovf and no_ax and no_cache and emit_pf and chk_pf and emit_smt and smt_mode:
+    set v to create_list() + 0
+    set ok0 to append_list(v and check_ovf)
+    set ok1 to append_list(v and no_ax)
+    set ok2 to append_list(v and no_cache)
+    set ok3 to append_list(v and emit_pf)
+    set ok4 to append_list(v and chk_pf)
+    set ok5 to append_list(v and emit_smt)
+    set ok6 to append_list(v and smt_mode)
+    set ok7 to append_list(v and (create_list() + 0)) # certs
+    set ok8 to append_list(v and (create_list() + 0)) # smt_queries
+    return v
+
+# Collect direct callees from a list of statements (for Tarjan SCC mutual recursion detection)
+define cv_collect_calls_expr with expr and out_callees:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 6:
+        set cn to string_concat(get_list(expr and 1) and "")
+        if ck_list_has(out_callees and cn) == 0:
+            set ok to append_list(out_callees and cn)
+        set cargs to get_list(expr and 2)
+        set i to 0
+        repeat while i < length_list(cargs):
+            set oka to cv_collect_calls_expr(get_list(cargs and i) and out_callees)
+            set i to i + 1
+        return 0
+    if t == 4 || t == 5 || t == 14:
+        set ok1 to cv_collect_calls_expr(get_list(expr and 1) and out_callees)
+        set ok2 to cv_collect_calls_expr(get_list(expr and 3) and out_callees)
+        return 0
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50 || t == 58:
+        return cv_collect_calls_expr(get_list(expr and 1) and out_callees)
+    if t == 35:
+        set elems to get_list(expr and 1)
+        set i to 0
+        repeat while i < length_list(elems):
+            set oka to cv_collect_calls_expr(get_list(elems and i) and out_callees)
+            set i to i + 1
+    return 0
+
+define cv_collect_calls_stmts with stmts and out_callees:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set s to get_list(stmts and i)
+        set st to get_list(s and 0)
+        if st == 7:
+            set ok to cv_collect_calls_expr(get_list(s and 2) and out_callees)
+        if st == 8 || st == 9 || st == 36:
+            set ok to cv_collect_calls_expr(get_list(s and 1) and out_callees)
+        if st == 10:
+            set ok to cv_collect_calls_expr(get_list(s and 1) and out_callees)
+            set ok1 to cv_collect_calls_stmts(get_list(s and 2) and out_callees)
+            if get_list(s and 3) != 0:
+                set ok2 to cv_collect_calls_stmts(get_list(s and 3) and out_callees)
+        if st == 11:
+            set ok to cv_collect_calls_expr(get_list(s and 1) and out_callees)
+            set ok1 to cv_collect_calls_stmts(get_list(s and 2) and out_callees)
+        if st == 28:
+            set ok to cv_collect_calls_expr(get_list(s and 2) and out_callees)
+            set ok1 to cv_collect_calls_stmts(get_list(s and 3) and out_callees)
+        if st == 27:
+            set ok to cv_collect_calls_expr(get_list(s and 1) and out_callees)
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set ok2 to cv_collect_calls_stmts(get_list(get_list(arms and ai) and 2) and out_callees)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+# Tarjan Strongly Connected Components (SCC) over function call graph.
+# Marks every function participating in a self-cycle or mutual recursion cycle (`in_cycle_map`).
+define cv_tarjan_dfs with u and adj and idx_arr and low_arr and on_stk and stk and timer_box and in_cycle:
+    set cur_t to get_list(timer_box and 0)
+    set ok1 to set_list(idx_arr and u and cur_t)
+    set ok2 to set_list(low_arr and u and cur_t)
+    set ok3 to set_list(timer_box and 0 and cur_t + 1)
+    set ok4 to append_list(stk and u)
+    set ok5 to set_list(on_stk and u and 1)
+
+    set nbrs to get_list(adj and u)
+    set ni to 0
+    repeat while ni < length_list(nbrs):
+        set v to get_list(nbrs and ni)
+        if v == u:
+            set okc to set_list(in_cycle and u and 1)
+        if get_list(idx_arr and v) == (0 - 1):
+            set okr to cv_tarjan_dfs(v and adj and idx_arr and low_arr and on_stk and stk and timer_box and in_cycle)
+            if get_list(low_arr and v) < get_list(low_arr and u):
+                set okl to set_list(low_arr and u and get_list(low_arr and v))
+        else:
+            if get_list(on_stk and v) == 1 && get_list(idx_arr and v) < get_list(low_arr and u):
+                set okl to set_list(low_arr and u and get_list(idx_arr and v))
+        set ni to ni + 1
+
+    if get_list(low_arr and u) == get_list(idx_arr and u):
+        set comp to create_list()
+        set popping to 1
+        repeat while popping == 1 && length_list(stk) > 0:
+            set w to pop_list(stk)
+            set oko to set_list(on_stk and w and 0)
+            set okp to append_list(comp and w)
+            if w == u:
+                set popping to 0
+        if length_list(comp) > 1:
+            set ci to 0
+            repeat while ci < length_list(comp):
+                set okcy to set_list(in_cycle and get_list(comp and ci) and 1)
+                set ci to ci + 1
+    return 0
+
+define cv_find_cyclic_fns with funcs:
+    set n to length_list(funcs)
+    set name_to_idx to create_map()
+    set fi to 0
+    repeat while fi < n:
+        set fn to get_list(funcs and fi)
+        set fname to string_concat(get_list(fn and 1) and "")
+        set okm to map_insert(name_to_idx and fname and fi + 1)
+        set fi to fi + 1
+    set adj to create_list() + 0
+    set idx_arr to create_list() + 0
+    set low_arr to create_list() + 0
+    set on_stk to create_list() + 0
+    set in_cycle to create_list() + 0
+    set i to 0
+    repeat while i < n:
+        set fn to get_list(funcs and i)
+        set callees to create_list()
+        set okc to cv_collect_calls_stmts(get_list(fn and 3) and callees)
+        set nbrs to create_list() + 0
+        set ci to 0
+        repeat while ci < length_list(callees):
+            set cid to map_get_val(name_to_idx and get_list(callees and ci))
+            if cid > 0:
+                set okn to append_list(nbrs and cid - 1)
+            set ci to ci + 1
+        set ok0 to append_list(adj and nbrs)
+        set ok1 to append_list(idx_arr and (0 - 1))
+        set ok2 to append_list(low_arr and 0)
+        set ok3 to append_list(on_stk and 0)
+        set ok4 to append_list(in_cycle and 0)
+        set i to i + 1
+    set stk to create_list() + 0
+    set timer_box to create_list() + 0
+    set okt to append_list(timer_box and 0)
+    set u to 0
+    repeat while u < n:
+        if get_list(idx_arr and u) == (0 - 1):
+            set okd to cv_tarjan_dfs(u and adj and idx_arr and low_arr and on_stk and stk and timer_box and in_cycle)
+        set u to u + 1
+    return in_cycle
+
+# Mutable list framing update on `append_list`, `pop_list`, `set_list`
+define cv_apply_list_framing with env and callee and cargs and fn_name and vopts:
+    if length_list(cargs) < 1:
+        return 0
+    set a0 to get_list(cargs and 0)
+    if get_list(a0 and 0) != 3:
+        return 0
+    set lname to string_concat(get_list(a0 and 1) and "")
+    set lkey to string_concat("__len__" and lname)
+    if "append_list" equals callee && length_list(cargs) >= 2:
+        set val_e to get_list(cargs and 1)
+        set cur_iv to cv_eval_iv(env and (make_node_ident(lkey) + 0)) + 0
+        set oki to cv_invalidate(env and lkey)
+        if get_list(cur_iv and 0) == 1:
+            set okm to cv_set_min(env and lkey and get_list(cur_iv and 1) + 1)
+        else:
+            set okm to cv_set_min(env and lkey and 1)
+        if get_list(cur_iv and 2) == 1:
+            set okx to cv_set_max(env and lkey and get_list(cur_iv and 3) + 1)
+        # Preserve `forall` quantifiers on `lname` if `val_e` satisfies the body!
+        set qfs to get_list(env and 9)
+        set kept to create_list() + 0
+        set qi to 0
+        repeat while qi < length_list(qfs):
+            set qf to get_list(qfs and qi)
+            set same_lst to 0
+            if get_list(qf and 2) == 1 && get_list(get_list(qf and 3) and 0) == 3:
+                if lname equals string_concat(get_list(get_list(qf and 3) and 1) and ""):
+                    set same_lst to 1
+            if same_lst == 0:
+                set okk to append_list(kept and qf)
+            else:
+                set mp to create_list() + 0
+                set ma to create_list() + 0
+                set okp to append_list(mp and get_list(qf and 1))
+                set oka to append_list(ma and val_e)
+                set inst to cv_subst_expr(get_list(qf and 5) and mp and ma) + 0
+                if cv_check_cond(env and inst and 0) == 1:
+                    set okk to append_list(kept and qf)
+                    if vopts != 0:
+                        set okc to append_list(get_list(vopts and 7) and ep_pk_make_cert("frame" and fn_name and string_concat("append_list preserves forall on " and lname) and "frame_preservation" and 0))
+            set qi to qi + 1
+        set okq to set_list(env and 9 and kept)
+        return 0
+    if "pop_list" equals callee:
+        set cur_iv to cv_eval_iv(env and (make_node_ident(lkey) + 0)) + 0
+        set oki to cv_invalidate(env and lkey)
+        if get_list(cur_iv and 0) == 1 && get_list(cur_iv and 1) > 0:
+            set okm to cv_set_min(env and lkey and get_list(cur_iv and 1) - 1)
+        else:
+            set okm to cv_set_min(env and lkey and 0)
+        if get_list(cur_iv and 2) == 1 && get_list(cur_iv and 3) > 0:
+            set okx to cv_set_max(env and lkey and get_list(cur_iv and 3) - 1)
+        return 0
+    if "set_list" equals callee && length_list(cargs) >= 3:
+        set val_e to get_list(cargs and 2)
+        set qfs to get_list(env and 9)
+        set kept to create_list() + 0
+        set qi to 0
+        repeat while qi < length_list(qfs):
+            set qf to get_list(qfs and qi)
+            set same_lst to 0
+            if get_list(qf and 2) == 1 && get_list(get_list(qf and 3) and 0) == 3:
+                if lname equals string_concat(get_list(get_list(qf and 3) and 1) and ""):
+                    set same_lst to 1
+            if same_lst == 0:
+                set okk to append_list(kept and qf)
+            else:
+                set mp to create_list() + 0
+                set ma to create_list() + 0
+                set okp to append_list(mp and get_list(qf and 1))
+                set oka to append_list(ma and val_e)
+                set inst to cv_subst_expr(get_list(qf and 5) and mp and ma) + 0
+                if cv_check_cond(env and inst and 0) == 1:
+                    set okk to append_list(kept and qf)
+                    if vopts != 0:
+                        set okc to append_list(get_list(vopts and 7) and ep_pk_make_cert("frame" and fn_name and string_concat("set_list preserves forall on " and lname) and "frame_preservation" and 0))
+            set qi to qi + 1
+        set okq to set_list(env and 9 and kept)
+    return 0
+
+# Compute SHA-256 fingerprint for incremental verification cache (`.ernos_cache/verify/`)
+define cv_fn_fingerprint with fn and c_keys and c_vals:
+    set sb to create_list()
+    set fname to string_concat(get_list(fn and 1) and "")
+    set d to append_list(sb and "v2|fn:")
+    set d to append_list(sb and fname)
+    set d to append_list(sb and "|len:")
+    set fbody to get_list(fn and 3)
+    set d to append_list(sb and int_to_string(length_list(fbody)))
+    set bi to 0
+    repeat while bi < length_list(fbody):
+        set s to get_list(fbody and bi)
+        set st to get_list(s and 0)
+        set d to append_list(sb and "|s")
+        set d to append_list(sb and int_to_string(st))
+        if st == 46 || st == 47 || st == 48 || st == 49 || st == 53:
+            set d to append_list(sb and ":")
+            set d to append_list(sb and cv_fmt_expr(get_list(s and 1)))
+        if st == 7:
+            set d to append_list(sb and ":")
+            set d to append_list(sb and string_concat(get_list(s and 1) and ""))
+            set d to append_list(sb and "=")
+            set d to append_list(sb and cv_fmt_expr(get_list(s and 2)))
+        if st == 8:
+            set d to append_list(sb and ":")
+            set d to append_list(sb and cv_fmt_expr(get_list(s and 1)))
+        set bi to bi + 1
+    set raw to cv_join_chunks(sb)
+    return ep_sha256(raw)
+
+# Stats: [0:fns, 1:proven, 2:runtime, 3:bounds_elided, 4:div_elided, 5:contracts_elided, 6:cache_hits]
 define cv_inc_stat with stats and idx:
     set ok to set_list(stats and idx and get_list(stats and idx) + 1)
     return 0
@@ -1752,23 +2068,68 @@ define cv_verify_expr with fn_name and is_total and strict and expr and env and 
         set r to get_list(expr and 3)
         set ok1 to cv_verify_expr(fn_name and is_total and strict and l and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
         set ok2 to cv_verify_expr(fn_name and is_total and strict and r and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+        set vopts to 0
+        if length_list(stats) > 7:
+            set vopts to get_list(stats and 7)
+        # Signed 64-bit overflow verification when --check-overflow is active
+        if vopts != 0 && get_list(vopts and 0) == 1 && (op == 1 || op == 2 || op == 3):
+            set aiv to cv_eval_iv(env and l) + 0
+            set biv to cv_eval_iv(env and r) + 0
+            if get_list(aiv and 0) == 1 && get_list(aiv and 2) == 1 && get_list(biv and 0) == 1 && get_list(biv and 2) == 1:
+                set ovd to create_list() + 0
+                set ok0 to append_list(ovd and op)
+                set ok1o to append_list(ovd and get_list(aiv and 1))
+                set ok2o to append_list(ovd and get_list(aiv and 3))
+                set ok3o to append_list(ovd and get_list(biv and 1))
+                set ok4o to append_list(ovd and get_list(biv and 3))
+                if ep_pk_check_no_overflow64(ovd) == 1:
+                    set okp to cv_inc_stat(stats and 1)
+                    set okct to append_list(get_list(vopts and 7) and ep_pk_make_cert("no_overflow_64" and fn_name and string_concat("no i64 overflow: " and cv_fmt_expr(expr)) and "no_overflow_64" and ovd))
+                    if length_list(expr) == 4:
+                        set oka to append_list(expr and 2)
+                    else:
+                        set oka to set_list(expr and 4 and 2)
+                else:
+                    if get_list(aiv and 1) == get_list(aiv and 3) && get_list(biv and 1) == get_list(biv and 3):
+                        set oke to cv_push_err(errs and "E0057" and fn_name and 1 and string_concat("Guaranteed signed 64-bit integer overflow in '" and string_concat(cv_fmt_expr(expr) and string_concat("' inside '" and string_concat(fn_name and "'")))) and "Narrow operand range or add requires bounds.")
+                    else:
+                        if strict == 1:
+                            set oke to cv_push_err(errs and "E0054" and fn_name and 1 and string_concat("Cannot statically prove absence of 64-bit signed overflow for '" and string_concat(cv_fmt_expr(expr) and string_concat("' in '" and string_concat(fn_name and "'")))) and "Add requires bounds on operands.")
+                        else:
+                            set okr to cv_inc_stat(stats and 2)
+            else:
+                if strict == 1:
+                    set oke to cv_push_err(errs and "E0054" and fn_name and 1 and string_concat("Cannot statically prove absence of 64-bit signed overflow for '" and string_concat(cv_fmt_expr(expr) and string_concat("' in '" and string_concat(fn_name and "'")))) and "Add requires bounds on operands.")
+                else:
+                    set okr to cv_inc_stat(stats and 2)
         if op == 4 || op == 5: # / or %
             set nz_c to make_node_comp(r and 4 and (make_node_int(0) + 0)) + 0
             set st to cv_check_cond(env and nz_c and 0)
             if st == 1:
                 set okp to cv_inc_stat(stats and 1)
                 set okd to cv_inc_stat(stats and 4)
+                if vopts != 0:
+                    set okct to append_list(get_list(vopts and 7) and ep_pk_make_cert("div_nonzero" and fn_name and string_concat(cv_fmt_expr(r) and " != 0") and "interval" and 0))
                 # Annotate slot 4 = 1 (proven non-zero) on NODE_BINARY
                 if length_list(expr) == 4:
                     set oka to append_list(expr and 1)
                 else:
                     set oka to set_list(expr and 4 and 1)
             else:
+                if vopts != 0 && (get_list(vopts and 5) == 1 || ("off" equals string_concat(get_list(vopts and 6) and "")) == 0):
+                    set smtq to ep_smt_build_query(fn_name and (create_list() + 0) and nz_c)
+                    set okq to append_list(get_list(vopts and 8) and smtq)
+                    set smt_res to ep_smt_run_solver(smtq and string_concat(get_list(vopts and 6) and ""))
+                    if smt_res == 1:
+                        set st to 1
+                        set okp to cv_inc_stat(stats and 1)
+                        set okd to cv_inc_stat(stats and 4)
+                        set okct to append_list(get_list(vopts and 7) and ep_pk_make_cert("div_nonzero" and fn_name and string_concat(cv_fmt_expr(r) and " != 0") and "smt_unsat" and 0))
                 if st == 2:
                     if is_total == 1 || strict == 1:
                         set oke to cv_push_err(errs and "E0056" and fn_name and 1 and string_concat("Division/modulo by zero in '" and string_concat(fn_name and "'")) and "Guard against zero divisor or add a requires precondition.")
                 else:
-                    if is_total == 1:
+                    if st == 0 && is_total == 1:
                         set oke to cv_push_err(errs and "E0056" and fn_name and 1 and string_concat("Total function '" and string_concat(fn_name and string_concat("' divides by '" and string_concat(cv_fmt_expr(r) and "' without proving it is non-zero")))) and "Add a requires divisor != 0 precondition or if guard.")
         return 0
     if t == 5 || t == 14:
@@ -1802,11 +2163,19 @@ define cv_verify_expr with fn_name and is_total and strict and expr and env and 
             if ge0_ok == 1 && ltlen_ok == 1:
                 set okp to cv_inc_stat(stats and 1)
                 set okb to cv_inc_stat(stats and 3)
+                if length_list(stats) > 7 && get_list(stats and 7) != 0:
+                    set okct to append_list(get_list(get_list(stats and 7) and 7) and ep_pk_make_cert("bounds" and fn_name and string_concat("0 <= " and string_concat(cv_fmt_expr(idx_e) and string_concat(" < length(" and string_concat(cv_fmt_expr(lst_e) and ")")))) and "symbolic_rel" and 0))
                 # Annotate slot 3 = 1 (proven in-bounds) on NODE_CALL
                 if length_list(expr) == 3:
                     set oka to append_list(expr and 1)
                 else:
                     set oka to set_list(expr and 3 and 1)
+        # Apply mutable collection framing (`append_list`, `pop_list`, `set_list`)
+        if callee equals "append_list" || callee equals "pop_list" || callee equals "set_list":
+            set vopts_f to 0
+            if length_list(stats) > 7:
+                set vopts_f to get_list(stats and 7)
+            set okfr to cv_apply_list_framing(env and callee and cargs and fn_name and vopts_f)
         # Check callee contract
         set cslot to map_get_val(c_keys and callee)
         if cslot > 0:
@@ -1855,7 +2224,7 @@ define cv_verify_expr with fn_name and is_total and strict and expr and env and 
             if is_total == 1 && cv_is_pure_total_builtin(callee) == 0:
                 set oke to cv_push_err(errs and "E0056" and fn_name and 1 and string_concat("Total function '" and string_concat(fn_name and string_concat("' cannot call impure/unverified builtin '" and string_concat(callee and "'")))) and "Restrict total functions to pure operations, total helpers, or trusted external define.")
         return 0
-    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50:
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50 || t == 58:
         return cv_verify_expr(fn_name and is_total and strict and get_list(expr and 1) and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
     if t == 35:
         set elems to get_list(expr and 1)
@@ -2181,16 +2550,27 @@ define cv_verify_one_callable with fn_name and params and body and ret_type and 
         set okd to cv_set_old_delta(env and pnm and 0)
         set pi to pi + 1
     set bi to 0
+    set req_exprs to create_list()
     repeat while bi < length_list(body):
         set s to get_list(body and bi)
         set st to get_list(s and 0)
         if st == 46: # REQUIRES
             set oka to cv_assume(env and get_list(s and 1))
+            set okre to append_list(req_exprs and get_list(s and 1))
             set okc to append_list(contracts_txt and string_concat("requires " and cv_fmt_expr(get_list(s and 1))))
         if st == 47: # ENSURES
             set oke to append_list(ensures and s)
             set okc to append_list(contracts_txt and string_concat("ensures " and cv_fmt_expr(get_list(s and 1))))
         set bi to bi + 1
+    if length_list(stats) > 7:
+        set vopts_c to get_list(stats and 7)
+        if get_list(vopts_c and 5) == 1 && length_list(ensures) > 0:
+            set smt_qs to get_list(vopts_c and 8)
+            set sqi to 0
+            repeat while sqi < length_list(ensures):
+                set sq_txt to ep_smt_build_query(fn_name and req_exprs and get_list(get_list(ensures and sqi) and 1))
+                set ok_sq to append_list(smt_qs and sq_txt)
+                set sqi to sqi + 1
     set ens_all_ok to create_list() + 0
     set ei to 0
     repeat while ei < length_list(ensures):
@@ -2341,7 +2721,12 @@ define ep_emit_json_diags with input_path and ok_flag and errs and holes and sta
         set d to append_list(sb and "\n  ")
     set d to append_list(sb and "],\n  \"verification\": {\n    \"functions_verified\": ")
     set d to append_list(sb and int_to_string(get_list(stats and 0)))
-    set d to append_list(sb and ",\n    \"cache_hits\": 0,\n    \"obligations_proven\": ")
+    set d to append_list(sb and ",\n    \"cache_hits\": ")
+    if length_list(stats) > 6:
+        set d to append_list(sb and int_to_string(get_list(stats and 6)))
+    else:
+        set d to append_list(sb and "0")
+    set d to append_list(sb and ",\n    \"obligations_proven\": ")
     set d to append_list(sb and int_to_string(get_list(stats and 1)))
     set d to append_list(sb and ",\n    \"obligations_runtime_checked\": ")
     set d to append_list(sb and int_to_string(get_list(stats and 2)))
@@ -2356,10 +2741,24 @@ define ep_emit_json_diags with input_path and ok_flag and errs and holes and sta
     set okd to display_string(out_s)
     return 0
 
-# Entry point called from epc.ep. Returns 1 if clean, 0 if verification errors or holes found.
+# Entry point called from epc.ep (legacy signature).
 define ep_verify_contracts with program and strict_verify and json_diags and input_path and show_report:
+    set vopts to cv_make_vopts(0 and 0 and 0 and 0 and 0 and 0 and "off")
+    return ep_verify_contracts_ext(program and strict_verify and json_diags and input_path and show_report and vopts)
+
+# Full-featured entry point called from epc.ep with proof kernel, overflow, no-axioms, cache, Tarjan SCC, and SMT.
+define ep_verify_contracts_ext with program and strict_verify and json_diags and input_path and show_report and vopts:
     set c_keys to create_map()
     set c_vals to create_list()
+    set check_ovf to get_list(vopts and 0)
+    set no_axioms to get_list(vopts and 1)
+    set no_cache to get_list(vopts and 2)
+    set emit_proofs to get_list(vopts and 3)
+    set check_proofs to get_list(vopts and 4)
+    set emit_smt to get_list(vopts and 5)
+    set smt_mode to string_concat(get_list(vopts and 6) and "")
+    set certs to get_list(vopts and 7)
+    set smt_queries to get_list(vopts and 8)
     # 1. Register function contracts
     set funcs to get_list(program and 3)
     set fi to 0
@@ -2404,6 +2803,8 @@ define ep_verify_contracts with program and strict_verify and json_diags and inp
         set fi to fi + 1
 
     # 2. Register external FFI contracts
+    set errs to create_list()
+    set holes to create_list()
     set exts to get_list(program and 2)
     set xi to 0
     repeat while xi < length_list(exts):
@@ -2413,6 +2814,8 @@ define ep_verify_contracts with program and strict_verify and json_diags and inp
         set etrust to 0
         if length_list(ext) > 4:
             set etrust to get_list(ext and 4)
+        if no_axioms == 1 && etrust == 1:
+            set oke_ax to cv_push_err(errs and "E0056" and ename and 1 and string_concat("--no-axioms violation: trusted external FFI '" and string_concat(ename and "' is an unverified axiom")) and "Remove trusted external define or omit --no-axioms.")
         set econtracts to create_list() + 0
         if length_list(ext) > 5:
             set econtracts to get_list(ext and 5)
@@ -2442,19 +2845,26 @@ define ep_verify_contracts with program and strict_verify and json_diags and inp
         set okm to map_insert(c_keys and ename and length_list(c_vals))
         set xi to xi + 1
 
-    # 3. Verify every function and method
-    set errs to create_list()
-    set holes to create_list()
+    # 2b. Tarjan SCC analysis for mutual & direct recursion termination (E0055)
+    set in_cycle to cv_find_cyclic_fns(funcs) + 0
+
+    # 3. Verify every function and method (with SHA-256 incremental cache)
     set stats to create_list() + 0
     set si to 0
-    repeat while si < 6:
+    repeat while si < 7:
         set oks to append_list(stats and 0)
         set si to si + 1
+    set okvopt to append_list(stats and vopts)
+
+    set allow_cache to 0
+    if no_cache == 0 && emit_proofs == 0 && check_proofs == 0 && emit_smt == 0 && check_ovf == 0 && no_axioms == 0:
+        set allow_cache to 1
 
     set fi2 to 0
     repeat while fi2 < length_list(funcs):
         set fn to get_list(funcs and fi2)
         set fname to string_concat(get_list(fn and 1) and "")
+        set fbody to get_list(fn and 3)
         set frt to ""
         if length_list(fn) > 5:
             set frt to string_concat(get_list(fn and 5) and "")
@@ -2466,7 +2876,46 @@ define ep_verify_contracts with program and strict_verify and json_diags and inp
             set fghost to get_list(fn and 9)
         if fghost == 1:
             set ftotal to 1
-        set okv to cv_verify_one_callable(fname and get_list(fn and 2) and get_list(fn and 3) and frt and ftotal and strict_verify and c_keys and c_vals and errs and holes and stats)
+            if no_axioms == 1:
+                set has_proof_body to 0
+                set pbi to 0
+                repeat while pbi < length_list(fbody):
+                    set pbst to get_list(get_list(fbody and pbi) and 0)
+                    if pbst != 46 && pbst != 47:
+                        set has_proof_body to 1
+                    set pbi to pbi + 1
+                if has_proof_body == 0:
+                    set oke_la to cv_push_err(errs and "E0056" and fname and 1 and string_concat("--no-axioms violation: body-less lemma '" and string_concat(fname and "' is an unproven axiom")) and "Provide an executable/assert proof body for this lemma.")
+
+        # Enforce decreases measure on total functions participating in a Tarjan SCC cycle (E0055)
+        if ftotal == 1 && get_list(in_cycle and fi2) == 1:
+            set has_fn_dec to 0
+            set di to 0
+            repeat while di < length_list(fbody):
+                if get_list(get_list(fbody and di) and 0) == 49:
+                    set has_fn_dec to 1
+                set di to di + 1
+            if has_fn_dec == 0:
+                set oke_scc to cv_push_err(errs and "E0055" and fname and 1 and string_concat("Cyclic/mutually recursive total function '" and string_concat(fname and "' requires a termination measure (`decreases` / `Decreasing ...`)")) and "Add `Decreasing <non-negative expr>.` to prove termination of the SCC.")
+
+        # Check SHA-256 incremental verification cache
+        set cache_hit to 0
+        set cache_path to ""
+        if allow_cache == 1 && strict_verify == 1:
+            set fp to cv_fn_fingerprint(fn and c_keys and c_vals)
+            set cache_path to string_concat(".ernos_cache/verify/" and string_concat(fp and ".ok"))
+            if file_exists(cache_path) == 1:
+                set cache_hit to 1
+                set okch to cv_inc_stat(stats and 6)
+                set okfn to cv_inc_stat(stats and 0)
+
+        if cache_hit == 0:
+            set prev_err_n to length_list(errs)
+            set prev_hole_n to length_list(holes)
+            set okv to cv_verify_one_callable(fname and get_list(fn and 2) and fbody and frt and ftotal and strict_verify and c_keys and c_vals and errs and holes and stats)
+            if allow_cache == 1 && strict_verify == 1 && string_length(cache_path) > 0 && length_list(errs) == prev_err_n && length_list(holes) == prev_hole_n:
+                set okmk to ep_system("mkdir -p .ernos_cache/verify")
+                set okwc to write_file_content(cache_path and "ok")
         set fi2 to fi2 + 1
 
     if length_list(program) > 6:
@@ -2483,6 +2932,12 @@ define ep_verify_contracts with program and strict_verify and json_diags and inp
                 set mtotal to get_list(md and 6)
             set okv to cv_verify_one_callable(mname and get_list(md and 3) and get_list(md and 4) and mrt and mtotal and strict_verify and c_keys and c_vals and errs and holes and stats)
             set mi to mi + 1
+
+    # Independent Proof Kernel audit (--check-proofs)
+    if check_proofs == 1:
+        set pk_res to ep_pk_audit_all(certs)
+        if get_list(pk_res and 1) > 0:
+            set oke_pk to cv_push_err(errs and "E0054" and "ProofKernel" and 1 and string_concat(get_list(pk_res and 2) and "") and "Proof certificate failed independent kernel audit.")
 
     set ok_flag to 1
     if length_list(errs) > 0 || length_list(holes) > 0:
@@ -2505,6 +2960,607 @@ define ep_verify_contracts with program and strict_verify and json_diags and inp
             set hi to hi + 1
         return 0
 
+    if emit_proofs == 1:
+        set okdp to display_string(ep_pk_format_report(certs))
+
+    if check_proofs == 1:
+        display string_concat("ProofKernel audited " and string_concat(int_to_string(length_list(certs)) and " certificate(s) (0 failures)"))
+
+    if emit_smt == 1:
+        set sqi to 0
+        repeat while sqi < length_list(smt_queries):
+            set okds to display_string(string_concat(get_list(smt_queries and sqi) and "\n"))
+            set sqi to sqi + 1
+
     if show_report == 1:
-        display string_concat("  verify: " and string_concat(int_to_string(get_list(stats and 0)) and string_concat(" fn(s) verified, " and string_concat(int_to_string(get_list(stats and 1)) and string_concat(" obligation(s) proven, " and string_concat(int_to_string(get_list(stats and 3)) and string_concat(" bounds check(s) elided, " and string_concat(int_to_string(get_list(stats and 4)) and " div check(s) elided"))))))))
+        display string_concat("  verify: " and string_concat(int_to_string(get_list(stats and 0)) and string_concat(" fn(s) verified, " and string_concat(int_to_string(get_list(stats and 1)) and string_concat(" obligation(s) proven, " and string_concat(int_to_string(get_list(stats and 3)) and string_concat(" bounds check(s) elided, " and string_concat(int_to_string(get_list(stats and 4)) and string_concat(" div check(s) elided, " and string_concat(int_to_string(get_list(stats and 6)) and " cache hit(s)"))))))))))
     return 1
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Exclusive Mutable Borrow Checker (E0037), Trait Associated Type Validation,
+# and Zero-GC Ownership (E0058) + Static Leak-Freedom Checker (E0059)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+define ck_check_trait_assoc_types with program and errs:
+    if length_list(program) <= 8:
+        return 0
+    set tdefs to get_list(program and 7)
+    set timpls to get_list(program and 8)
+    set t_names to create_list()
+    set t_assocs to create_list()
+    set ti to 0
+    repeat while ti < length_list(tdefs):
+        set td to get_list(tdefs and ti)
+        if length_list(td) > 3:
+            set ok1 to append_list(t_names and string_concat(get_list(td and 1) and ""))
+            set ok2 to append_list(t_assocs and get_list(td and 3))
+        set ti to ti + 1
+    set ii to 0
+    repeat while ii < length_list(timpls):
+        set imp to get_list(timpls and ii)
+        set tr_n to string_concat(get_list(imp and 1) and "")
+        set ty_n to string_concat(get_list(imp and 2) and "")
+        set req_assocs to 0
+        set tj to 0
+        repeat while tj < length_list(t_names):
+            if tr_n equals get_list(t_names and tj):
+                set req_assocs to get_list(t_assocs and tj)
+            set tj to tj + 1
+        if req_assocs != 0 && length_list(req_assocs) > 0:
+            set bound_list to create_list()
+            if length_list(imp) > 4:
+                set abs to get_list(imp and 4)
+                set abi to 0
+                repeat while abi < length_list(abs):
+                    set okb to append_list(bound_list and string_concat(get_list(get_list(abs and abi) and 0) and ""))
+                    set abi to abi + 1
+            set ri to 0
+            repeat while ri < length_list(req_assocs):
+                set aname to string_concat(get_list(req_assocs and ri) and "")
+                if ck_list_has(bound_list and aname) == 0:
+                    set msg to string_concat("trait implementation '" and string_concat(tr_n and string_concat("' for '" and string_concat(ty_n and string_concat("' is missing associated type '" and string_concat(aname and "'"))))))
+                    set oke to append_list(errs and msg)
+                set ri to ri + 1
+        set ii to ii + 1
+    return 0
+
+# Collect last-read statement index per variable for NLL borrow expiration
+define ck_mb_mark_reads_expr with expr and pos and last_map:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 3: # IDENT
+        set nm to string_concat(get_list(expr and 1) and "")
+        set ok to map_insert(last_map and nm and pos)
+        return 0
+    if t == 4 || t == 5 || t == 14:
+        set ok1 to ck_mb_mark_reads_expr(get_list(expr and 1) and pos and last_map)
+        set ok2 to ck_mb_mark_reads_expr(get_list(expr and 3) and pos and last_map)
+        return 0
+    if t == 6: # CALL
+        set args to get_list(expr and 2)
+        set ai to 0
+        repeat while ai < length_list(args):
+            set oka to ck_mb_mark_reads_expr(get_list(args and ai) and pos and last_map)
+            set ai to ai + 1
+        return 0
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50 || t == 58:
+        return ck_mb_mark_reads_expr(get_list(expr and 1) and pos and last_map)
+    if t == 24: # STRUCT_CREATE
+        set fvs to get_list(expr and 2)
+        set fi to 0
+        repeat while fi < length_list(fvs):
+            set okf to ck_mb_mark_reads_expr(get_list(get_list(fvs and fi) and 1) and pos and last_map)
+            set fi to fi + 1
+        return 0
+    if t == 25: # METHOD_CALL
+        set okr to ck_mb_mark_reads_expr(get_list(expr and 1) and pos and last_map)
+        set margs to get_list(expr and 3)
+        set mi to 0
+        repeat while mi < length_list(margs):
+            set okm to ck_mb_mark_reads_expr(get_list(margs and mi) and pos and last_map)
+            set mi to mi + 1
+        return 0
+    if t == 26: # ENUM_CREATE
+        set eargs to get_list(expr and 2)
+        set ei to 0
+        repeat while ei < length_list(eargs):
+            set oke to ck_mb_mark_reads_expr(get_list(eargs and ei) and pos and last_map)
+            set ei to ei + 1
+        return 0
+    if t == 35: # LIST_LIT
+        set els to get_list(expr and 1)
+        set li to 0
+        repeat while li < length_list(els):
+            set okl to ck_mb_mark_reads_expr(get_list(els and li) and pos and last_map)
+            set li to li + 1
+        return 0
+    if t == 44: # MAP_LIT
+        set ents to get_list(expr and 1)
+        set mi2 to 0
+        repeat while mi2 < length_list(ents):
+            set pair to get_list(ents and mi2)
+            set okk to ck_mb_mark_reads_expr(get_list(pair and 0) and pos and last_map)
+            set okv to ck_mb_mark_reads_expr(get_list(pair and 1) and pos and last_map)
+            set mi2 to mi2 + 1
+        return 0
+    return 0
+
+define ck_mb_mark_reads_stmts with stmts and pos_box and last_map:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set cur to get_list(pos_box and 0) + 1
+        set okp to set_list(pos_box and 0 and cur)
+        set s to get_list(stmts and i)
+        set t to get_list(s and 0)
+        if t == 7:
+            set ok1 to ck_mb_mark_reads_expr(get_list(s and 2) and cur and last_map)
+        if t == 8 || t == 9 || t == 36 || t == 45:
+            set ok2 to ck_mb_mark_reads_expr(get_list(s and 1) and cur and last_map)
+        if t == 10:
+            set ok3 to ck_mb_mark_reads_expr(get_list(s and 1) and cur and last_map)
+            set ok4 to ck_mb_mark_reads_stmts(get_list(s and 2) and pos_box and last_map)
+            if get_list(s and 3) != 0:
+                set ok5 to ck_mb_mark_reads_stmts(get_list(s and 3) and pos_box and last_map)
+        if t == 11:
+            set ok6 to ck_mb_mark_reads_expr(get_list(s and 1) and cur and last_map)
+            set ok7 to ck_mb_mark_reads_stmts(get_list(s and 2) and pos_box and last_map)
+        if t == 23:
+            set ok8 to ck_mb_mark_reads_expr(get_list(s and 1) and cur and last_map)
+            set ok9 to ck_mb_mark_reads_expr(get_list(s and 3) and cur and last_map)
+        if t == 28:
+            set ok10 to ck_mb_mark_reads_expr(get_list(s and 2) and cur and last_map)
+            set ok11 to ck_mb_mark_reads_stmts(get_list(s and 3) and pos_box and last_map)
+        if t == 27:
+            set ok12 to ck_mb_mark_reads_expr(get_list(s and 1) and cur and last_map)
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set ok13 to ck_mb_mark_reads_stmts(get_list(get_list(arms and ai) and 2) and pos_box and last_map)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+define ck_mb_has_active_borrow with b_vars and b_tgts and b_kinds and tgt and want_kind and exclude_var:
+    set tstr to string_concat(tgt and "")
+    set exs to string_concat(exclude_var and "")
+    set i to 0
+    repeat while i < length_list(b_vars):
+        set bv to string_concat(get_list(b_vars and i) and "")
+        set bt to string_concat(get_list(b_tgts and i) and "")
+        set bk to get_list(b_kinds and i)
+        if bk > 0 && bt equals tstr && not (bv equals exs):
+            if want_kind == 0 || bk == want_kind:
+                return 1
+        set i to i + 1
+    return 0
+
+define ck_mb_resolve_target with b_vars and b_tgts and b_kinds and var_name:
+    set vstr to string_concat(var_name and "")
+    set i to 0
+    repeat while i < length_list(b_vars):
+        if vstr equals get_list(b_vars and i) && get_list(b_kinds and i) > 0:
+            return string_concat(get_list(b_tgts and i) and "")
+        set i to i + 1
+    return ""
+
+define ck_mb_resolve_kind with b_vars and b_kinds and var_name:
+    set vstr to string_concat(var_name and "")
+    set i to 0
+    repeat while i < length_list(b_vars):
+        if vstr equals get_list(b_vars and i):
+            return get_list(b_kinds and i)
+        set i to i + 1
+    return 0
+
+define ck_mb_check_expr_calls with expr and immut_params and b_vars and b_tgts and b_kinds and errs:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 6: # CALL
+        set cname to string_concat(get_list(expr and 1) and "")
+        set args to get_list(expr and 2)
+        # Check mutation through immutable borrow
+        if cname equals "append_list" || cname equals "set_list" || cname equals "pop_list" || cname equals "remove_list" || cname equals "map_insert":
+            if length_list(args) > 0:
+                set a0 to get_list(args and 0)
+                if get_list(a0 and 0) == 3:
+                    set anm to string_concat(get_list(a0 and 1) and "")
+                    if ck_list_has(immut_params and anm) == 1 || ck_mb_resolve_kind(b_vars and b_kinds and anm) == 1:
+                        set oke1 to append_list(errs and string_concat("E0037: cannot mutate '" and string_concat(anm and "' through an immutable `borrow` reference (use `mut borrow` instead)")))
+                    else:
+                        if ck_mb_has_active_borrow(b_vars and b_tgts and b_kinds and anm and 0 and anm) == 1:
+                            set oke2 to append_list(errs and string_concat("E0037: cannot mutate '" and string_concat(anm and "' while it is actively borrowed")))
+        # Check same-call aliasing (two mut borrows or mut+shared borrow of the same owner)
+        set call_muts to create_list()
+        set call_shs to create_list()
+        set ai to 0
+        repeat while ai < length_list(args):
+            set a to get_list(args and ai)
+            set at to get_list(a and 0)
+            if at == 58: # NODE_MUT_BORROW
+                set inner to get_list(a and 1)
+                if get_list(inner and 0) == 3:
+                    set itgt to string_concat(get_list(inner and 1) and "")
+                    if ck_list_has(immut_params and itgt) == 1 || ck_mb_resolve_kind(b_vars and b_kinds and itgt) == 1:
+                        set okm0 to append_list(errs and string_concat("E0037: cannot take `mut borrow` of immutable borrow '" and string_concat(itgt and "'")))
+                    if ck_list_has(call_muts and itgt) == 1 || ck_list_has(call_shs and itgt) == 1 || ck_mb_has_active_borrow(b_vars and b_tgts and b_kinds and itgt and 0 and "") == 1:
+                        set okm1 to append_list(errs and string_concat("E0037: exclusive mutable borrow conflict on '" and string_concat(itgt and "' — cannot alias a `mut borrow` with another borrow")))
+                    set okm2 to append_list(call_muts and itgt)
+            else:
+                if at == 20: # NODE_BORROW
+                    set inner2 to get_list(a and 1)
+                    if get_list(inner2 and 0) == 3:
+                        set itgt2 to string_concat(get_list(inner2 and 1) and "")
+                        if ck_list_has(call_muts and itgt2) == 1 || ck_mb_has_active_borrow(b_vars and b_tgts and b_kinds and itgt2 and 2 and "") == 1:
+                            set oks1 to append_list(errs and string_concat("E0037: cannot immutably borrow '" and string_concat(itgt2 and "' while an exclusive `mut borrow` is active")))
+                        set oks2 to append_list(call_shs and itgt2)
+                else:
+                    if at == 3: # IDENT that is itself a borrow alias
+                        set vnm to string_concat(get_list(a and 1) and "")
+                        set vk to ck_mb_resolve_kind(b_vars and b_kinds and vnm)
+                        if vk > 0:
+                            set vtgt to ck_mb_resolve_target(b_vars and b_tgts and b_kinds and vnm)
+                            if vk == 2:
+                                if ck_list_has(call_muts and vtgt) == 1 || ck_list_has(call_shs and vtgt) == 1:
+                                    set okv1 to append_list(errs and string_concat("E0037: exclusive mutable borrow conflict on '" and string_concat(vtgt and "' in call arguments")))
+                                set okv2 to append_list(call_muts and vtgt)
+                            else:
+                                if ck_list_has(call_muts and vtgt) == 1:
+                                    set okv3 to append_list(errs and string_concat("E0037: cannot pass immutable borrow alongside `mut borrow` of '" and string_concat(vtgt and "'")))
+                                set okv4 to append_list(call_shs and vtgt)
+            set okrec to ck_mb_check_expr_calls(a and immut_params and b_vars and b_tgts and b_kinds and errs)
+            set ai to ai + 1
+        return 0
+    if t == 4 || t == 5 || t == 14:
+        set ok1 to ck_mb_check_expr_calls(get_list(expr and 1) and immut_params and b_vars and b_tgts and b_kinds and errs)
+        set ok2 to ck_mb_check_expr_calls(get_list(expr and 3) and immut_params and b_vars and b_tgts and b_kinds and errs)
+        return 0
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 58:
+        return ck_mb_check_expr_calls(get_list(expr and 1) and immut_params and b_vars and b_tgts and b_kinds and errs)
+    if t == 25:
+        set okr to ck_mb_check_expr_calls(get_list(expr and 1) and immut_params and b_vars and b_tgts and b_kinds and errs)
+        set margs to get_list(expr and 3)
+        set mi to 0
+        repeat while mi < length_list(margs):
+            set okm to ck_mb_check_expr_calls(get_list(margs and mi) and immut_params and b_vars and b_tgts and b_kinds and errs)
+            set mi to mi + 1
+        return 0
+    return 0
+
+define ck_mb_check_stmts with stmts and immut_params and b_vars and b_tgts and b_kinds and pos_box and last_map and errs:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set cur to get_list(pos_box and 0) + 1
+        set okp to set_list(pos_box and 0 and cur)
+        # NLL expiration: drop borrows whose last read was strictly before cur
+        set bi to 0
+        repeat while bi < length_list(b_vars):
+            if get_list(b_kinds and bi) > 0:
+                set bnm to string_concat(get_list(b_vars and bi) and "")
+                set lr to map_get_val(last_map and bnm)
+                if lr < cur:
+                    set okz to set_list(b_kinds and bi and 0)
+            set bi to bi + 1
+
+        set s to get_list(stmts and i)
+        set t to get_list(s and 0)
+        if t == 7: # SET
+            set lhs to string_concat(get_list(s and 1) and "")
+            set rhs to get_list(s and 2)
+            # Expire any prior borrow held by lhs
+            set bj to 0
+            repeat while bj < length_list(b_vars):
+                if lhs equals get_list(b_vars and bj):
+                    set okz2 to set_list(b_kinds and bj and 0)
+                set bj to bj + 1
+            set okc to ck_mb_check_expr_calls(rhs and immut_params and b_vars and b_tgts and b_kinds and errs)
+            set rt to get_list(rhs and 0)
+            if rt == 58: # NODE_MUT_BORROW
+                set inner to get_list(rhs and 1)
+                if get_list(inner and 0) == 3:
+                    set tgt to string_concat(get_list(inner and 1) and "")
+                    if ck_list_has(immut_params and tgt) == 1 || ck_mb_resolve_kind(b_vars and b_kinds and tgt) == 1:
+                        set oke to append_list(errs and string_concat("E0037: cannot mutably borrow immutable borrow '" and string_concat(tgt and "'")))
+                    else:
+                        if ck_mb_has_active_borrow(b_vars and b_tgts and b_kinds and tgt and 0 and lhs) == 1:
+                            set oke to append_list(errs and string_concat("E0037: cannot mutably borrow '" and string_concat(tgt and "' because it is already borrowed")))
+                    set ok1 to append_list(b_vars and lhs)
+                    set ok2 to append_list(b_tgts and tgt)
+                    set ok3 to append_list(b_kinds and 2)
+            else:
+                if rt == 20: # NODE_BORROW
+                    set inner2 to get_list(rhs and 1)
+                    if get_list(inner2 and 0) == 3:
+                        set tgt2 to string_concat(get_list(inner2 and 1) and "")
+                        if ck_mb_has_active_borrow(b_vars and b_tgts and b_kinds and tgt2 and 2 and lhs) == 1:
+                            set oke2 to append_list(errs and string_concat("E0037: cannot immutably borrow '" and string_concat(tgt2 and "' because it is already mutably borrowed")))
+                        set ok1 to append_list(b_vars and lhs)
+                        set ok2 to append_list(b_tgts and tgt2)
+                        set ok3 to append_list(b_kinds and 1)
+                else:
+                    if ck_mb_has_active_borrow(b_vars and b_tgts and b_kinds and lhs and 2 and lhs) == 1:
+                        set oke3 to append_list(errs and string_concat("E0037: cannot overwrite '" and string_concat(lhs and "' while an exclusive `mut borrow` is active")))
+        if t == 8 || t == 9 || t == 36 || t == 45:
+            set okc2 to ck_mb_check_expr_calls(get_list(s and 1) and immut_params and b_vars and b_tgts and b_kinds and errs)
+        if t == 23: # FIELD_SET
+            set fobj to get_list(s and 1)
+            if get_list(fobj and 0) == 3:
+                set fonm to string_concat(get_list(fobj and 1) and "")
+                if ck_list_has(immut_params and fonm) == 1 || ck_mb_resolve_kind(b_vars and b_kinds and fonm) == 1:
+                    set okfs to append_list(errs and string_concat("E0037: cannot mutate field of immutable `borrow` '" and string_concat(fonm and "' (use `mut borrow` instead)")))
+                else:
+                    if ck_mb_has_active_borrow(b_vars and b_tgts and b_kinds and fonm and 0 and fonm) == 1:
+                        set okfs2 to append_list(errs and string_concat("E0037: cannot mutate field of '" and string_concat(fonm and "' while actively borrowed")))
+            set okc3 to ck_mb_check_expr_calls(get_list(s and 3) and immut_params and b_vars and b_tgts and b_kinds and errs)
+        if t == 10: # IF
+            set okci to ck_mb_check_expr_calls(get_list(s and 1) and immut_params and b_vars and b_tgts and b_kinds and errs)
+            set okct to ck_mb_check_stmts(get_list(s and 2) and immut_params and b_vars and b_tgts and b_kinds and pos_box and last_map and errs)
+            if get_list(s and 3) != 0:
+                set okce to ck_mb_check_stmts(get_list(s and 3) and immut_params and b_vars and b_tgts and b_kinds and pos_box and last_map and errs)
+        if t == 11: # REPEAT_WHILE
+            set okcw to ck_mb_check_expr_calls(get_list(s and 1) and immut_params and b_vars and b_tgts and b_kinds and errs)
+            set okwb to ck_mb_check_stmts(get_list(s and 2) and immut_params and b_vars and b_tgts and b_kinds and pos_box and last_map and errs)
+        if t == 28: # FOR_EACH
+            set okfe to ck_mb_check_stmts(get_list(s and 3) and immut_params and b_vars and b_tgts and b_kinds and pos_box and last_map and errs)
+        if t == 27: # MATCH
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set okam to ck_mb_check_stmts(get_list(get_list(arms and ai) and 2) and immut_params and b_vars and b_tgts and b_kinds and pos_box and last_map and errs)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+define ck_mb_check_callable with params and body and errs:
+    set immut_params to create_list()
+    set pi to 0
+    repeat while pi < length_list(params):
+        set pn to get_list(params and pi)
+        if get_list(pn and 1) == 1:
+            set okp to append_list(immut_params and string_concat(get_list(pn and 0) and ""))
+        set pi to pi + 1
+    set last_map to create_map()
+    set pre_pos to create_list()
+    set ok0 to append_list(pre_pos and 0)
+    set okm to ck_mb_mark_reads_stmts(body and pre_pos and last_map)
+    set run_pos to create_list()
+    set ok1 to append_list(run_pos and 0)
+    set b_vars to create_list()
+    set b_tgts to create_list()
+    set b_kinds to create_list()
+    return ck_mb_check_stmts(body and immut_params and b_vars and b_tgts and b_kinds and run_pos and last_map and errs)
+
+define ck_check_mut_borrows with program and errs:
+    set funcs to get_list(program and 3)
+    set fi to 0
+    repeat while fi < length_list(funcs):
+        set fn to get_list(funcs and fi)
+        set ok to ck_mb_check_callable(get_list(fn and 2) and get_list(fn and 3) and errs)
+        set fi to fi + 1
+    if length_list(program) > 6:
+        set mds to get_list(program and 6)
+        set mi to 0
+        repeat while mi < length_list(mds):
+            set md to get_list(mds and mi)
+            set ok to ck_mb_check_callable(get_list(md and 3) and get_list(md and 4) and errs)
+            set mi to mi + 1
+    if length_list(program) > 8:
+        set tis to get_list(program and 8)
+        set ti to 0
+        repeat while ti < length_list(tis):
+            set ims to get_list(get_list(tis and ti) and 3)
+            set ii to 0
+            repeat while ii < length_list(ims):
+                set imf to get_list(ims and ii)
+                set ok to ck_mb_check_callable(get_list(imf and 2) and get_list(imf and 3) and errs)
+                set ii to ii + 1
+            set ti to ti + 1
+    return 0
+
+# ── Zero-GC Ownership (E0058) & Static Leak-Freedom Verifier (E0059) ──────────
+
+define ng_is_fresh_alloc with expr:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 24 || t == 26 || t == 34 || t == 35 || t == 44: # STRUCT / ENUM / CLOSURE / LIST_LIT / MAP_LIT
+        return 1
+    if t == 6: # CALL
+        set cn to string_concat(get_list(expr and 1) and "")
+        if cn equals "create_list" || cn equals "create_map" || cn equals "string_concat" || cn equals "concat" || cn equals "int_to_string" || cn equals "substring" || cn equals "string_upper" || cn equals "string_lower" || cn equals "string_trim":
+            return 1
+    return 0
+
+define ng_check_expr with expr and fname and owned_map and moved_map and borrow_map and errs:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 3: # IDENT
+        set nm to string_concat(get_list(expr and 1) and "")
+        if map_get_val(moved_map and nm) == 1:
+            set ok to append_list(errs and string_concat("error[E0058]: zero-GC use-after-move of '" and string_concat(nm and string_concat("' in '" and string_concat(fname and "'")))))
+        return 0
+    if t == 17 || t == 18 || t == 21: # CHANNEL / RECEIVE / AWAIT
+        set ok to append_list(errs and string_concat("error[E0058]: async/channel operation is disallowed in zero-GC function '" and string_concat(fname and "'")))
+        return 0
+    if t == 4 || t == 5 || t == 14:
+        set ok1 to ng_check_expr(get_list(expr and 1) and fname and owned_map and moved_map and borrow_map and errs)
+        set ok2 to ng_check_expr(get_list(expr and 3) and fname and owned_map and moved_map and borrow_map and errs)
+        return 0
+    if t == 6: # CALL
+        set cn to string_concat(get_list(expr and 1) and "")
+        set args to get_list(expr and 2)
+        set is_borrowing_builtin to 0
+        if cn equals "length_list" || cn equals "get_list" || cn equals "string_length" || cn equals "display_string" || cn equals "map_get_val" || cn equals "map_contains" || cn equals "map_size" || cn equals "ep_len":
+            set is_borrowing_builtin to 1
+        set ai to 0
+        repeat while ai < length_list(args):
+            set a to get_list(args and ai)
+            set ok1 to ng_check_expr(a and fname and owned_map and moved_map and borrow_map and errs)
+            if is_borrowing_builtin == 1 && ng_is_fresh_alloc(a) == 1:
+                set ok2 to append_list(errs and string_concat("error[E0059]: zero-GC leak — temporary heap allocation passed directly to '" and string_concat(cn and string_concat("' in '" and string_concat(fname and "' without binding to an owned variable")))))
+            set ai to ai + 1
+        return 0
+    if t == 24: # STRUCT_CREATE — field values move owned idents into the struct
+        set fvs to get_list(expr and 2)
+        set fi to 0
+        repeat while fi < length_list(fvs):
+            set fv to get_list(get_list(fvs and fi) and 1)
+            set ok1 to ng_check_expr(fv and fname and owned_map and moved_map and borrow_map and errs)
+            if get_list(fv and 0) == 3:
+                set fnm to string_concat(get_list(fv and 1) and "")
+                if map_get_val(owned_map and fnm) == 1:
+                    set okm to map_insert(moved_map and fnm and 1)
+            set fi to fi + 1
+        return 0
+    if t == 26: # ENUM_CREATE
+        set eargs to get_list(expr and 2)
+        set ei to 0
+        repeat while ei < length_list(eargs):
+            set ea to get_list(eargs and ei)
+            set ok1 to ng_check_expr(ea and fname and owned_map and moved_map and borrow_map and errs)
+            if get_list(ea and 0) == 3:
+                set enm to string_concat(get_list(ea and 1) and "")
+                if map_get_val(owned_map and enm) == 1:
+                    set okm to map_insert(moved_map and enm and 1)
+            set ei to ei + 1
+        return 0
+    if t == 25: # METHOD_CALL
+        set okr to ng_check_expr(get_list(expr and 1) and fname and owned_map and moved_map and borrow_map and errs)
+        set margs to get_list(expr and 3)
+        set mi to 0
+        repeat while mi < length_list(margs):
+            set okm to ng_check_expr(get_list(margs and mi) and fname and owned_map and moved_map and borrow_map and errs)
+            set mi to mi + 1
+        return 0
+    if t == 20 || t == 22 || t == 32 || t == 33 || t == 43 || t == 58:
+        return ng_check_expr(get_list(expr and 1) and fname and owned_map and moved_map and borrow_map and errs)
+    if t == 35:
+        set els to get_list(expr and 1)
+        set li to 0
+        repeat while li < length_list(els):
+            set okl to ng_check_expr(get_list(els and li) and fname and owned_map and moved_map and borrow_map and errs)
+            set li to li + 1
+        return 0
+    if t == 44:
+        set ents to get_list(expr and 1)
+        set mi2 to 0
+        repeat while mi2 < length_list(ents):
+            set pair to get_list(ents and mi2)
+            set okk to ng_check_expr(get_list(pair and 0) and fname and owned_map and moved_map and borrow_map and errs)
+            set okv to ng_check_expr(get_list(pair and 1) and fname and owned_map and moved_map and borrow_map and errs)
+            set mi2 to mi2 + 1
+        return 0
+    return 0
+
+define ng_check_stmts with stmts and fname and owned_map and moved_map and borrow_map and errs:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set s to get_list(stmts and i)
+        set t to get_list(s and 0)
+        if t == 15 || t == 16: # SPAWN / SEND
+            set ok to append_list(errs and string_concat("error[E0058]: spawn/send is disallowed in zero-GC function '" and string_concat(fname and "'")))
+        if t == 36: # EXPR_STMT
+            set ex to get_list(s and 1)
+            set ok1 to ng_check_expr(ex and fname and owned_map and moved_map and borrow_map and errs)
+            if ng_is_fresh_alloc(ex) == 1:
+                set ok2 to append_list(errs and string_concat("error[E0059]: zero-GC leak — discarded heap allocation in '" and string_concat(fname and "' (bind to a variable for deterministic RAII drop)")))
+        if t == 9: # DISPLAY
+            set dx to get_list(s and 1)
+            set ok1 to ng_check_expr(dx and fname and owned_map and moved_map and borrow_map and errs)
+            if ng_is_fresh_alloc(dx) == 1:
+                set ok2 to append_list(errs and string_concat("error[E0059]: zero-GC leak — temporary heap allocation passed to display in '" and string_concat(fname and "' (bind to a variable first)")))
+        if t == 7: # SET
+            set lhs to string_concat(get_list(s and 1) and "")
+            set rhs to get_list(s and 2)
+            set ok1 to ng_check_expr(rhs and fname and owned_map and moved_map and borrow_map and errs)
+            set rt to get_list(rhs and 0)
+            if rt == 20 || rt == 58:
+                set okb to map_insert(borrow_map and lhs and 1)
+                set okm0 to map_insert(moved_map and lhs and 0)
+            else:
+                set okb0 to map_insert(borrow_map and lhs and 0)
+                set okm0 to map_insert(moved_map and lhs and 0)
+                if ng_is_fresh_alloc(rhs) == 1:
+                    set oko to map_insert(owned_map and lhs and 1)
+                else:
+                    if rt == 3:
+                        set rnm to string_concat(get_list(rhs and 1) and "")
+                        if map_get_val(owned_map and rnm) == 1 && not (rnm equals lhs):
+                            set okmv to map_insert(moved_map and rnm and 1)
+                            set oko2 to map_insert(owned_map and lhs and 1)
+                        if map_get_val(borrow_map and rnm) == 1:
+                            set okb2 to map_insert(borrow_map and lhs and 1)
+        if t == 8: # RETURN
+            set rx to get_list(s and 1)
+            set ok1 to ng_check_expr(rx and fname and owned_map and moved_map and borrow_map and errs)
+            if get_list(rx and 0) == 20 || get_list(rx and 0) == 58:
+                set ok2 to append_list(errs and string_concat("error[E0058]: cannot return a borrowed reference from zero-GC function '" and string_concat(fname and "'")))
+            else:
+                if get_list(rx and 0) == 3:
+                    set rnm2 to string_concat(get_list(rx and 1) and "")
+                    if map_get_val(borrow_map and rnm2) == 1:
+                        set ok3 to append_list(errs and string_concat("error[E0058]: cannot return borrowed variable '" and string_concat(rnm2 and string_concat("' from zero-GC function '" and string_concat(fname and "'")))))
+        if t == 10: # IF
+            set ok1 to ng_check_expr(get_list(s and 1) and fname and owned_map and moved_map and borrow_map and errs)
+            set ok2 to ng_check_stmts(get_list(s and 2) and fname and owned_map and moved_map and borrow_map and errs)
+            if get_list(s and 3) != 0:
+                set ok3 to ng_check_stmts(get_list(s and 3) and fname and owned_map and moved_map and borrow_map and errs)
+        if t == 11: # REPEAT_WHILE
+            set ok1 to ng_check_expr(get_list(s and 1) and fname and owned_map and moved_map and borrow_map and errs)
+            set ok2 to ng_check_stmts(get_list(s and 2) and fname and owned_map and moved_map and borrow_map and errs)
+        if t == 23: # FIELD_SET
+            set ok1 to ng_check_expr(get_list(s and 1) and fname and owned_map and moved_map and borrow_map and errs)
+            set ok2 to ng_check_expr(get_list(s and 3) and fname and owned_map and moved_map and borrow_map and errs)
+        if t == 28: # FOR_EACH
+            set ok1 to ng_check_expr(get_list(s and 2) and fname and owned_map and moved_map and borrow_map and errs)
+            set ok2 to ng_check_stmts(get_list(s and 3) and fname and owned_map and moved_map and borrow_map and errs)
+        if t == 27: # MATCH
+            set ok1 to ng_check_expr(get_list(s and 1) and fname and owned_map and moved_map and borrow_map and errs)
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set ok2 to ng_check_stmts(get_list(get_list(arms and ai) and 2) and fname and owned_map and moved_map and borrow_map and errs)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+define ep_check_nogc_ownership with program and nogc_mode and json_diags:
+    set errs to create_list()
+    set funcs to get_list(program and 3)
+    set fi to 0
+    repeat while fi < length_list(funcs):
+        set fn to get_list(funcs and fi)
+        set fn_nogc to nogc_mode
+        if length_list(fn) > 10 && get_list(fn and 10) == 1:
+            set fn_nogc to 1
+        if fn_nogc == 1:
+            set fname to string_concat(get_list(fn and 1) and "")
+            set params to get_list(fn and 2)
+            set owned_map to create_map()
+            set moved_map to create_map()
+            set borrow_map to create_map()
+            set pi to 0
+            repeat while pi < length_list(params):
+                set pn to get_list(params and pi)
+                set pnm to string_concat(get_list(pn and 0) and "")
+                set pb to get_list(pn and 1)
+                if pb == 1 || pb == 2:
+                    set okb to map_insert(borrow_map and pnm and 1)
+                else:
+                    if length_list(pn) > 2:
+                        set pt to string_concat(get_list(pn and 2) and "")
+                        set ptb to ck_base_type_name(pt)
+                        if ptb equals "List" || ptb equals "Map" || (string_length(ptb) > 0 && not (ptb equals "Int") && not (ptb equals "Float") && not (ptb equals "Bool") && not (ptb equals "Str") && not (ptb equals "String") && not (ptb equals "Any")):
+                            set oko to map_insert(owned_map and pnm and 1)
+                set pi to pi + 1
+            set okc to ng_check_stmts(get_list(fn and 3) and fname and owned_map and moved_map and borrow_map and errs)
+        set fi to fi + 1
+    if length_list(errs) == 0:
+        return 1
+    set ei to 0
+    repeat while ei < length_list(errs):
+        display get_list(errs and ei)
+        set ei to ei + 1
+    return 0

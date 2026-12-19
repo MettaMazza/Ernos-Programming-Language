@@ -236,6 +236,7 @@ pub fn collect_opaque_hashes(program: &Program) -> BTreeMap<String, String> {
             name: format!("{}_{}", md.struct_name, md.name),
             type_params: Vec::new(),
             params: md.params.clone(),
+            mut_borrow_params: md.mut_borrow_params.clone(),
             return_type: md.return_type.clone(),
             body: md.body.clone(),
             is_async: false,

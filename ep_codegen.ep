@@ -48,7 +48,7 @@ define collect_idents_expr with expr and out_names:
             set oka to collect_idents_expr(get_list(args and a_i) and out_names)
             set a_i to a_i + 1
         return 0
-    if t == 18 || t == 20 || t == 21 || t == 32 || t == 33 || t == 43: # RECEIVE/BORROW/AWAIT/NOT/TRY/NEG
+    if t == 18 || t == 20 || t == 21 || t == 32 || t == 33 || t == 43 || t == 58: # RECEIVE/BORROW/AWAIT/NOT/TRY/NEG/MUT_BORROW
         return collect_idents_expr(get_list(expr and 1) and out_names)
     if t == 22: # FIELD_ACCESS
         return collect_idents_expr(get_list(expr and 1) and out_names)
@@ -420,6 +420,19 @@ define create_codegen_state:
     set ok to append_list(state and 0)                   # cur_fn_nogc (33)
     set ok to append_list(state and (create_list() + 0)) # cur_nogc_owned_k (34)
     set ok to append_list(state and (create_list() + 0)) # cur_nogc_owned_v (35)
+    set ok to append_list(state and 0)                   # check_overflow (36)
+    set ok to append_list(state and (create_list() + 0)) # mut_cell_vars (37)
+    set ok to append_list(state and (create_list() + 0)) # trait_defs (38)
+    set ok to append_list(state and (create_list() + 0)) # trait_impls (39)
+    set ok to append_list(state and (create_list() + 0)) # var_struct_k (40)
+    set ok to append_list(state and (create_list() + 0)) # var_struct_v (41)
+    set ok to append_list(state and (create_list() + 0)) # struct_defs (42)
+    set ok to append_list(state and (create_list() + 0)) # enum_defs (43)
+    set ok to append_list(state and (create_list() + 0)) # nogc_drop_k (44)
+    set ok to append_list(state and (create_list() + 0)) # nogc_drop_v (45)
+    set ok to append_list(state and (create_list() + 0)) # fn_param_types_k (46)
+    set ok to append_list(state and (create_list() + 0)) # fn_param_types_v (47)
+    set ok to append_list(state and (create_list() + 0)) # trait_impl_methods (48)
     return state
 
 define cg_nogc_lookup with ks and vs and name:
@@ -496,17 +509,619 @@ define cg_collect_nogc_owned with state and params and body and ks and vs:
         set pnm to string_concat(get_list(pn and 0) and "")
         set pb to get_list(pn and 1)
         if pb == 0 && length_list(pn) > 2:
-            set pt to string_concat(get_list(pn and 2) and "")
+            set pt to cg_base_type_name(string_concat(get_list(pn and 2) and ""))
             if pt equals "List" || pt equals "list":
                 set ok to cg_nogc_put(ks and vs and pnm and 1)
             else:
                 if pt equals "Map" || pt equals "map":
                     set ok to cg_nogc_put(ks and vs and pnm and 2)
                 else:
-                    if string_length(pt) > 0 && not (pt equals "Int") && not (pt equals "Float") && not (pt equals "Bool") && not (pt equals "String") && not (pt equals "Any") && not (pt equals "int") && not (pt equals "float") && not (pt equals "bool") && not (pt equals "string") && not (pt equals "any"):
+                    if string_length(pt) > 0 && not (pt equals "Int") && not (pt equals "Float") && not (pt equals "Bool") && not (pt equals "Str") && not (pt equals "String") && not (pt equals "Any") && not (pt equals "int") && not (pt equals "float") && not (pt equals "bool") && not (pt equals "string") && not (pt equals "any"):
                         set ok to cg_nogc_put(ks and vs and pnm and 3)
         set pi to pi + 1
     return cg_collect_nogc_stmts(state and body and ks and vs)
+
+# ── Deep Zero-GC RAII, EpCell Mutable Closures, and Dynamic Trait Object Helpers ──
+
+define cg_str_put with ks and vs and key and val:
+    set k to string_concat(key and "")
+    set v to string_concat(val and "")
+    set i to 0
+    repeat while i < length_list(ks):
+        if k equals get_list(ks and i):
+            set ok to set_list(vs and i and v)
+            return 0
+        set i to i + 1
+    set ok1 to append_list(ks and k)
+    set ok2 to append_list(vs and v)
+    return 0
+
+define cg_str_get with ks and vs and key:
+    set k to string_concat(key and "")
+    set i to 0
+    repeat while i < length_list(ks):
+        if k equals get_list(ks and i):
+            return string_concat(get_list(vs and i) and "")
+        set i to i + 1
+    return ""
+
+define cg_is_struct_name with state and tname:
+    set t to cg_base_type_name(string_concat(tname and ""))
+    set sds to get_list(state and 42)
+    set i to 0
+    repeat while i < length_list(sds):
+        if t equals get_list(get_list(sds and i) and 1):
+            return 1
+        set i to i + 1
+    return 0
+
+define cg_is_enum_name with state and tname:
+    set t to cg_base_type_name(string_concat(tname and ""))
+    set eds to get_list(state and 43)
+    set i to 0
+    repeat while i < length_list(eds):
+        if t equals get_list(get_list(eds and i) and 1):
+            return 1
+        set i to i + 1
+    return 0
+
+define cg_enum_of_variant with state and vname:
+    set vn to string_concat(vname and "")
+    set eds to get_list(state and 43)
+    set i to 0
+    repeat while i < length_list(eds):
+        set ed to get_list(eds and i)
+        set vs to get_list(ed and 2)
+        set j to 0
+        repeat while j < length_list(vs):
+            if vn equals get_list(get_list(vs and j) and 0):
+                return string_concat(get_list(ed and 1) and "")
+            set j to j + 1
+        set i to i + 1
+    return ""
+
+define cg_first_generic_arg with tname:
+    set s to string_concat(tname and "")
+    set n to string_length(s)
+    set lt to 0 - 1
+    set i to 0
+    repeat while i < n:
+        if get_character(s and i) == 60 && lt < 0:
+            set lt to i
+        set i to i + 1
+    if lt < 0:
+        return ""
+    set j to lt + 1
+    set depth to 0
+    repeat while j < n:
+        set ch to get_character(s and j)
+        if ch == 60:
+            set depth to depth + 1
+        if ch == 62:
+            if depth == 0:
+                return substring(s and lt + 1 and j - lt - 1)
+            set depth to depth - 1
+        if ch == 44 && depth == 0:
+            return substring(s and lt + 1 and j - lt - 1)
+        set j to j + 1
+    return ""
+
+define cg_second_generic_arg with tname:
+    set s to string_concat(tname and "")
+    set n to string_length(s)
+    set comma to 0 - 1
+    set depth to 0
+    set i to 0
+    repeat while i < n:
+        set ch to get_character(s and i)
+        if ch == 60:
+            set depth to depth + 1
+        if ch == 62:
+            set depth to depth - 1
+        if ch == 44 && depth == 1 && comma < 0:
+            set comma to i
+        set i to i + 1
+    if comma < 0:
+        return ""
+    set j to comma + 1
+    set depth2 to 1
+    repeat while j < n:
+        set ch2 to get_character(s and j)
+        if ch2 == 60:
+            set depth2 to depth2 + 1
+        if ch2 == 62:
+            set depth2 to depth2 - 1
+            if depth2 == 0:
+                return substring(s and comma + 1 and j - comma - 1)
+        set j to j + 1
+    return ""
+
+# Returns an EpDropFn function pointer name for use inside ep_nogc_drop_list_deep / map_deep
+define cg_elem_drop_fn with state and tname:
+    set s to string_concat(tname and "")
+    set base to cg_base_type_name(s)
+    if base equals "DynStr":
+        return "ep_nogc_drop_str"
+    if base equals "List":
+        return "ep_nogc_drop_list_void"
+    if base equals "Map":
+        return "ep_nogc_drop_map_void"
+    if cg_is_struct_name(state and base) == 1:
+        return string_concat("ep_nogc_drop_struct_" and cg_mangle_unicode(base))
+    if cg_is_enum_name(state and base) == 1:
+        return string_concat("ep_nogc_drop_enum_" and cg_mangle_unicode(base))
+    return ""
+
+# Returns a drop spec string for direct variable/field drop, or "" if primitive/non-owned
+define cg_type_to_drop_spec with state and tname:
+    set s to string_concat(tname and "")
+    if string_length(s) == 0:
+        return ""
+    set base to cg_base_type_name(s)
+    if base equals "DynStr":
+        return "ep_nogc_drop_str"
+    if base equals "List":
+        set elem to cg_first_generic_arg(s)
+        if string_length(elem) > 0:
+            set edf to cg_elem_drop_fn(state and elem)
+            if string_length(edf) > 0:
+                return string_concat("list_deep:" and edf)
+        return "ep_nogc_drop_list"
+    if base equals "Map":
+        set val_t to cg_second_generic_arg(s)
+        if string_length(val_t) > 0:
+            set vdf to cg_elem_drop_fn(state and val_t)
+            if string_length(vdf) > 0:
+                return string_concat("map_deep:" and vdf)
+        return "ep_nogc_drop_map"
+    if cg_is_struct_name(state and base) == 1:
+        return string_concat("ep_nogc_drop_struct_" and cg_mangle_unicode(base))
+    if cg_is_enum_name(state and base) == 1:
+        return string_concat("ep_nogc_drop_enum_" and cg_mangle_unicode(base))
+    return ""
+
+define cg_emit_nogc_drop_call with spec and expr_c:
+    set s to string_concat(spec and "")
+    if string_length(s) > 10 && substring(s and 0 and 10) equals "list_deep:":
+        set fn_p to substring(s and 10 and string_length(s) - 10)
+        return string_concat("ep_nogc_drop_list_deep(" and string_concat(expr_c and string_concat(", " and string_concat(fn_p and ")"))))
+    if string_length(s) > 9 && substring(s and 0 and 9) equals "map_deep:":
+        set fn_p2 to substring(s and 9 and string_length(s) - 9)
+        return string_concat("ep_nogc_drop_map_deep(" and string_concat(expr_c and string_concat(", " and string_concat(fn_p2 and ")"))))
+    return string_concat(s and string_concat("(" and string_concat(expr_c and ")")))
+
+define cg_emit_nogc_destructors with state and program:
+    set sds to get_list(state and 42)
+    set eds to get_list(state and 43)
+    if length_list(sds) == 0 && length_list(eds) == 0:
+        return 0
+    set ok to emit(state and "\n/* Deterministic Zero-GC Deep Recursive RAII Destructors */\n")
+    set si to 0
+    repeat while si < length_list(sds):
+        set sname to cg_mangle_unicode(get_list(get_list(sds and si) and 1))
+        set ok to emit(state and string_concat("static void ep_nogc_drop_struct_" and string_concat(sname and "(long long ptr);\n")))
+        set si to si + 1
+    set ei to 0
+    repeat while ei < length_list(eds):
+        set ename to cg_mangle_unicode(get_list(get_list(eds and ei) and 1))
+        set ok to emit(state and string_concat("static void ep_nogc_drop_enum_" and string_concat(ename and "(long long ptr);\n")))
+        set ei to ei + 1
+    set ok to emit(state and "\n")
+    # Struct recursive destructors
+    set si to 0
+    repeat while si < length_list(sds):
+        set sd to get_list(sds and si)
+        set sname to cg_mangle_unicode(get_list(sd and 1))
+        set sfields to get_list(sd and 2)
+        set ok to emit(state and string_concat("static void ep_nogc_drop_struct_" and string_concat(sname and "(long long ptr) {\n    if (ptr == 0) return;\n    long long* s = (long long*)ptr;\n")))
+        set fi to 0
+        repeat while fi < length_list(sfields):
+            set sf to get_list(sfields and fi)
+            set fname to string_concat(get_list(sf and 0) and "")
+            set ftype to string_concat(get_list(sf and 1) and "")
+            set dspec to cg_type_to_drop_spec(state and ftype)
+            if string_length(dspec) > 0:
+                set slot_e to string_concat("s[EP_FIELD_" and string_concat(fname and "]"))
+                set dcall to cg_emit_nogc_drop_call(dspec and slot_e)
+                set ok to emit(state and string_concat("    if (" and string_concat(slot_e and string_concat(" != 0) { " and string_concat(dcall and string_concat("; " and string_concat(slot_e and " = 0; }\n")))))))
+            set fi to fi + 1
+        set ok to emit(state and "    ep_nogc_drop_obj(ptr);\n}\n\n")
+        set si to si + 1
+    # Enum recursive destructors
+    set ei to 0
+    repeat while ei < length_list(eds):
+        set ed to get_list(eds and ei)
+        set ename to cg_mangle_unicode(get_list(ed and 1))
+        set evs to get_list(ed and 2)
+        set ok to emit(state and string_concat("static void ep_nogc_drop_enum_" and string_concat(ename and "(long long ptr) {\n    if (ptr == 0) return;\n    long long* v = (long long*)ptr;\n    long long tag = v[0];\n    switch (tag) {\n")))
+        set vi to 0
+        repeat while vi < length_list(evs):
+            set ev to get_list(evs and vi)
+            set vname to cg_mangle_unicode(get_list(ev and 0))
+            set vfields to get_list(ev and 1)
+            set ok to emit(state and string_concat("        case EP_TAG_" and string_concat(vname and ": {\n")))
+            set vfi to 0
+            repeat while vfi < length_list(vfields):
+                set vf to get_list(vfields and vfi)
+                set vftype to string_concat(get_list(vf and 1) and "")
+                set vdspec to cg_type_to_drop_spec(state and vftype)
+                if string_length(vdspec) > 0:
+                    set vslot to string_concat("v[" and string_concat(cg_int_to_str(vfi + 1) and "]"))
+                    set vdcall to cg_emit_nogc_drop_call(vdspec and vslot)
+                    set ok to emit(state and string_concat("            if (" and string_concat(vslot and string_concat(" != 0) { " and string_concat(vdcall and string_concat("; " and string_concat(vslot and " = 0; }\n")))))))
+                set vfi to vfi + 1
+            set ok to emit(state and "            break;\n        }\n")
+            set vi to vi + 1
+        set ok to emit(state and "        default: break;\n    }\n    ep_nogc_drop_obj(ptr);\n}\n\n")
+        set ei to ei + 1
+    return 0
+
+define cg_struct_field_is_dynstr with state and struct_name and field_name:
+    set sn to cg_base_type_name(string_concat(struct_name and ""))
+    set fnm to string_concat(field_name and "")
+    set sds to get_list(state and 42)
+    set i to 0
+    repeat while i < length_list(sds):
+        set sd to get_list(sds and i)
+        if sn equals get_list(sd and 1):
+            set fs to get_list(sd and 2)
+            set j to 0
+            repeat while j < length_list(fs):
+                set f to get_list(fs and j)
+                if fnm equals get_list(f and 0):
+                    if string_concat(get_list(f and 1) and "") equals "DynStr":
+                        return 1
+                set j to j + 1
+        set i to i + 1
+    return 0
+
+# Collect variables assigned inside a closure body (for EpCell mutable capture boxing)
+define cg_collect_assigned_stmts with stmts and out:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set s to get_list(stmts and i)
+        set t to get_list(s and 0)
+        if t == 7:
+            set ok to append_list(out and string_concat(get_list(s and 1) and ""))
+        if t == 10:
+            set ok1 to cg_collect_assigned_stmts(get_list(s and 2) and out)
+            if get_list(s and 3) != 0:
+                set ok2 to cg_collect_assigned_stmts(get_list(s and 3) and out)
+        if t == 11:
+            set ok3 to cg_collect_assigned_stmts(get_list(s and 2) and out)
+        if t == 28:
+            set ok4 to cg_collect_assigned_stmts(get_list(s and 3) and out)
+        if t == 27:
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set ok5 to cg_collect_assigned_stmts(get_list(get_list(arms and ai) and 2) and out)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+define cg_find_closure_muts_expr with expr and outer_vars and out_cells:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 34: # NODE_CLOSURE
+        set cparams to get_list(expr and 1)
+        set cbody to get_list(expr and 2)
+        set assigned to create_list()
+        set oka to cg_collect_assigned_stmts(cbody and assigned)
+        set ai to 0
+        repeat while ai < length_list(assigned):
+            set anm to string_concat(get_list(assigned and ai) and "")
+            set is_cp to 0
+            set pi to 0
+            repeat while pi < length_list(cparams):
+                if anm equals get_list(get_list(cparams and pi) and 0):
+                    set is_cp to 1
+                set pi to pi + 1
+            if is_cp == 0 && map_contains_key(outer_vars and anm) == 1 && map_contains_key(out_cells and anm) == 0:
+                set okc to append_list(out_cells and anm)
+            set ai to ai + 1
+        return cg_find_closure_muts_stmts(cbody and outer_vars and out_cells)
+    if t == 4 || t == 5 || t == 14:
+        set ok1 to cg_find_closure_muts_expr(get_list(expr and 1) and outer_vars and out_cells)
+        set ok2 to cg_find_closure_muts_expr(get_list(expr and 3) and outer_vars and out_cells)
+        return 0
+    if t == 6 || t == 26:
+        set args to get_list(expr and 2)
+        set i to 0
+        repeat while i < length_list(args):
+            set ok3 to cg_find_closure_muts_expr(get_list(args and i) and outer_vars and out_cells)
+            set i to i + 1
+        return 0
+    if t == 25:
+        set okr to cg_find_closure_muts_expr(get_list(expr and 1) and outer_vars and out_cells)
+        set margs to get_list(expr and 3)
+        set mi to 0
+        repeat while mi < length_list(margs):
+            set okm to cg_find_closure_muts_expr(get_list(margs and mi) and outer_vars and out_cells)
+            set mi to mi + 1
+        return 0
+    if t == 24:
+        set fvs to get_list(expr and 2)
+        set fi to 0
+        repeat while fi < length_list(fvs):
+            set okf to cg_find_closure_muts_expr(get_list(get_list(fvs and fi) and 1) and outer_vars and out_cells)
+            set fi to fi + 1
+        return 0
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 58:
+        return cg_find_closure_muts_expr(get_list(expr and 1) and outer_vars and out_cells)
+    if t == 35:
+        set els to get_list(expr and 1)
+        set li to 0
+        repeat while li < length_list(els):
+            set okl to cg_find_closure_muts_expr(get_list(els and li) and outer_vars and out_cells)
+            set li to li + 1
+        return 0
+    return 0
+
+define cg_find_closure_muts_stmts with stmts and outer_vars and out_cells:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set s to get_list(stmts and i)
+        set t to get_list(s and 0)
+        if t == 7:
+            set ok1 to cg_find_closure_muts_expr(get_list(s and 2) and outer_vars and out_cells)
+        if t == 8 || t == 9 || t == 36:
+            set ok2 to cg_find_closure_muts_expr(get_list(s and 1) and outer_vars and out_cells)
+        if t == 10:
+            set ok3 to cg_find_closure_muts_expr(get_list(s and 1) and outer_vars and out_cells)
+            set ok4 to cg_find_closure_muts_stmts(get_list(s and 2) and outer_vars and out_cells)
+            if get_list(s and 3) != 0:
+                set ok5 to cg_find_closure_muts_stmts(get_list(s and 3) and outer_vars and out_cells)
+        if t == 11:
+            set ok6 to cg_find_closure_muts_expr(get_list(s and 1) and outer_vars and out_cells)
+            set ok7 to cg_find_closure_muts_stmts(get_list(s and 2) and outer_vars and out_cells)
+        if t == 23:
+            set ok8 to cg_find_closure_muts_expr(get_list(s and 1) and outer_vars and out_cells)
+            set ok9 to cg_find_closure_muts_expr(get_list(s and 3) and outer_vars and out_cells)
+        if t == 28:
+            set ok10 to cg_find_closure_muts_expr(get_list(s and 2) and outer_vars and out_cells)
+            set ok11 to cg_find_closure_muts_stmts(get_list(s and 3) and outer_vars and out_cells)
+        if t == 27:
+            set ok12 to cg_find_closure_muts_expr(get_list(s and 1) and outer_vars and out_cells)
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set ok13 to cg_find_closure_muts_stmts(get_list(get_list(arms and ai) and 2) and outer_vars and out_cells)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+# Concrete struct / enum / List<T> / any:<Trait> type inference per function
+define cg_expr_concrete_type with state and expr and sk and sv:
+    if expr == 0:
+        return ""
+    set t to get_list(expr and 0)
+    if t == 24: # STRUCT_CREATE
+        return string_concat(get_list(expr and 1) and "")
+    if t == 26: # ENUM_CREATE
+        return cg_enum_of_variant(state and get_list(expr and 1))
+    if t == 3: # IDENT
+        set nm to string_concat(get_list(expr and 1) and "")
+        set found to cg_str_get(sk and sv and nm)
+        if string_length(found) > 0:
+            return found
+        return cg_enum_of_variant(state and nm)
+    if t == 20 || t == 58: # BORROW / MUT_BORROW
+        return cg_expr_concrete_type(state and get_list(expr and 1) and sk and sv)
+    if t == 6: # CALL
+        set cn to string_concat(get_list(expr and 1) and "")
+        if cn equals "get_list" && length_list(get_list(expr and 2)) >= 1:
+            set lt to cg_expr_concrete_type(state and get_list(get_list(expr and 2) and 0) and sk and sv)
+            if cg_base_type_name(lt) equals "List":
+                return cg_first_generic_arg(lt)
+        if cn equals "create_list":
+            return "List"
+        if cn equals "create_map":
+            return "Map"
+        if cn equals "string_concat" || cn equals "concat" || cn equals "int_to_string":
+            return "DynStr"
+    if t == 35:
+        return "List"
+    if t == 44:
+        return "Map"
+    return ""
+
+define cg_collect_var_struct_stmts with state and stmts and sk and sv:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set s to get_list(stmts and i)
+        set t to get_list(s and 0)
+        if t == 7: # SET
+            set nm to string_concat(get_list(s and 1) and "")
+            set cur to cg_str_get(sk and sv and nm)
+            set is_cur_trait to 0
+            if string_length(cur) > 4 && substring(cur and 0 and 4) equals "any:":
+                set is_cur_trait to 1
+            if length_list(s) > 3:
+                set dt to string_concat(get_list(s and 3) and "")
+                if string_length(dt) > 0:
+                    set okp to cg_str_put(sk and sv and nm and dt)
+            else:
+                if is_cur_trait == 0:
+                    set ct to cg_expr_concrete_type(state and get_list(s and 2) and sk and sv)
+                    if string_length(ct) > 0:
+                        set okp2 to cg_str_put(sk and sv and nm and ct)
+        if t == 10:
+            set ok1 to cg_collect_var_struct_stmts(state and get_list(s and 2) and sk and sv)
+            if get_list(s and 3) != 0:
+                set ok2 to cg_collect_var_struct_stmts(state and get_list(s and 3) and sk and sv)
+        if t == 11:
+            set ok3 to cg_collect_var_struct_stmts(state and get_list(s and 2) and sk and sv)
+        if t == 28:
+            set iter_t to cg_expr_concrete_type(state and get_list(s and 2) and sk and sv)
+            if cg_base_type_name(iter_t) equals "List":
+                set el_t to cg_first_generic_arg(iter_t)
+                if string_length(el_t) > 0:
+                    set okfe to cg_str_put(sk and sv and get_list(s and 1) and el_t)
+            set ok4 to cg_collect_var_struct_stmts(state and get_list(s and 3) and sk and sv)
+        if t == 27:
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set ok5 to cg_collect_var_struct_stmts(state and get_list(get_list(arms and ai) and 2) and sk and sv)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+define cg_collect_var_struct_types with state and params and body and sk and sv:
+    set pi to 0
+    repeat while pi < length_list(params):
+        set pn to get_list(params and pi)
+        if length_list(pn) > 2:
+            set pt to string_concat(get_list(pn and 2) and "")
+            if string_length(pt) > 0:
+                set okp to cg_str_put(sk and sv and get_list(pn and 0) and pt)
+        set pi to pi + 1
+    return cg_collect_var_struct_stmts(state and body and sk and sv)
+
+define cg_wrap_trait_obj with state and expr_c and src_ty and dst_ty:
+    set d to string_concat(dst_ty and "")
+    if string_length(d) <= 4:
+        return expr_c
+    if not (substring(d and 0 and 4) equals "any:"):
+        return expr_c
+    set s to cg_base_type_name(string_concat(src_ty and ""))
+    if string_length(s) == 0:
+        return expr_c
+    if string_length(s) > 4 && substring(s and 0 and 4) equals "any:":
+        return expr_c
+    set tr to substring(d and 4 and string_length(d) - 4)
+    set mk to "ep_make_trait_obj("
+    if get_list(state and 33) == 1:
+        set mk to "ep_nogc_make_trait_obj("
+    return string_concat(mk and string_concat(expr_c and string_concat(", (long long)&_ep_vt_" and string_concat(cg_mangle_unicode(tr) and string_concat("_" and string_concat(cg_mangle_unicode(s) and ")"))))))
+
+define cg_collect_nogc_drops_deep with state and params and body and sk and sv and dk and dv and cell_vars:
+    set pi to 0
+    repeat while pi < length_list(params):
+        set pn to get_list(params and pi)
+        set pnm to string_concat(get_list(pn and 0) and "")
+        set pb to get_list(pn and 1)
+        if pb == 0 && length_list(pn) > 2:
+            set dspec to cg_type_to_drop_spec(state and get_list(pn and 2))
+            if string_length(dspec) > 0:
+                set ok to cg_str_put(dk and dv and pnm and dspec)
+        set pi to pi + 1
+    set ok2 to cg_collect_nogc_drops_stmts(state and body and sk and sv and dk and dv)
+    set ci to 0
+    repeat while ci < length_list(cell_vars):
+        set cnm to string_concat(get_list(cell_vars and ci) and "")
+        set okc to cg_str_put(dk and dv and cnm and "ep_nogc_drop_cell")
+        set ci to ci + 1
+    return 0
+
+define cg_collect_nogc_drops_stmts with state and stmts and sk and sv and dk and dv:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set s to get_list(stmts and i)
+        set t to get_list(s and 0)
+        if t == 7: # SET
+            set nm to string_concat(get_list(s and 1) and "")
+            set rhs to get_list(s and 2)
+            set rt to get_list(rhs and 0)
+            if rt != 20 && rt != 58:
+                set dspec to ""
+                set ct to cg_str_get(sk and sv and nm)
+                if string_length(ct) > 0:
+                    set dspec to cg_type_to_drop_spec(state and ct)
+                if string_length(dspec) == 0:
+                    if rt == 34: # CLOSURE
+                        set dspec to "ep_nogc_drop_closure"
+                    else:
+                        set rct to cg_expr_concrete_type(state and rhs and sk and sv)
+                        set dspec to cg_type_to_drop_spec(state and rct)
+                if string_length(dspec) > 0:
+                    set okp to cg_str_put(dk and dv and nm and dspec)
+        if t == 10:
+            set ok1 to cg_collect_nogc_drops_stmts(state and get_list(s and 2) and sk and sv and dk and dv)
+            if get_list(s and 3) != 0:
+                set ok2 to cg_collect_nogc_drops_stmts(state and get_list(s and 3) and sk and sv and dk and dv)
+        if t == 11:
+            set ok3 to cg_collect_nogc_drops_stmts(state and get_list(s and 2) and sk and sv and dk and dv)
+        if t == 28:
+            set ok4 to cg_collect_nogc_drops_stmts(state and get_list(s and 3) and sk and sv and dk and dv)
+        if t == 27:
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set ok5 to cg_collect_nogc_drops_stmts(state and get_list(get_list(arms and ai) and 2) and sk and sv and dk and dv)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+define cg_emit_trait_vtable_defs with state and program:
+    set tdefs to get_list(state and 38)
+    if length_list(tdefs) == 0:
+        return 0
+    set ok to emit(state and "\n/* Dynamic Trait Object VTables */\n")
+    set ti to 0
+    repeat while ti < length_list(tdefs):
+        set td to get_list(tdefs and ti)
+        set tname to cg_mangle_unicode(get_list(td and 1))
+        set sigs to get_list(td and 2)
+        set ok to emit(state and "typedef struct {\n")
+        if length_list(sigs) == 0:
+            set ok to emit(state and "    int _dummy;\n")
+        set si to 0
+        repeat while si < length_list(sigs):
+            set sig to get_list(sigs and si)
+            set mname to cg_sanitize_name(get_list(sig and 0))
+            set sparams to get_list(sig and 1)
+            set ln to string_concat("    long long (*" and string_concat(mname and ")(long long"))
+            set pi to 0
+            repeat while pi < length_list(sparams):
+                set ln to string_concat(ln and ", long long")
+                set pi to pi + 1
+            set ln to string_concat(ln and ");\n")
+            set ok to emit(state and ln)
+            set si to si + 1
+        set ok to emit(state and string_concat("} EpVTable_" and string_concat(tname and ";\n\n")))
+        set ti to ti + 1
+    return 0
+
+define cg_emit_trait_vtable_instances with state and program:
+    set tdefs to get_list(state and 38)
+    set timpls to get_list(state and 39)
+    if length_list(timpls) == 0:
+        return 0
+    set ii to 0
+    repeat while ii < length_list(timpls):
+        set imp to get_list(timpls and ii)
+        set tr_raw to string_concat(get_list(imp and 1) and "")
+        set ty_raw to string_concat(get_list(imp and 2) and "")
+        set tr_c to cg_mangle_unicode(tr_raw)
+        set ty_c to cg_mangle_unicode(ty_raw)
+        # Find matching trait def for method order
+        set matched_sigs to 0
+        set ti to 0
+        repeat while ti < length_list(tdefs):
+            set td to get_list(tdefs and ti)
+            if tr_raw equals get_list(td and 1):
+                set matched_sigs to get_list(td and 2)
+            set ti to ti + 1
+        if matched_sigs != 0:
+            set vline to string_concat("static EpVTable_" and string_concat(tr_c and string_concat(" _ep_vt_" and string_concat(tr_c and string_concat("_" and string_concat(ty_c and " = { "))))))
+            if length_list(matched_sigs) == 0:
+                set vline to string_concat(vline and "0")
+            set si to 0
+            repeat while si < length_list(matched_sigs):
+                set sig to get_list(matched_sigs and si)
+                set mraw to string_concat(get_list(sig and 0) and "")
+                if si > 0:
+                    set vline to string_concat(vline and ", ")
+                set vline to string_concat(vline and string_concat(ty_c and string_concat("_" and cg_sanitize_name(mraw))))
+                set si to si + 1
+            set vline to string_concat(vline and " };\n")
+            set ok to emit(state and vline)
+        set ii to ii + 1
+    set ok to emit(state and "\n")
+    return 0
 
 define cg_collect_old_exprs with expr and keys and exprs:
     if expr == 0:
@@ -780,10 +1395,10 @@ define type_name_to_code with tname:
 # unknown (unknown annotations fall back to the untyped default, matching the
 # Rust compiler which only special-cases the primitive and container names).
 define param_ann_to_code with tname:
-    set t to string_concat(tname and "")
+    set t to cg_base_type_name(string_concat(tname and ""))
     if t equals "Int":
         return 1
-    if t equals "Str":
+    if t equals "Str" || t equals "DynStr":
         return 2
     if t equals "List":
         return 4
@@ -793,11 +1408,6 @@ define param_ann_to_code with tname:
         return 8
     return 0
 
-# Seed parameter types into var_types: the annotation wins, then `borrow`
-# gives REFLIST, otherwise the untyped default Int. Mirrors the param seeding
-# in the Rust compiler's gen_function and return-type prepass — previously the
-# annotation was ignored here, so `display text` on a `text as Str` parameter
-# printed the pointer as a number.
 define seed_param_types with params and var_keys and var_values:
     set p_len to length_list(params)
     set p_idx to 0
@@ -806,7 +1416,7 @@ define seed_param_types with params and var_keys and var_values:
         set p_name to get_list(p_node and 0)
         set is_borrow to get_list(p_node and 1)
         set param_type to 1
-        if is_borrow == 1:
+        if is_borrow == 1 || is_borrow == 2:
             set param_type to 5
         if length_list(p_node) > 2:
             set ann_code to param_ann_to_code(get_list(p_node and 2))
@@ -1556,6 +2166,53 @@ define analyze_return_types with state and program:
             
             set idx to idx + 1
         set pass to pass + 1
+
+    # Also record declared/inferred return types for trait defs, methods, and trait impls
+    if length_list(program) > 7:
+        set td_rt to get_list(program and 7)
+        set tdi to 0
+        repeat while tdi < length_list(td_rt):
+            set sigs_rt to get_list(get_list(td_rt and tdi) and 2)
+            set sgi to 0
+            repeat while sgi < length_list(sigs_rt):
+                set sg to get_list(sigs_rt and sgi)
+                if length_list(sg) > 2:
+                    set sgrt to param_ann_to_code(get_list(sg and 2))
+                    if sgrt != 0:
+                        set okrt to map_put(keys and values and get_list(sg and 0) and sgrt)
+                set sgi to sgi + 1
+            set tdi to tdi + 1
+    if length_list(program) > 6:
+        set md_rt to get_list(program and 6)
+        set mdi to 0
+        repeat while mdi < length_list(md_rt):
+            set md to get_list(md_rt and mdi)
+            if length_list(md) > 5:
+                set mdrt to param_ann_to_code(get_list(md and 5))
+                if mdrt != 0:
+                    set okrt2 to map_put(keys and values and get_list(md and 1) and mdrt)
+            set mdi to mdi + 1
+    if length_list(program) > 8:
+        set ti_rt to get_list(program and 8)
+        set tii to 0
+        repeat while tii < length_list(ti_rt):
+            set ims_rt to get_list(get_list(ti_rt and tii) and 3)
+            set imi to 0
+            repeat while imi < length_list(ims_rt):
+                set imf to get_list(ims_rt and imi)
+                set imrt to 0
+                if length_list(imf) > 5:
+                    set imrt to param_ann_to_code(get_list(imf and 5))
+                if imrt == 0:
+                    set vk_im to create_list()
+                    set vv_im to create_list()
+                    set ok_im1 to seed_param_types(get_list(imf and 2) and vk_im and vv_im)
+                    set ok_im2 to collect_var_types(state and get_list(imf and 3) and vk_im and vv_im)
+                    set imrt to determine_ret_type(state and get_list(imf and 3) and vk_im and vv_im)
+                if imrt != 0:
+                    set okrt3 to map_put(keys and values and get_list(imf and 1) and imrt)
+                set imi to imi + 1
+            set tii to tii + 1
         
     return 0
 
@@ -1669,7 +2326,7 @@ define infer_type with state and expr and var_keys and var_values:
         if t != 0:
             return t
         return 1
-    if type == 20: # NODE_BORROW
+    if type == 20 || type == 58: # NODE_BORROW / NODE_MUT_BORROW
         set inner to get_list(expr and 1)
         set t to infer_type(state and inner and var_keys and var_values)
         if t == 4 || t == 5:
@@ -1677,6 +2334,12 @@ define infer_type with state and expr and var_keys and var_values:
         if t == 2 || t == 3 || t == 6:
             return 6
         return 5
+    if type == 25: # NODE_METHOD_CALL
+        set mname_it to get_list(expr and 2)
+        set mt_it to map_get(get_list(state and 3) and get_list(state and 4) and mname_it)
+        if mt_it != 0:
+            return mt_it
+        return 1
     if type == 21: # NODE_AWAIT
         set inner to get_list(expr and 1)
         return infer_type(state and inner and var_keys and var_values)
@@ -1778,7 +2441,7 @@ define is_accessor_name with name:
 define is_borrow_expr with expr and borrowed_keys and borrowed_values:
     set type to get_list(expr and 0)
 
-    if type == 20: # NODE_BORROW
+    if type == 20 || type == 58: # NODE_BORROW / NODE_MUT_BORROW
         return 1
 
     if type == 6: # NODE_CALL
@@ -2057,12 +2720,49 @@ define gen_function with state and func:
     if length_list(func) > 10 && get_list(func and 10) == 1:
         set fn_nogc to 1
     set okng to set_list(state and 33 and fn_nogc)
+
+    # Collect outer variables mutated by closures (EpCell boxing) & concrete struct/enum/trait-obj types
+    set cell_vars to create_list()
+    set okcm to cg_find_closure_muts_stmts(body and var_types_keys and cell_vars)
+    set ok_scv to set_list(state and 37 and (cell_vars + 0))
+
+    set var_sk to create_list()
+    set var_sv to create_list()
+    set ok_vst to cg_collect_var_struct_types(state and params and body and var_sk and var_sv)
+    set ok_svk to set_list(state and 40 and (var_sk + 0))
+    set ok_svv to set_list(state and 41 and (var_sv + 0))
+
+    # Box any parameter or local variable mutated inside a closure into an EpCell
+    set cbi to 0
+    repeat while cbi < length_list(cell_vars):
+        set cvnm to string_concat(get_list(cell_vars and cbi) and "")
+        set cv_c to cg_sanitize_name(cvnm)
+        set is_cp to 0
+        set cp_j to 0
+        repeat while cp_j < p_len:
+            if cvnm equals get_list(get_list(params and cp_j) and 0):
+                set is_cp to 1
+            set cp_j to cp_j + 1
+        set mkc to "ep_cell_new"
+        if fn_nogc == 1:
+            set mkc to "ep_nogc_cell_new"
+        if is_cp == 1:
+            set ok to emit(state and string_concat("    " and string_concat(cv_c and string_concat(" = " and string_concat(mkc and string_concat("(" and string_concat(cv_c and ");\n")))))))
+        else:
+            set ok to emit(state and string_concat("    " and string_concat(cv_c and string_concat(" = " and string_concat(mkc and "(0);\n")))))
+        set cbi to cbi + 1
+
     set nogc_k to create_list()
     set nogc_v to create_list()
+    set nogc_dk to create_list()
+    set nogc_dv to create_list()
     if fn_nogc == 1:
         set okng_c to cg_collect_nogc_owned(state and params and body and nogc_k and nogc_v)
+        set okng_d to cg_collect_nogc_drops_deep(state and params and body and var_sk and var_sv and nogc_dk and nogc_dv and cell_vars)
     set okngk to set_list(state and 34 and (nogc_k + 0))
     set okngv to set_list(state and 35 and (nogc_v + 0))
+    set okndk to set_list(state and 44 and (nogc_dk + 0))
+    set okndv to set_list(state and 45 and (nogc_dv + 0))
 
     if fn_nogc == 1:
         set ok to emit(state and "    /* zero-GC deterministic ownership mode: 0 GC roots, deterministic RAII drops */\n")
@@ -2093,6 +2793,8 @@ define gen_function with state and func:
                     set should_root to 1
                     if t == 1 || t == 7 || t == 8: # Int / Bool / Float
                         set should_root to cg_stmts_have_nonprim(state and body and string_concat(var_name and ""))
+                    if map_contains_key(cell_vars and var_name) == 1:
+                        set should_root to 1
                     if should_root == 1:
                         set root_line to "    ep_gc_push_root(&"
                         set root_line to string_concat(root_line and cg_sanitize_name(var_name))
@@ -2112,6 +2814,8 @@ define gen_function with state and func:
             set should_root to 1
             if t == 1 || t == 7 || t == 8: # Int / Bool / Float
                 set should_root to cg_stmts_have_nonprim(state and body and string_concat(p_name and ""))
+            if map_contains_key(cell_vars and p_name) == 1:
+                set should_root to 1
             if should_root == 1:
                 set root_line to "    ep_gc_push_root(&"
                 set root_line to string_concat(root_line and cg_sanitize_name(p_name))
@@ -2134,21 +2838,39 @@ define gen_function with state and func:
     # Emit cleanup label and exact root-stack restoration (or deterministic RAII drops in zero-GC mode)
     set ok to emit(state and "L_cleanup:\n")
     if fn_nogc == 1:
+        set emitted_drops to create_list()
+        set ddi to length_list(nogc_dk) - 1
+        repeat while ddi >= 0:
+            set dnm to string_concat(get_list(nogc_dk and ddi) and "")
+            set dvar to cg_sanitize_name(dnm)
+            set dspec to string_concat(get_list(nogc_dv and ddi) and "")
+            set dcall to cg_emit_nogc_drop_call(dspec and dvar)
+            set dline to string_concat("    if (" and string_concat(dvar and string_concat(" != 0) { " and string_concat(dcall and string_concat("; " and string_concat(dvar and " = 0; }\n"))))))
+            set ok to emit(state and dline)
+            set oked to append_list(emitted_drops and dnm)
+            set ddi to ddi - 1
         set dni to length_list(nogc_k) - 1
         repeat while dni >= 0:
-            set dvar to cg_sanitize_name(get_list(nogc_k and dni))
-            set dkind to get_list(nogc_v and dni)
-            set dfn to "ep_nogc_drop_obj"
-            if dkind == 1:
-                set dfn to "ep_nogc_drop_list"
-            if dkind == 2:
-                set dfn to "ep_nogc_drop_map"
-            set dline to string_concat("    if (" and string_concat(dvar and string_concat(" != 0) { " and string_concat(dfn and string_concat("(" and string_concat(dvar and string_concat("); " and string_concat(dvar and " = 0; }\n"))))))))
-            set ok to emit(state and dline)
+            set dnm2 to string_concat(get_list(nogc_k and dni) and "")
+            if map_contains_key(emitted_drops and dnm2) == 0:
+                set dvar to cg_sanitize_name(dnm2)
+                set dkind to get_list(nogc_v and dni)
+                set dfn to "ep_nogc_drop_obj"
+                if dkind == 1:
+                    set dfn to "ep_nogc_drop_list"
+                if dkind == 2:
+                    set dfn to "ep_nogc_drop_map"
+                set dline to string_concat("    if (" and string_concat(dvar and string_concat(" != 0) { " and string_concat(dfn and string_concat("(" and string_concat(dvar and string_concat("); " and string_concat(dvar and " = 0; }\n"))))))))
+                set ok to emit(state and dline)
             set dni to dni - 1
     else:
         set ok to emit(state and "    if (ep_gc_root_sp != _ep_saved_root_sp) ep_gc_restore_root_sp(_ep_saved_root_sp);\n")
     set okng0 to set_list(state and 33 and 0)
+    set okcv0 to set_list(state and 37 and (create_list() + 0))
+    set oksk0 to set_list(state and 40 and (create_list() + 0))
+    set oksv0 to set_list(state and 41 and (create_list() + 0))
+    set okdk0 to set_list(state and 44 and (create_list() + 0))
+    set okdv0 to set_list(state and 45 and (create_list() + 0))
         
     set idx to 0
     repeat while idx < num_vars:
@@ -2204,28 +2926,49 @@ define gen_statement with state and stmt and var_keys and var_values:
         # shared value on the next iteration (a heap-use-after-free). The
         # generational GC reclaims genuinely-unreachable lists after their roots
         # go out of scope, which is correct without ownership tracking.
+        # Wrap concrete struct value into EpTraitObj when target var has type `any:<Trait>`
+        set dst_st to cg_str_get(get_list(state and 40) and get_list(state and 41) and name)
+        if string_length(dst_st) > 4 && substring(dst_st and 0 and 4) equals "any:":
+            set src_st to cg_expr_concrete_type(state and expr and get_list(state and 40) and get_list(state and 41))
+            set expr_str to cg_wrap_trait_obj(state and expr_str and src_st and dst_st)
+
+        # If target variable is boxed in an EpCell (mutated inside a closure), write through the cell
+        if map_contains_key(get_list(state and 37) and name) == 1:
+            set cline to string_concat("    ep_cell_set(" and string_concat(cg_sanitize_name(name) and string_concat(", (long long)(" and string_concat(expr_str and "));\n"))))
+            set ok to emit(state and cline)
+            return 0
+
         if get_list(state and 33) == 1:
             set ok_k to get_list(state and 34)
             set ok_v to get_list(state and 35)
-            set dkind to cg_nogc_lookup(ok_k and ok_v and name)
-            if dkind > 0:
-                set dfn to "ep_nogc_drop_obj"
+            set dk to get_list(state and 44)
+            set dv to get_list(state and 45)
+            set dspec to cg_str_get(dk and dv and name)
+            if string_length(dspec) == 0:
+                set dkind to cg_nogc_lookup(ok_k and ok_v and name)
                 if dkind == 1:
-                    set dfn to "ep_nogc_drop_list"
+                    set dspec to "ep_nogc_drop_list"
                 if dkind == 2:
-                    set dfn to "ep_nogc_drop_map"
+                    set dspec to "ep_nogc_drop_map"
+                if dkind == 3:
+                    set dspec to "ep_nogc_drop_obj"
+            if string_length(dspec) > 0:
+                set eff_expr to expr_str
+                if dspec equals "ep_nogc_drop_str" && get_list(expr and 0) == 2:
+                    set eff_expr to string_concat("(long long)ep_nogc_alloc_str((const char*)(" and string_concat(expr_str and "))"))
                 set nid to get_list(state and 13)
                 set dummy to set_list(state and 13 and nid + 1)
                 set nids to cg_int_to_str(nid)
                 set sname to cg_sanitize_name(name)
-                set line to string_concat("    { long long _ng_new_" and string_concat(nids and string_concat(" = " and string_concat(expr_str and string_concat("; if (" and string_concat(sname and string_concat(" != 0 && " and string_concat(sname and string_concat(" != _ng_new_" and string_concat(nids and string_concat(") { " and string_concat(dfn and string_concat("(" and string_concat(sname and string_concat("); } " and string_concat(sname and string_concat(" = _ng_new_" and string_concat(nids and "; }\n"))))))))))))))))))
+                set dcall to cg_emit_nogc_drop_call(dspec and sname)
+                set line to string_concat("    { long long _ng_new_" and string_concat(nids and string_concat(" = (long long)(" and string_concat(eff_expr and string_concat("); if (" and string_concat(sname and string_concat(" != 0 && " and string_concat(sname and string_concat(" != _ng_new_" and string_concat(nids and string_concat(") { " and string_concat(dcall and string_concat("; } " and string_concat(sname and string_concat(" = _ng_new_" and string_concat(nids and "; }\n"))))))))))))))))
                 set ok to emit(state and line)
             else:
                 set line to string_concat("    " and string_concat(cg_sanitize_name(name) and string_concat(" = " and string_concat(expr_str and ";\n"))))
                 set ok to emit(state and line)
             if get_list(expr and 0) == 3:
                 set src_nm to string_concat(get_list(expr and 1) and "")
-                if (src_nm equals name) == 0 && cg_nogc_lookup(ok_k and ok_v and src_nm) > 0:
+                if (src_nm equals name) == 0 && (cg_nogc_lookup(ok_k and ok_v and src_nm) > 0 || string_length(cg_str_get(dk and dv and src_nm)) > 0):
                     set ok to emit(state and string_concat("    " and string_concat(cg_sanitize_name(src_nm) and " = 0;\n")))
         else:
             set line to "    "
@@ -2260,10 +3003,10 @@ define gen_statement with state and stmt and var_keys and var_values:
             set name to get_list(expr and 1)
             set t to map_get(var_keys and var_values and name)
             set is_ng_own to 0
-            if get_list(state and 33) == 1:
-                if cg_nogc_lookup(get_list(state and 34) and get_list(state and 35) and name) > 0:
+            if get_list(state and 33) == 1 && map_contains_key(get_list(state and 37) and name) == 0:
+                if cg_nogc_lookup(get_list(state and 34) and get_list(state and 35) and name) > 0 || string_length(cg_str_get(get_list(state and 44) and get_list(state and 45) and name)) > 0:
                     set is_ng_own to 1
-            if t == 4 || is_ng_own == 1: # TYPE_LIST or zero-GC owned handle
+            if (t == 4 && map_contains_key(get_list(state and 37) and name) == 0) || is_ng_own == 1: # TYPE_LIST or zero-GC owned handle
                 set null_line to "    "
                 set null_line to string_concat(null_line and cg_sanitize_name(name))
                 set null_line to string_concat(null_line and " = 0;\n")
@@ -2773,6 +3516,11 @@ define gen_expr with state and expr and var_keys and var_values:
         # variant. Local variables shadow variant names.
         if map_contains_key(var_keys and name) == 0:
             if map_contains_key(get_list(state and 12) and name) == 1:
+                if get_list(state and 33) == 1:
+                    set eres to "({ long long* _v = (long long*)ep_nogc_alloc_obj(sizeof(long long)); _v[0] = EP_TAG_"
+                    set eres to string_concat(eres and cg_mangle_unicode(name))
+                    set eres to string_concat(eres and "; (long long)_v; })")
+                    return eres
                 set eres to "({ long long* _v = (long long*)calloc(1, sizeof(long long)); _v[0] = EP_TAG_"
                 set eres to string_concat(eres and cg_mangle_unicode(name))
                 set eres to string_concat(eres and "; ep_gc_register_fields(_v, EP_OBJ_ENUM, 0); (long long)_v; })")
@@ -2785,6 +3533,8 @@ define gen_expr with state and expr and var_keys and var_values:
                 set fres to "(long long)"
                 set fres to string_concat(fres and cg_sanitize_name(name))
                 return fres
+        if map_contains_key(get_list(state and 37) and name) == 1:
+            return string_concat("ep_cell_get(" and string_concat(cg_sanitize_name(name) and ")"))
         return cg_sanitize_name(name)
         
     if type == 4: # NODE_BINARY
@@ -2865,6 +3615,16 @@ define gen_expr with state and expr and var_keys and var_values:
             set op_str to "-"
         if op == 3:
             set op_str to "*"
+
+        if get_list(state and 36) == 1 && (op == 1 || op == 2 || op == 3):
+            if length_list(expr) > 4 && get_list(expr and 4) == 2:
+                return string_concat("(/* no-overflow proven statically */ (" and string_concat(left_str and string_concat(" " and string_concat(op_str and string_concat(" " and string_concat(right_str and "))"))))))
+            set chk_fn to "ep_checked_add("
+            if op == 2:
+                set chk_fn to "ep_checked_sub("
+            if op == 3:
+                set chk_fn to "ep_checked_mul("
+            return string_concat(chk_fn and string_concat(left_str and string_concat(", " and string_concat(right_str and ")"))))
             
         set res to "("
         set res to string_concat(res and left_str)
@@ -3060,18 +3820,45 @@ define gen_expr with state and expr and var_keys and var_values:
                     set fres to string_concat(fres and ")")
                     return fres
 
-        # Zero-GC mode: route list/map alloc & drop directly to deterministic ep_nogc_*
+        # Zero-GC mode: route list/map/string alloc & drop directly to deterministic ep_nogc_*
         if get_list(state and 33) == 1:
             if "create_list" equals name && length_list(args) == 0:
                 return "ep_nogc_create_list()"
             if "create_map" equals name && length_list(args) == 0:
                 return "ep_nogc_create_map()"
+            if ("string_concat" equals name || "concat" equals name) && length_list(args) == 2:
+                set sa0 to gen_expr(state and get_list(args and 0) and var_keys and var_values)
+                set sa1 to gen_expr(state and get_list(args and 1) and var_keys and var_values)
+                return string_concat("(long long)ep_nogc_concat_str((const char*)(" and string_concat(sa0 and string_concat("), (const char*)(" and string_concat(sa1 and "))"))))
             if "free_list" equals name && length_list(args) == 1:
                 set a0c to gen_expr(state and get_list(args and 0) and var_keys and var_values)
                 return string_concat("ep_nogc_drop_list(" and string_concat(a0c and ")"))
             if "free_map" equals name && length_list(args) == 1:
                 set a0c to gen_expr(state and get_list(args and 0) and var_keys and var_values)
                 return string_concat("ep_nogc_drop_map(" and string_concat(a0c and ")"))
+            if "append_list" equals name && length_list(args) == 2:
+                set a0l to gen_expr(state and get_list(args and 0) and var_keys and var_values)
+                set a1e to get_list(args and 1)
+                set a1v to gen_expr(state and a1e and var_keys and var_values)
+                if get_list(a1e and 0) == 3:
+                    set anm_ap to string_concat(get_list(a1e and 1) and "")
+                    if cg_nogc_lookup(get_list(state and 34) and get_list(state and 35) and anm_ap) > 0 || string_length(cg_str_get(get_list(state and 44) and get_list(state and 45) and anm_ap)) > 0:
+                        set aid_ap to get_list(state and 13)
+                        set dummy_ap to set_list(state and 13 and aid_ap + 1)
+                        set aids_ap to cg_int_to_str(aid_ap)
+                        return string_concat("({ long long _ap_" and string_concat(aids_ap and string_concat(" = append_list(" and string_concat(a0l and string_concat(", " and string_concat(a1v and string_concat("); " and string_concat(cg_sanitize_name(anm_ap) and string_concat(" = 0; _ap_" and string_concat(aids_ap and "; })"))))))))))
+            if "map_insert" equals name && length_list(args) == 3:
+                set m0l to gen_expr(state and get_list(args and 0) and var_keys and var_values)
+                set m1k to gen_expr(state and get_list(args and 1) and var_keys and var_values)
+                set m2e to get_list(args and 2)
+                set m2v to gen_expr(state and m2e and var_keys and var_values)
+                if get_list(m2e and 0) == 3:
+                    set mnm_in to string_concat(get_list(m2e and 1) and "")
+                    if cg_nogc_lookup(get_list(state and 34) and get_list(state and 35) and mnm_in) > 0 || string_length(cg_str_get(get_list(state and 44) and get_list(state and 45) and mnm_in)) > 0:
+                        set mid_in to get_list(state and 13)
+                        set dummy_in to set_list(state and 13 and mid_in + 1)
+                        set mids_in to cg_int_to_str(mid_in)
+                        return string_concat("({ long long _mi_" and string_concat(mids_in and string_concat(" = map_insert(" and string_concat(m0l and string_concat(", " and string_concat(m1k and string_concat(", " and string_concat(m2v and string_concat("); " and string_concat(cg_sanitize_name(mnm_in) and string_concat(" = 0; _mi_" and string_concat(mids_in and "; })"))))))))))))
 
         set args_len to length_list(args)
         set func_keys to get_list(state and 3)
@@ -3079,6 +3866,9 @@ define gen_expr with state and expr and var_keys and var_values:
         if map_contains_key(func_keys and name) == 0:
             if map_contains_key(var_keys and name) == 1:
                 set is_indirect to 1
+
+        # Lookup callee declared parameter types for `any:<Trait>` auto-wrapping
+        set callee_ptypes to map_get(get_list(state and 46) and get_list(state and 47) and name)
 
         # Multi-argument calls evaluate arguments left-to-right into GC-rooted
         # temporaries (skipped in zero-GC mode where GC is disabled).
@@ -3093,6 +3883,11 @@ define gen_expr with state and expr and var_keys and var_values:
             repeat while idx < args_len:
                 set arg to get_list(args and idx)
                 set arg_val to gen_expr(state and arg and var_keys and var_values)
+                if callee_ptypes != 0 && idx < length_list(callee_ptypes):
+                    set dst_pt to string_concat(get_list(callee_ptypes and idx) and "")
+                    if string_length(dst_pt) > 4 && substring(dst_pt and 0 and 4) equals "any:":
+                        set src_pt to cg_expr_concrete_type(state and arg and get_list(state and 40) and get_list(state and 41))
+                        set arg_val to cg_wrap_trait_obj(state and arg_val and src_pt and dst_pt)
                 set tname to string_concat("_ca_" and cids)
                 set tname to string_concat(tname and "_")
                 set tname to string_concat(tname and cg_int_to_str(idx))
@@ -3112,7 +3907,7 @@ define gen_expr with state and expr and var_keys and var_values:
                     if idx == 0:
                         set needs_cast to 1
                 else:
-                    if "get_character" equals name || "substring" equals name:
+                    if "get_character" equals name || "substring" equals name || "string_to_list" equals name:
                         if idx == 0:
                             set needs_cast to 1
                     else:
@@ -3206,13 +4001,18 @@ define gen_expr with state and expr and var_keys and var_values:
         repeat while idx < args_len:
             set arg to get_list(args and idx)
             set arg_val to gen_expr(state and arg and var_keys and var_values)
+            if callee_ptypes != 0 && idx < length_list(callee_ptypes):
+                set dst_pt2 to string_concat(get_list(callee_ptypes and idx) and "")
+                if string_length(dst_pt2) > 4 && substring(dst_pt2 and 0 and 4) equals "any:":
+                    set src_pt2 to cg_expr_concrete_type(state and arg and get_list(state and 40) and get_list(state and 41))
+                    set arg_val to cg_wrap_trait_obj(state and arg_val and src_pt2 and dst_pt2)
             
             set needs_cast to 0
             if "read_file_content" equals name || "string_length" equals name || "display_string" equals name || "screen_write" equals name || "run_command" equals name || "ep_md5" equals name || "ep_sha256" equals name || "ep_net_connect" equals name:
                 if idx == 0:
                     set needs_cast to 1
             else:
-                if "get_character" equals name || "substring" equals name:
+                if "get_character" equals name || "substring" equals name || "string_to_list" equals name:
                     if idx == 0:
                         set needs_cast to 1
                 else:
@@ -3290,12 +4090,14 @@ define gen_expr with state and expr and var_keys and var_values:
             set nulls to ""
             set nk to get_list(state and 34)
             set nv to get_list(state and 35)
+            set ndk to get_list(state and 44)
+            set ndv to get_list(state and 45)
             set ai_m to 0
             repeat while ai_m < args_len:
                 set ma to get_list(args and ai_m)
                 if get_list(ma and 0) == 3:
                     set mnm to string_concat(get_list(ma and 1) and "")
-                    if cg_nogc_lookup(nk and nv and mnm) > 0:
+                    if cg_nogc_lookup(nk and nv and mnm) > 0 || string_length(cg_str_get(ndk and ndv and mnm)) > 0:
                         set nulls to string_concat(nulls and string_concat(" " and string_concat(cg_sanitize_name(mnm) and " = 0;")))
                 set ai_m to ai_m + 1
             if string_length(nulls) > 0:
@@ -3316,7 +4118,7 @@ define gen_expr with state and expr and var_keys and var_values:
         set res to string_concat(res and ")")
         return res
         
-    if type == 20: # NODE_BORROW
+    if type == 20 || type == 58: # NODE_BORROW / NODE_MUT_BORROW
         set inner to get_list(expr and 1)
         return gen_expr(state and inner and var_keys and var_values)
         
@@ -3388,6 +4190,8 @@ define gen_expr with state and expr and var_keys and var_values:
             set fval to get_list(fpair and 1)
             set fval_str to gen_expr(state and fval and var_keys and var_values)
             set fval_t to infer_type(state and fval and var_keys and var_values)
+            if get_list(state and 33) == 1 && get_list(fval and 0) == 2 && cg_struct_field_is_dynstr(state and struct_name and fname) == 1:
+                set fval_str to string_concat("(long long)ep_nogc_alloc_str((const char*)(" and string_concat(fval_str and "))"))
             set res to string_concat(res and "{ long long _fv = (long long)(")
             set res to string_concat(res and fval_str)
             set res to string_concat(res and "); _s_")
@@ -3395,6 +4199,10 @@ define gen_expr with state and expr and var_keys and var_values:
             set res to string_concat(res and "[EP_FIELD_")
             set res to string_concat(res and fname)
             set res to string_concat(res and "] = _fv;")
+            if get_list(state and 33) == 1 && get_list(fval and 0) == 3:
+                set fnm_mv to string_concat(get_list(fval and 1) and "")
+                if cg_nogc_lookup(get_list(state and 34) and get_list(state and 35) and fnm_mv) > 0 || string_length(cg_str_get(get_list(state and 44) and get_list(state and 45) and fnm_mv)) > 0:
+                    set res to string_concat(res and string_concat(" " and string_concat(cg_sanitize_name(fnm_mv) and " = 0;")))
             if fval_t != 8 && get_list(state and 33) == 0:
                 set res to string_concat(res and " ep_gc_write_barrier(_s_")
                 set res to string_concat(res and sids)
@@ -3413,20 +4221,34 @@ define gen_expr with state and expr and var_keys and var_values:
         set method_name to get_list(expr and 2)
         set args to get_list(expr and 3)
         set obj_str to gen_expr(state and obj and var_keys and var_values)
+        set obj_ct to cg_expr_concrete_type(state and obj and get_list(state and 40) and get_list(state and 41))
+        set is_trait_obj to 0
+        set trait_nm to ""
+        if string_length(obj_ct) > 4 && substring(obj_ct and 0 and 4) equals "any:":
+            set is_trait_obj to 1
+            set trait_nm to substring(obj_ct and 4 and string_length(obj_ct) - 4)
         set args_len to length_list(args)
         set mid to get_list(state and 13)
         set dummy to set_list(state and 13 and mid + 1)
         set mids to cg_int_to_str(mid)
+        set in_nogc to get_list(state and 33)
         set res to "({ long long _mr_"
         set res to string_concat(res and mids)
         set res to string_concat(res and " = (long long)(")
         set res to string_concat(res and obj_str)
-        set res to string_concat(res and "); ep_gc_push_root(&_mr_")
-        set res to string_concat(res and mids)
-        set res to string_concat(res and "); ")
-        set mpushed to 1
+        if in_nogc == 1:
+            set res to string_concat(res and "); ")
+            set mpushed to 0
+        else:
+            set res to string_concat(res and "); ep_gc_push_root(&_mr_")
+            set res to string_concat(res and mids)
+            set res to string_concat(res and "); ")
+            set mpushed to 1
         set margs_call to create_list()
-        set ok to append_list(margs_call and string_concat("_mr_" and mids))
+        if is_trait_obj == 1:
+            set ok to append_list(margs_call and string_concat("((EpTraitObj*)_mr_" and string_concat(mids and ")->data")))
+        else:
+            set ok to append_list(margs_call and string_concat("_mr_" and mids))
         set idx to 0
         repeat while idx < args_len:
             set arg to get_list(args and idx)
@@ -3440,7 +4262,7 @@ define gen_expr with state and expr and var_keys and var_values:
             set res to string_concat(res and arg_str)
             set res to string_concat(res and "); ")
             set arg_nt to get_list(arg and 0)
-            if arg_nt != 1 && arg_nt != 42 && arg_nt != 31:
+            if in_nogc == 0 && arg_nt != 1 && arg_nt != 42 && arg_nt != 31:
                 set res to string_concat(res and "ep_gc_push_root(&")
                 set res to string_concat(res and tname)
                 set res to string_concat(res and "); ")
@@ -3451,12 +4273,23 @@ define gen_expr with state and expr and var_keys and var_values:
         set res to string_concat(res and "long long _mc_")
         set res to string_concat(res and mids)
         set res to string_concat(res and " = ")
-        set res to string_concat(res and cg_sanitize_name(method_name))
+        if is_trait_obj == 1:
+            set res to string_concat(res and string_concat("((EpVTable_" and string_concat(cg_mangle_unicode(trait_nm) and string_concat("*)((EpTraitObj*)_mr_" and string_concat(mids and string_concat(")->vtable)->" and cg_sanitize_name(method_name)))))))
+        else:
+            set target_mfn to cg_sanitize_name(method_name)
+            if string_length(obj_ct) > 0:
+                set qual_m to string_concat(cg_mangle_unicode(cg_base_type_name(obj_ct)) and string_concat("_" and cg_sanitize_name(method_name)))
+                if map_contains_key(get_list(state and 48) and qual_m) == 1:
+                    set target_mfn to qual_m
+            set res to string_concat(res and target_mfn)
         set res to string_concat(res and "(")
         set res to string_concat(res and join_strings(margs_call))
-        set res to string_concat(res and "); ep_gc_pop_roots(")
-        set res to string_concat(res and cg_int_to_str(mpushed))
-        set res to string_concat(res and "); _mc_")
+        if mpushed > 0:
+            set res to string_concat(res and "); ep_gc_pop_roots(")
+            set res to string_concat(res and cg_int_to_str(mpushed))
+            set res to string_concat(res and "); _mc_")
+        else:
+            set res to string_concat(res and "); _mc_")
         set res to string_concat(res and mids)
         set res to string_concat(res and "; })")
         return res
@@ -3471,23 +4304,36 @@ define gen_expr with state and expr and var_keys and var_values:
         set eids to cg_int_to_str(eid)
         set res to "({ long long* _v_"
         set res to string_concat(res and eids)
-        set res to string_concat(res and " = (long long*)calloc(")
-        set res to string_concat(res and cg_int_to_str(alloc_size))
-        set res to string_concat(res and ", sizeof(long long)); _v_")
-        set res to string_concat(res and eids)
-        set res to string_concat(res and "[0] = EP_TAG_")
-        set res to string_concat(res and cg_mangle_unicode(variant_name))
-        set res to string_concat(res and "; ep_gc_register_fields(_v_")
-        set res to string_concat(res and eids)
-        set res to string_concat(res and ", EP_OBJ_ENUM, ")
-        set res to string_concat(res and cg_int_to_str(args_len))
-        set res to string_concat(res and "); long long _vr_")
-        set res to string_concat(res and eids)
-        set res to string_concat(res and " = (long long)_v_")
-        set res to string_concat(res and eids)
-        set res to string_concat(res and "; ep_gc_push_root(&_vr_")
-        set res to string_concat(res and eids)
-        set res to string_concat(res and "); ")
+        if get_list(state and 33) == 1:
+            set res to string_concat(res and " = (long long*)ep_nogc_alloc_obj(")
+            set res to string_concat(res and cg_int_to_str(alloc_size))
+            set res to string_concat(res and " * sizeof(long long)); _v_")
+            set res to string_concat(res and eids)
+            set res to string_concat(res and "[0] = EP_TAG_")
+            set res to string_concat(res and cg_mangle_unicode(variant_name))
+            set res to string_concat(res and "; long long _vr_")
+            set res to string_concat(res and eids)
+            set res to string_concat(res and " = (long long)_v_")
+            set res to string_concat(res and eids)
+            set res to string_concat(res and "; ")
+        else:
+            set res to string_concat(res and " = (long long*)calloc(")
+            set res to string_concat(res and cg_int_to_str(alloc_size))
+            set res to string_concat(res and ", sizeof(long long)); _v_")
+            set res to string_concat(res and eids)
+            set res to string_concat(res and "[0] = EP_TAG_")
+            set res to string_concat(res and cg_mangle_unicode(variant_name))
+            set res to string_concat(res and "; ep_gc_register_fields(_v_")
+            set res to string_concat(res and eids)
+            set res to string_concat(res and ", EP_OBJ_ENUM, ")
+            set res to string_concat(res and cg_int_to_str(args_len))
+            set res to string_concat(res and "); long long _vr_")
+            set res to string_concat(res and eids)
+            set res to string_concat(res and " = (long long)_v_")
+            set res to string_concat(res and eids)
+            set res to string_concat(res and "; ep_gc_push_root(&_vr_")
+            set res to string_concat(res and eids)
+            set res to string_concat(res and "); ")
         set a_idx to 0
         repeat while a_idx < args_len:
             set arg to get_list(args and a_idx)
@@ -3500,13 +4346,19 @@ define gen_expr with state and expr and var_keys and var_values:
             set res to string_concat(res and "[")
             set res to string_concat(res and cg_int_to_str(a_idx + 1))
             set res to string_concat(res and "] = _ev;")
-            if arg_t != 8:
+            if get_list(state and 33) == 1 && get_list(arg and 0) == 3:
+                set enm_mv to string_concat(get_list(arg and 1) and "")
+                if cg_nogc_lookup(get_list(state and 34) and get_list(state and 35) and enm_mv) > 0 || string_length(cg_str_get(get_list(state and 44) and get_list(state and 45) and enm_mv)) > 0:
+                    set res to string_concat(res and string_concat(" " and string_concat(cg_sanitize_name(enm_mv) and " = 0;")))
+            if arg_t != 8 && get_list(state and 33) == 0:
                 set res to string_concat(res and " ep_gc_write_barrier(_v_")
                 set res to string_concat(res and eids)
                 set res to string_concat(res and ", _ev);")
             set res to string_concat(res and " } ")
             set a_idx to a_idx + 1
-        set res to string_concat(res and "ep_gc_pop_roots(1); _vr_")
+        if get_list(state and 33) == 0:
+            set res to string_concat(res and "ep_gc_pop_roots(1); ")
+        set res to string_concat(res and "_vr_")
         set res to string_concat(res and eids)
         set res to string_concat(res and "; })")
         return res
@@ -3616,8 +4468,18 @@ define gen_expr with state and expr and var_keys and var_values:
 
         # ---- generate the lifted function into a swap buffer ----
         set saved_lines to get_list(state and 0)
+        set saved_cells to get_list(state and 37)
+        set cl_cells to create_list()
+        set cci to 0
+        repeat while cci < n_caps:
+            set cnm_cc to string_concat(get_list(captured and cci) and "")
+            if map_contains_key(saved_cells and cnm_cc) == 1:
+                set okcc to append_list(cl_cells and cnm_cc)
+            set cci to cci + 1
+        set ok_sc1 to set_list(state and 37 and (cl_cells + 0))
         set fresh to create_list() + 0
         set dummy2 to set_list(state and 0 and fresh)
+        set cl_nogc to get_list(state and 33)
 
         set hdr to "long long "
         set hdr to string_concat(hdr and cname)
@@ -3628,7 +4490,10 @@ define gen_expr with state and expr and var_keys and var_values:
             set hdr to string_concat(hdr and ", long long ")
             set hdr to string_concat(hdr and cg_sanitize_name(get_list(p_node and 0)))
             set hp_i to hp_i + 1
-        set hdr to string_concat(hdr and ") {\n    long long ret_val = 0;\n    int _ep_saved_root_sp = ep_gc_root_sp;\n")
+        if cl_nogc == 1:
+            set hdr to string_concat(hdr and ") {\n    long long ret_val = 0;\n")
+        else:
+            set hdr to string_concat(hdr and ") {\n    long long ret_val = 0;\n    int _ep_saved_root_sp = ep_gc_root_sp;\n")
         set okh to emit(state and hdr)
         set cp_i to 0
         repeat while cp_i < n_caps:
@@ -3637,9 +4502,12 @@ define gen_expr with state and expr and var_keys and var_values:
             set unp to string_concat(unp and cap_c)
             set unp to string_concat(unp and " = ((long long*)_ep_env)[")
             set unp to string_concat(unp and cg_int_to_str(cp_i))
-            set unp to string_concat(unp and "];\n    ep_gc_push_root(&")
-            set unp to string_concat(unp and cap_c)
-            set unp to string_concat(unp and ");\n")
+            if cl_nogc == 1:
+                set unp to string_concat(unp and "];\n")
+            else:
+                set unp to string_concat(unp and "];\n    ep_gc_push_root(&")
+                set unp to string_concat(unp and cap_c)
+                set unp to string_concat(unp and ");\n")
             set oku to emit(state and unp)
             set cp_i to cp_i + 1
 
@@ -3655,11 +4523,12 @@ define gen_expr with state and expr and var_keys and var_values:
         repeat while pv_i < p_len:
             set p_node to get_list(params and pv_i)
             set okpv to map_put(c_keys and c_values and get_list(p_node and 0) and 1)
-            set p_c to cg_sanitize_name(get_list(p_node and 0))
-            set proot to "    ep_gc_push_root(&"
-            set proot to string_concat(proot and p_c)
-            set proot to string_concat(proot and ");\n")
-            set okpr to emit(state and proot)
+            if cl_nogc == 0:
+                set p_c to cg_sanitize_name(get_list(p_node and 0))
+                set proot to "    ep_gc_push_root(&"
+                set proot to string_concat(proot and p_c)
+                set proot to string_concat(proot and ");\n")
+                set okpr to emit(state and proot)
             set pv_i to pv_i + 1
         set b_keys to create_list()
         set b_values to create_list()
@@ -3684,9 +4553,12 @@ define gen_expr with state and expr and var_keys and var_values:
                         set b_c to cg_sanitize_name(bname)
                         set dec to "    long long "
                         set dec to string_concat(dec and b_c)
-                        set dec to string_concat(dec and " = 0;\n    ep_gc_push_root(&")
-                        set dec to string_concat(dec and b_c)
-                        set dec to string_concat(dec and ");\n")
+                        if cl_nogc == 1:
+                            set dec to string_concat(dec and " = 0;\n")
+                        else:
+                            set dec to string_concat(dec and " = 0;\n    ep_gc_push_root(&")
+                            set dec to string_concat(dec and b_c)
+                            set dec to string_concat(dec and ");\n")
                         set okd to emit(state and dec)
             set okbm to map_put(c_keys and c_values and bname and get_list(b_values and bv_i))
             set bv_i to bv_i + 1
@@ -3696,17 +4568,24 @@ define gen_expr with state and expr and var_keys and var_values:
         repeat while bs_i < bs_len:
             set okst to gen_statement(state and get_list(body and bs_i) and c_keys and c_values)
             set bs_i to bs_i + 1
-        set okft to emit(state and "L_cleanup:\n    if (ep_gc_root_sp != _ep_saved_root_sp) ep_gc_restore_root_sp(_ep_saved_root_sp);\n    return ret_val;\n}\n\n")
+        if cl_nogc == 1:
+            set okft to emit(state and "L_cleanup:\n    return ret_val;\n}\n\n")
+        else:
+            set okft to emit(state and "L_cleanup:\n    if (ep_gc_root_sp != _ep_saved_root_sp) ep_gc_restore_root_sp(_ep_saved_root_sp);\n    return ret_val;\n}\n\n")
 
         set closure_text to join_strings(fresh)
         set dummy3 to set_list(state and 0 and saved_lines)
+        set ok_sc2 to set_list(state and 37 and saved_cells)
         set cbodies to get_list(state and 11)
         set okcb to append_list(cbodies and closure_text)
 
-        # ---- creation expression (GC-registered EP_OBJ_CLOSURE so captures are traced) ----
+        # ---- creation expression (GC-registered EP_OBJ_CLOSURE or zero-GC ep_nogc_alloc_obj) ----
         set res to "({ EpClosure* _cl_"
         set res to string_concat(res and cg_int_to_str(cidx))
-        set res to string_concat(res and " = (EpClosure*)calloc(1, sizeof(EpClosure) + ")
+        if cl_nogc == 1:
+            set res to string_concat(res and " = (EpClosure*)ep_nogc_alloc_obj(sizeof(EpClosure) + ")
+        else:
+            set res to string_concat(res and " = (EpClosure*)calloc(1, sizeof(EpClosure) + ")
         set res to string_concat(res and cg_int_to_str(n_caps))
         set res to string_concat(res and " * sizeof(long long)); _cl_")
         set res to string_concat(res and cg_int_to_str(cidx))
@@ -3725,11 +4604,14 @@ define gen_expr with state and expr and var_keys and var_values:
             set res to string_concat(res and cg_sanitize_name(get_list(captured and ce_i)))
             set res to string_concat(res and ";")
             set ce_i to ce_i + 1
-        set res to string_concat(res and " ep_gc_register_fields(_cl_")
-        set res to string_concat(res and cg_int_to_str(cidx))
-        set res to string_concat(res and ", EP_OBJ_CLOSURE, ")
-        set res to string_concat(res and cg_int_to_str(n_caps))
-        set res to string_concat(res and "); (long long)_cl_")
+        if cl_nogc == 1:
+            set res to string_concat(res and " (long long)_cl_")
+        else:
+            set res to string_concat(res and " ep_gc_register_fields(_cl_")
+            set res to string_concat(res and cg_int_to_str(cidx))
+            set res to string_concat(res and ", EP_OBJ_CLOSURE, ")
+            set res to string_concat(res and cg_int_to_str(n_caps))
+            set res to string_concat(res and "); (long long)_cl_")
         set res to string_concat(res and cg_int_to_str(cidx))
         set res to string_concat(res and "; })")
         return res
@@ -4339,7 +5221,7 @@ define check_safety_stmts with func and stmts and var_keys and var_values and st
                 set ok to dec_borrow_count(old_target and count_keys and count_values)
                 
             set expr_type to get_list(expr and 0)
-            if expr_type == 20: # NODE_BORROW
+            if expr_type == 20 || expr_type == 58: # NODE_BORROW / NODE_MUT_BORROW
                 set inner to get_list(expr and 1)
                 set inner_type to get_list(inner and 0)
                 if inner_type == 3: # NODE_IDENT
@@ -4479,7 +5361,7 @@ define check_safety_stmts with func and stmts and var_keys and var_values and st
             if ok == 0:
                 return 0
             set expr_type to get_list(expr and 0)
-            if expr_type == 20: # NODE_BORROW
+            if expr_type == 20 || expr_type == 58: # NODE_BORROW / NODE_MUT_BORROW
                 set inner to get_list(expr and 1)
                 set inner_type to get_list(inner and 0)
                 if inner_type == 3: # NODE_IDENT
@@ -4730,7 +5612,7 @@ define analyze_safety_one with state and func and params and body:
         set p_name to get_list(p_node and 0)
         set is_borrow to get_list(p_node and 1)
         set param_type to 1
-        if is_borrow == 1:
+        if is_borrow == 1 || is_borrow == 2:
             set param_type to 5
         set ok to map_put(var_keys and var_values and p_name and param_type)
         set p_idx to p_idx + 1
@@ -4844,11 +5726,43 @@ define validate_program_safety with program:
     return analyze_safety(state and program)
 
 define generate_c with program and is_test_mode:
-    return generate_c_with_opts(program and is_test_mode and 0)
+    return generate_c_full(program and is_test_mode and 0 and 0)
 
 define generate_c_with_opts with program and is_test_mode and nogc_mode:
+    return generate_c_full(program and is_test_mode and nogc_mode and 0)
+
+define generate_c_full with program and is_test_mode and nogc_mode and check_overflow:
     set state to create_codegen_state()
     set okngm to set_list(state and 32 and nogc_mode)
+    set okovf to set_list(state and 36 and check_overflow)
+    set prog_len_init to length_list(program)
+    if prog_len_init > 4:
+        set ok_sd to set_list(state and 42 and get_list(program and 4))
+    if prog_len_init > 5:
+        set ok_ed to set_list(state and 43 and get_list(program and 5))
+    if prog_len_init > 7:
+        set ok_td to set_list(state and 38 and get_list(program and 7))
+    if prog_len_init > 8:
+        set ok_ti to set_list(state and 39 and get_list(program and 8))
+    # Populate callee declared parameter types (for `any:<Trait>` argument wrapping)
+    set fpt_k to get_list(state and 46)
+    set fpt_v to get_list(state and 47)
+    set funcs_pt to get_list(program and 3)
+    set fpi to 0
+    repeat while fpi < length_list(funcs_pt):
+        set f_pt to get_list(funcs_pt and fpi)
+        set f_ps to get_list(f_pt and 2)
+        set f_pts to create_list()
+        set pj to 0
+        repeat while pj < length_list(f_ps):
+            set p_n to get_list(f_ps and pj)
+            set p_ts to ""
+            if length_list(p_n) > 2:
+                set p_ts to string_concat(get_list(p_n and 2) and "")
+            set okpt to append_list(f_pts and p_ts)
+            set pj to pj + 1
+        set okfp to map_put(fpt_k and fpt_v and get_list(f_pt and 1) and (f_pts + 0))
+        set fpi to fpi + 1
     set ok to collect_global_names(state and program)
     set ok to analyze_return_types(state and program)
     set ok to collect_prim_param_flags(state and program)
@@ -4949,6 +5863,21 @@ define generate_c_with_opts with program and is_test_mode and nogc_mode:
                 set line to string_concat(line and "\n")
                 set ok to emit(state and line)
                 set ts_idx to ts_idx + 1
+
+    # Emit deep recursive zero-GC RAII destructors if --no-gc or any function has nogc
+    set any_nogc to nogc_mode
+    set fng_i to 0
+    set fng_list to get_list(program and 3)
+    repeat while fng_i < length_list(fng_list):
+        set fng_fn to get_list(fng_list and fng_i)
+        if length_list(fng_fn) > 10 && get_list(fng_fn and 10) == 1:
+            set any_nogc to 1
+        set fng_i to fng_i + 1
+    if any_nogc == 1:
+        set ok_nd to cg_emit_nogc_destructors(state and program)
+
+    # Emit Dynamic Trait Object VTable struct typedefs
+    set ok_vtd to cg_emit_trait_vtable_defs(state and program)
     
     # Build the variant -> field-type-codes map so `check` bindings get typed
     # (e.g. an Error(message as Str) payload displays as %s, not %lld).
@@ -5119,6 +6048,58 @@ define generate_c_with_opts with program and is_test_mode and nogc_mode:
         set idx to idx + 1
     set ok to emit(state and "\n")
 
+    # Emit prototypes for struct methods and concrete trait impl methods (<Type>_<Method>)
+    if prog_len > 6:
+        set pm_defs to get_list(program and 6)
+        set pmi to 0
+        repeat while pmi < length_list(pm_defs):
+            set pmd to get_list(pm_defs and pmi)
+            set pm_name to cg_sanitize_name(get_list(pmd and 1))
+            set pm_params to get_list(pmd and 3)
+            set pmp to string_concat("long long " and string_concat(pm_name and "(long long"))
+            set pmpi to 0
+            repeat while pmpi < length_list(pm_params):
+                set pmp to string_concat(pmp and ", long long")
+                set pmpi to pmpi + 1
+            set pmp to string_concat(pmp and ");\n")
+            set ok to emit(state and pmp)
+            set pmi to pmi + 1
+    set ti_mnames to get_list(state and 48)
+    set bare_ti_protos to create_list()
+    if prog_len > 8:
+        set pt_impls to get_list(program and 8)
+        set pti to 0
+        repeat while pti < length_list(pt_impls):
+            set ptimp to get_list(pt_impls and pti)
+            set pty_c to cg_mangle_unicode(get_list(ptimp and 2))
+            set ptims to get_list(ptimp and 3)
+            set ptmi to 0
+            repeat while ptmi < length_list(ptims):
+                set ptim to get_list(ptims and ptmi)
+                set pt_mname to string_concat(get_list(ptim and 1) and "")
+                set pt_qual to string_concat(pty_c and string_concat("_" and cg_sanitize_name(pt_mname)))
+                set pt_ps to get_list(ptim and 2)
+                set ok_tm to append_list(ti_mnames and pt_qual)
+                set ptp to string_concat("long long " and string_concat(pt_qual and "(long long"))
+                set ptpi to 0
+                repeat while ptpi < length_list(pt_ps):
+                    set ptp to string_concat(ptp and ", long long")
+                    set ptpi to ptpi + 1
+                set ptp to string_concat(ptp and ");\n")
+                set ok to emit(state and ptp)
+                if contains_string_val(bare_ti_protos and pt_mname) == 0:
+                    set ok_btp to append_list(bare_ti_protos and pt_mname)
+                    set ptp2 to string_concat("long long " and string_concat(cg_sanitize_name(pt_mname) and "(long long"))
+                    set ptpi2 to 0
+                    repeat while ptpi2 < length_list(pt_ps):
+                        set ptp2 to string_concat(ptp2 and ", long long")
+                        set ptpi2 to ptpi2 + 1
+                    set ptp2 to string_concat(ptp2 and ");\n")
+                    set ok to emit(state and ptp2)
+                set ptmi to ptmi + 1
+            set pti to pti + 1
+    set ok_vti to cg_emit_trait_vtable_instances(state and program)
+
     # Collect and emit thread spawn wrappers
     set spawn_list to collect_all_spawns(program)
     set dummy to set_codegen_spawn_list(state and spawn_list)
@@ -5240,10 +6221,9 @@ define generate_c_with_opts with program and is_test_mode and nogc_mode:
             set ok to gen_function(state and method_func)
             set md_idx to md_idx + 1
 
-    # Emit trait-implementation methods (index 8). Each impl is
-    # [41, trait_name, type_name, methods]; methods are function nodes. They are
-    # dispatched by bare method name (p.size() -> size(p)), so emit each distinct
-    # method name once — deduplicated across impls.
+    # Emit trait-implementation methods (index 8). Emit EVERY concrete
+    # <Type>_<Method> for vtable + concrete dispatch, AND keep one bare
+    # <Method> alias for backwards compat with untyped method calls.
     set emitted_methods to create_list()
     if prog_len > 8:
         set trait_impls to get_list(program and 8)
@@ -5251,27 +6231,31 @@ define generate_c_with_opts with program and is_test_mode and nogc_mode:
         set ti_idx to 0
         repeat while ti_idx < ti_len:
             set timpl to get_list(trait_impls and ti_idx)
+            set timpl_type to cg_mangle_unicode(get_list(timpl and 2))
             set imethods to get_list(timpl and 3)
             set im_len to length_list(imethods)
             set im_idx to 0
             repeat while im_idx < im_len:
                 set imeth to get_list(imethods and im_idx)
                 set imeth_name to get_list(imeth and 1)
+                set tparams to get_list(imeth and 2)
+                set tbody to get_list(imeth and 3)
+                set tfull to create_list() + 0
+                set tself to create_list() + 0
+                set ok to append_list(tself and "self")
+                set ok to append_list(tself and 0)
+                set ok to append_list(tself and get_list(timpl and 2))
+                set ok to append_list(tfull and tself)
+                set tp_len to length_list(tparams)
+                set tp_idx to 0
+                repeat while tp_idx < tp_len:
+                    set ok to append_list(tfull and get_list(tparams and tp_idx))
+                    set tp_idx to tp_idx + 1
+                set qual_name to string_concat(timpl_type and string_concat("_" and cg_sanitize_name(imeth_name)))
+                set tfunc_q to make_node_func(qual_name and tfull and tbody and 0) + 0
+                set ok to gen_function(state and tfunc_q)
                 if contains_string_val(emitted_methods and imeth_name) == 0:
                     set ok to append_list(emitted_methods and imeth_name)
-                    # Build a function with self prepended to the method's params.
-                    set tparams to get_list(imeth and 2)
-                    set tbody to get_list(imeth and 3)
-                    set tfull to create_list() + 0
-                    set tself to create_list() + 0
-                    set ok to append_list(tself and "self")
-                    set ok to append_list(tself and 0)
-                    set ok to append_list(tfull and tself)
-                    set tp_len to length_list(tparams)
-                    set tp_idx to 0
-                    repeat while tp_idx < tp_len:
-                        set ok to append_list(tfull and get_list(tparams and tp_idx))
-                        set tp_idx to tp_idx + 1
                     set tfunc to make_node_func(imeth_name and tfull and tbody and 0) + 0
                     set ok to gen_function(state and tfunc)
                 set im_idx to im_idx + 1

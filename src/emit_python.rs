@@ -115,6 +115,7 @@ fn type_to_python_hint(ta: &TypeAnnotation) -> String {
         TypeAnnotation::List => "list".to_string(),
         TypeAnnotation::UserDefined(name) => name.clone(),
         TypeAnnotation::Generic(name, _) => name.clone(),
+        TypeAnnotation::TraitObj(name) => name.clone(),
     }
 }
 
@@ -649,7 +650,7 @@ fn emit_expr(out: &mut String, expr: &ExprNode) {
             out.push_str(".get()");
         }
 
-        ExprNode::Borrow(inner) => {
+        ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
             // Python has no borrow concept — just emit the value
             emit_expr(out, &inner.node);
         }

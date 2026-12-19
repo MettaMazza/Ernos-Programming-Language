@@ -76,6 +76,8 @@ define ep_pe_fmt_type with prof and tname:
         return ep_pe_word(prof and "type_str")
     if s equals "List":
         return ep_pe_word(prof and "type_list")
+    if string_length(s) > 4 && substring(s and 0 and 4) equals "any:":
+        return string_concat(ep_pe_word(prof and "any_trait") and string_concat(" " and substring(s and 4 and string_length(s) - 4)))
     # Preserve generic syntax e.g. Option<Int> -> Option<Number>
     set n to string_length(s)
     set lt to 0 - 1
@@ -103,6 +105,18 @@ define ep_pe_fmt_type with prof and tname:
                 set start to j + 1
             set j to j + 1
         set ok to append_list(parts and string_trim(substring(inner and start and in_len - start)))
+        if base equals "List":
+            set w_list to ep_pe_word(prof and "type_list")
+            set w_of to ep_pe_word(prof and "of")
+            set w_and to ep_pe_word(prof and "and")
+            set lres to string_concat(w_list and string_concat(" " and string_concat(w_of and " ")))
+            set pi to 0
+            repeat while pi < length_list(parts):
+                if pi > 0:
+                    set lres to string_concat(lres and string_concat(" " and string_concat(w_and and " ")))
+                set lres to string_concat(lres and ep_pe_fmt_type(prof and get_list(parts and pi)))
+                set pi to pi + 1
+            return lres
         set res to string_concat(base and "<")
         set pi to 0
         repeat while pi < length_list(parts):
@@ -135,6 +149,7 @@ define ep_pe_fmt_params with prof and params:
     set w_and to ep_pe_word(prof and "and")
     set w_as to ep_pe_word(prof and "as")
     set w_borrow to ep_pe_word(prof and "borrow")
+    set w_mut_borrow to ep_pe_word(prof and "mut_borrow")
     set res to ""
     set i to 0
     repeat while i < n:
@@ -145,9 +160,13 @@ define ep_pe_fmt_params with prof and params:
         set pn to get_list(params and i)
         set pname to string_concat(get_list(pn and 0) and "")
         set is_b to get_list(pn and 1)
-        if is_b == 1:
-            set res to string_concat(res and w_borrow)
+        if is_b == 2:
+            set res to string_concat(res and w_mut_borrow)
             set res to string_concat(res and " ")
+        else:
+            if is_b == 1:
+                set res to string_concat(res and w_borrow)
+                set res to string_concat(res and " ")
         set res to string_concat(res and pname)
         if length_list(pn) > 2:
             set pty to string_concat(get_list(pn and 2) and "")
@@ -204,6 +223,8 @@ define ep_pe_fmt_expr with prof and expr and prec:
         return string_concat(ep_pe_word(prof and "receive_from") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
     if t == 20: # BORROW
         return string_concat(ep_pe_word(prof and "borrow") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
+    if t == 58: # MUT_BORROW
+        return string_concat(ep_pe_word(prof and "mut_borrow") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
     if t == 21: # AWAIT
         return string_concat(ep_pe_word(prof and "await") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
     if t == 33: # TRY
@@ -808,6 +829,12 @@ define ep_emit_prose_program with program and target_lang:
     repeat while i < length_list(tds):
         set td to get_list(tds and i)
         set ok to append_list(out and string_concat(ep_pe_word(prof and "define_trait") and string_concat(" " and string_concat(get_list(td and 1) and ":\n"))))
+        if length_list(td) > 3:
+            set ats to get_list(td and 3)
+            set ati to 0
+            repeat while ati < length_list(ats):
+                set ok_at to append_list(out and string_concat("    " and string_concat(ep_pe_word(prof and "assoc_type") and string_concat(" " and string_concat(get_list(ats and ati) and "\n")))))
+                set ati to ati + 1
         set sigs to get_list(td and 2)
         set si to 0
         repeat while si < length_list(sigs):
@@ -861,6 +888,13 @@ define ep_emit_prose_program with program and target_lang:
         set ti to get_list(tis and i)
         set thdr to string_concat(ep_pe_word(prof and "implement") and string_concat(" " and string_concat(get_list(ti and 1) and string_concat(" " and string_concat(ep_pe_word(prof and "for_trait") and string_concat(" " and string_concat(get_list(ti and 2) and ":\n")))))))
         set ok to append_list(out and thdr)
+        if length_list(ti) > 4:
+            set abs to get_list(ti and 4)
+            set abi to 0
+            repeat while abi < length_list(abs):
+                set abp to get_list(abs and abi)
+                set ok_ab to append_list(out and string_concat("    " and string_concat(ep_pe_word(prof and "assoc_type") and string_concat(" " and string_concat(get_list(abp and 0) and string_concat(" " and string_concat(ep_pe_word(prof and "is") and string_concat(" " and string_concat(ep_pe_fmt_type(prof and get_list(abp and 1)) and "\n")))))))))
+                set abi to abi + 1
         set tms to get_list(ti and 3)
         set j to 0
         repeat while j < length_list(tms):

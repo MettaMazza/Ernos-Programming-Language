@@ -193,6 +193,12 @@ define make_node_borrow with target:
     set ok to append_list(node and target)
     return node
 
+define make_node_mut_borrow with target:
+    set node to create_list()
+    set ok to append_list(node and 58)
+    set ok to append_list(node and target)
+    return node
+
 define make_node_await with target:
     set node to create_list()
     set ok to append_list(node and 21)
@@ -945,6 +951,9 @@ define parse_type_name with state:
         return "Bool"
     if lw equals "text" || lw equals "string" || lw equals "str":
         return "Str"
+    if (lw equals "any" || lw equals "dyn") && get_token_type(peek_token(state)) == 27:
+        set tr_tok to advance_token(state)
+        return string_concat("any:" and get_token_value(tr_tok))
     if lw equals "map" || lw equals "table" || lw equals "dictionary":
         if get_token_type(peek_token(state)) == 16: # Map<K, V>
             set d to advance_token(state)
@@ -969,8 +978,9 @@ define parse_type_name with state:
             set ms to string_concat(ms and ",")
             set ms to string_concat(ms and vt)
             return string_concat(ms and ">")
-        return "Int"
+        return "Map"
     if lw equals "list":
+        set elem_t to ""
         if get_token_type(peek_token(state)) == 16: # List<T>
             set d to advance_token(state)
             set elem_t to parse_type_name(state)
@@ -979,6 +989,8 @@ define parse_type_name with state:
             if get_token_type(peek_token(state)) == 59: # List of T
                 set d to advance_token(state)
                 set elem_t to parse_type_name(state)
+        if string_length(elem_t) > 0:
+            return string_concat("List<" and string_concat(elem_t and ">"))
         return "List"
     if get_token_type(peek_token(state)) == 16: # UserType<T, E>
         set d to advance_token(state)
@@ -1168,9 +1180,17 @@ define parse_param_list with state:
                 set da to advance_token(state)
             set next_tok2 to peek_token(state)
             set is_borrow to 0
-            if get_token_type(next_tok2) == 39: # borrow
-                set dummy to advance_token(state)
-                set is_borrow to 1
+            if (is_ident_word(state and "mut") == 1 || is_ident_word(state and "mutable") == 1) && get_token_type(peek_token_at(state and 1)) == 39:
+                set dm1 to advance_token(state)
+                set dm2 to advance_token(state)
+                set is_borrow to 2
+            else:
+                if get_token_type(next_tok2) == 39: # borrow
+                    set dummy to advance_token(state)
+                    set is_borrow to 1
+                    if (is_ident_word(state and "mut") == 1 || is_ident_word(state and "mutable") == 1) && get_token_type(peek_token_at(state and 1)) == 27:
+                        set dm3 to advance_token(state)
+                        set is_borrow to 2
             set tok_param to advance_token(state)
             set param_name to get_token_value(tok_param)
             set ptype to ""
@@ -1349,9 +1369,17 @@ define parse_prose_to_def with state and is_async:
             if (is_ident_word(state and "a") == 1 || is_ident_word(state and "an") == 1 || is_ident_word(state and "the") == 1) && (ptn == 27 || ptn == 39):
                 set d to advance_token(state)
             set is_borrow to 0
-            if get_token_type(peek_token(state)) == 39: # borrow
-                set d to advance_token(state)
-                set is_borrow to 1
+            if (is_ident_word(state and "mut") == 1 || is_ident_word(state and "mutable") == 1) && get_token_type(peek_token_at(state and 1)) == 39:
+                set dm1 to advance_token(state)
+                set dm2 to advance_token(state)
+                set is_borrow to 2
+            else:
+                if get_token_type(peek_token(state)) == 39: # borrow
+                    set d to advance_token(state)
+                    set is_borrow to 1
+                    if (is_ident_word(state and "mut") == 1 || is_ident_word(state and "mutable") == 1) && get_token_type(peek_token_at(state and 1)) == 27:
+                        set dm3 to advance_token(state)
+                        set is_borrow to 2
             set pname to get_token_value(advance_token(state))
             set ptype to ""
             set pt_ann to get_token_type(peek_token(state))
@@ -1858,6 +1886,7 @@ define parse_trait_def with state:
     set ok to skip_newlines(state)
     set ok to expect_token_type(state and 29) # INDENT
     set method_sigs to create_list() + 0
+    set assoc_types to create_list() + 0
     set t_loop to 1
     repeat while t_loop == 1:
         set tok to peek_token(state)
@@ -1868,28 +1897,40 @@ define parse_trait_def with state:
             if t == 28 || t == 76:
                 set dummy to advance_token(state)
             else:
-                if t == 1 || is_word(state and "to") == 1: # define or To
-                    set dummy to advance_token(state)
-                    set sig_tok to advance_token(state)
-                    set sig_name to get_token_value(sig_tok)
-                    set sig_params to parse_param_list(state) + 0
-                    set next_ret to peek_token(state)
-                    if get_token_type(next_ret) == 43:
-                        set dummy to advance_token(state)
-                        set dummy_rt to parse_type_name(state)
-                    set next to peek_token(state)
-                    if get_token_type(next) == 22 || get_token_type(next) == 73:
-                        set dummy to advance_token(state)
-                    set sig_node to create_list() + 0
-                    set ok to append_list(sig_node and sig_name)
-                    set ok to append_list(sig_node and sig_params)
-                    set ok to append_list(method_sigs and sig_node)
+                if is_ident_word(state and "type") == 1:
+                    set dt_kw to advance_token(state)
+                    set at_tok to advance_token(state)
+                    set ok_at to append_list(assoc_types and get_token_value(at_tok))
+                    set nt_at to get_token_type(peek_token(state))
+                    if nt_at == 22 || nt_at == 73:
+                        set dat_end to advance_token(state)
                 else:
-                    set dummy to advance_token(state)
+                    if t == 1 || is_word(state and "to") == 1: # define or To
+                        set dummy to advance_token(state)
+                        set sig_tok to advance_token(state)
+                        set sig_name to get_token_value(sig_tok)
+                        set sig_params to parse_param_list(state) + 0
+                        set sig_ret to ""
+                        set next_ret to peek_token(state)
+                        if get_token_type(next_ret) == 43:
+                            set dummy to advance_token(state)
+                            set sig_ret to parse_type_name(state)
+                        set next to peek_token(state)
+                        if get_token_type(next) == 22 || get_token_type(next) == 73:
+                            set dummy to advance_token(state)
+                        set sig_node to create_list() + 0
+                        set ok to append_list(sig_node and sig_name)
+                        set ok to append_list(sig_node and sig_params)
+                        set ok to append_list(sig_node and sig_ret)
+                        set ok to append_list(method_sigs and sig_node)
+                    else:
+                        set dummy to advance_token(state)
     set tok_ded to peek_token(state)
     if get_token_type(tok_ded) == 30:
         set dummy to advance_token(state)
-    return make_node_trait_def(name and method_sigs)
+    set td_node to make_node_trait_def(name and method_sigs) + 0
+    set ok_td_at to append_list(td_node and assoc_types)
+    return td_node
 
 # implement TraitName for TypeName:
 #     define method_name ...
@@ -1904,6 +1945,7 @@ define parse_trait_impl with state:
     set ok to skip_newlines(state)
     set ok to expect_token_type(state and 29) # INDENT
     set methods to create_list() + 0
+    set assoc_bindings to create_list() + 0
     set prev_m to get_in_method(state)
     set ok to set_in_method(state and 1)
     set impl_loop to 1
@@ -1916,16 +1958,33 @@ define parse_trait_impl with state:
             if t == 28 || t == 76:
                 set dummy to advance_token(state)
             else:
-                if t == 1 || is_word(state and "to") == 1: # define or To
-                    set method to parse_function_async(state and 0) + 0
-                    set ok to append_list(methods and method)
+                if is_ident_word(state and "type") == 1:
+                    set dt_kw to advance_token(state)
+                    set an_tok to advance_token(state)
+                    set an_name to get_token_value(an_tok)
+                    set sep_at to get_token_type(peek_token(state))
+                    if sep_at == 72 || sep_at == 42 || sep_at == 18 || sep_at == 75: # is / as / =
+                        set d_sep to advance_token(state)
+                    set an_ty to parse_type_name(state)
+                    if get_token_type(peek_token(state)) == 73:
+                        set d_dot to advance_token(state)
+                    set ab_pair to create_list() + 0
+                    set ok_ab1 to append_list(ab_pair and an_name)
+                    set ok_ab2 to append_list(ab_pair and an_ty)
+                    set ok_ab3 to append_list(assoc_bindings and ab_pair)
                 else:
-                    set dummy to advance_token(state)
+                    if t == 1 || is_word(state and "to") == 1: # define or To
+                        set method to parse_function_async(state and 0) + 0
+                        set ok to append_list(methods and method)
+                    else:
+                        set dummy to advance_token(state)
     set ok to set_in_method(state and prev_m)
     set tok_ded to peek_token(state)
     if get_token_type(tok_ded) == 30:
         set dummy to advance_token(state)
-    return make_node_trait_impl(trait_name and type_name and methods)
+    set ti_node to make_node_trait_impl(trait_name and type_name and methods) + 0
+    set ok_ti_ab to append_list(ti_node and assoc_bindings)
+    return ti_node
 
 define parse_function_async with state and is_async:
     if is_word(state and "to") == 1:
@@ -2328,6 +2387,7 @@ define parse_statement_into with state and out and inline_mode:
     if t == 2: # set / let
         set dummy to advance_token(state)
         set lv to parse_lvalue(state) + 0
+        set dt to ""
         if get_list(lv and 0) == 0:
             set nt_ann to get_token_type(peek_token(state))
             if nt_ann == 42: # as Type
@@ -2348,7 +2408,10 @@ define parse_statement_into with state and out and inline_mode:
             set d to advance_token(state)
             set dt to parse_type_name(state)
         set ok to consume_stmt_end(state and inline_mode)
-        set ok to append_list(out and (lvalue_assign(lv and expr) + 0))
+        set assign_node to lvalue_assign(lv and expr) + 0
+        if get_list(lv and 0) == 0 && string_length(dt) > 0:
+            set ok_dt to append_list(assign_node and dt)
+        set ok to append_list(out and assign_node)
         return 0
 
     if t == 4: # if
@@ -3542,6 +3605,10 @@ define parse_prefix with state:
         return make_node_receive(chan) + 0
     
     if t == 39: # TOK_BORROW
+        if is_ident_word(state and "mut") == 1 || is_ident_word(state and "mutable") == 1:
+            set dmb to advance_token(state)
+            set target_m to parse_expr(state and 0) + 0
+            return make_node_mut_borrow(target_m) + 0
         set target to parse_expr(state and 0) + 0
         return make_node_borrow(target) + 0
     
@@ -3624,6 +3691,12 @@ define parse_prefix with state:
         set nt to get_token_type(next_tok)
         set lw_id to string_lower(name)
         set id_line to get_token_line(tok)
+
+        # Exclusive mutable borrow: `mut borrow <expr>` / `mutable borrow <expr>`
+        if (lw_id equals "mut" || lw_id equals "mutable") && nt == 39:
+            set dmb2 to advance_token(state)
+            set target_m2 to parse_expr(state and 0) + 0
+            return make_node_mut_borrow(target_m2) + 0
 
         # Quantifiers: forall / exists / there exists / every / some
         if lw_id equals "forall" && nt == 27:

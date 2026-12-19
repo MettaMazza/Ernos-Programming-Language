@@ -37,6 +37,8 @@ pub enum TypeAnnotation {
     List,
     UserDefined(String),
     Generic(String, Vec<TypeAnnotation>),
+    /// Dynamic trait object (`any Printable` / `dyn Printable`).
+    TraitObj(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -79,6 +81,7 @@ pub enum ExprNode {
     Channel,
     Receive(Box<Expr>),
     Borrow(Box<Expr>),
+    MutBorrow(Box<Expr>),
     FieldAccess(Box<Expr>, String),
     StructCreate(String, Vec<(String, Expr)>),
     EnumCreate(String, String, Vec<Expr>),
@@ -183,6 +186,7 @@ pub struct Function {
     pub name: String,
     pub type_params: Vec<String>,
     pub params: Vec<(String, bool, Option<TypeAnnotation>)>, // (name, is_borrowed, optional_type)
+    pub mut_borrow_params: Vec<String>,
     pub return_type: Option<TypeAnnotation>,
     pub body: Vec<Stmt>,
     pub is_async: bool,
@@ -199,6 +203,7 @@ pub struct Function {
 pub struct ExternalFunction {
     pub name: String,
     pub params: Vec<(String, bool, Option<TypeAnnotation>)>, // (name, is_borrowed, optional_type)
+    pub mut_borrow_params: Vec<String>,
     pub return_type: Option<TypeAnnotation>,
     pub is_trusted: bool,
     pub contracts: Vec<Stmt>,
@@ -209,6 +214,7 @@ pub struct MethodDef {
     pub name: String,
     pub struct_name: String,
     pub params: Vec<(String, bool, Option<TypeAnnotation>)>,
+    pub mut_borrow_params: Vec<String>,
     pub return_type: Option<TypeAnnotation>,
     pub body: Vec<Stmt>,
     pub is_total: bool,
@@ -219,6 +225,7 @@ pub struct MethodDef {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraitDef {
     pub name: String,
+    pub associated_types: Vec<String>,
     pub method_signatures: Vec<(String, Vec<(String, bool, Option<TypeAnnotation>)>, Option<TypeAnnotation>)>,
     pub doc_comment: Option<String>,
 }
@@ -227,6 +234,7 @@ pub struct TraitDef {
 pub struct TraitImpl {
     pub trait_name: String,
     pub for_type: String,
+    pub associated_types: Vec<(String, TypeAnnotation)>,
     pub methods: Vec<Function>,
 }
 

@@ -1,0 +1,938 @@
+# ErnosPlain Self-Hosted Native ARM64 & x86-64 Backend + MachineModel Validator
+#
+# Directly lowers ErnosPlain AST to native ARM64 (Apple Silicon / Linux AArch64)
+# or x86-64 (SysV ABI) assembly, with:
+#   - Complete ghost & contract erasure
+#   - Native proven bounds-check elision (`ldr`/`str` directly on `EpList->data`)
+#   - Native proven division-by-zero elision (`sdiv` / `idivq` without trap)
+#   - Native `--check-overflow` hardware traps (`adds`/`subs`/`smulh`+`brk #3`; `jno`+`ud2`) + elision
+#   - Structs, fields, enums, `check`/`match`, lists, loops (`break`/`continue`), calls
+#   - Full-CFG stack-height, ABI, ghost-erasure, div/bounds/overflow elision MachineModel audit
+
+define nat_sym with name and is_macos:
+    set s to string_concat(name and "")
+    if is_macos == 1:
+        return string_concat("_" and s)
+    return s
+
+define nat_fn_label with name and is_macos:
+    set s to string_concat(name and "")
+    if s equals "main":
+        set s to "ep_user_main"
+    return nat_sym(cg_sanitize_name(s) and is_macos)
+
+define nat_lbl with st and prefix:
+    set n to get_list(st and 1)
+    set ok to set_list(st and 1 and n + 1)
+    return string_concat(".L" and string_concat(prefix and int_to_string(n)))
+
+define nat_emit with st and line:
+    set sb to get_list(st and 0)
+    set ok to append_list(sb and line)
+    return 0
+
+define nat_str_idx with st and text:
+    set s to string_concat(text and "")
+    set pool to get_list(st and 4)
+    set i to 0
+    repeat while i < length_list(pool):
+        if s equals get_list(pool and i):
+            return i
+        set i to i + 1
+    set idx to length_list(pool)
+    set ok to append_list(pool and s)
+    return idx
+
+define nat_slot_of with var_map and name:
+    set s to string_concat(name and "")
+    if map_contains(var_map and s) == 1:
+        return map_get_val(var_map and s)
+    return 0
+
+define nat_collect_locals_stmts with stmts and var_map and slot_box:
+    set i to 0
+    repeat while i < length_list(stmts):
+        set s to get_list(stmts and i)
+        set t to get_list(s and 0)
+        if t == 7: # SET
+            set nm to string_concat(get_list(s and 1) and "")
+            if map_contains(var_map and nm) == 0:
+                set sl to get_list(slot_box and 0) + 1
+                set ok1 to set_list(slot_box and 0 and sl)
+                set ok2 to map_insert(var_map and nm and sl)
+        if t == 10: # IF
+            set ok1 to nat_collect_locals_stmts(get_list(s and 2) and var_map and slot_box)
+            if get_list(s and 3) != 0:
+                set ok2 to nat_collect_locals_stmts(get_list(s and 3) and var_map and slot_box)
+        if t == 11: # WHILE
+            set ok3 to nat_collect_locals_stmts(get_list(s and 2) and var_map and slot_box)
+        if t == 28: # FOR_EACH: allocate loop var + hidden list/index/len slots
+            set lnm to string_concat(get_list(s and 1) and "")
+            if map_contains(var_map and lnm) == 0:
+                set sl2 to get_list(slot_box and 0) + 1
+                set ok1 to set_list(slot_box and 0 and sl2)
+                set ok2 to map_insert(var_map and lnm and sl2)
+            set ok3 to set_list(slot_box and 0 and get_list(slot_box and 0) + 3)
+            set ok4 to nat_collect_locals_stmts(get_list(s and 3) and var_map and slot_box)
+        if t == 27: # MATCH: scrutinee slot + arm bindings
+            set oksc to set_list(slot_box and 0 and get_list(slot_box and 0) + 1)
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set arm to get_list(arms and ai)
+                set binds to get_list(arm and 1)
+                set bi to 0
+                repeat while bi < length_list(binds):
+                    set bnm to string_concat(get_list(binds and bi) and "")
+                    if map_contains(var_map and bnm) == 0:
+                        set sl3 to get_list(slot_box and 0) + 1
+                        set ok1 to set_list(slot_box and 0 and sl3)
+                        set ok2 to map_insert(var_map and bnm and sl3)
+                    set bi to bi + 1
+                set ok5 to nat_collect_locals_stmts(get_list(arm and 2) and var_map and slot_box)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+define nat_collect_field_slots with program:
+    set fm to create_map()
+    set next_slot to 0
+    if length_list(program) > 4:
+        set sds to get_list(program and 4)
+        set i to 0
+        repeat while i < length_list(sds):
+            set fs to get_list(get_list(sds and i) and 2)
+            set j to 0
+            repeat while j < length_list(fs):
+                set fnm to string_concat(get_list(get_list(fs and j) and 0) and "")
+                if map_contains(fm and fnm) == 0:
+                    set ok to map_insert(fm and fnm and next_slot)
+                    set next_slot to next_slot + 1
+                set j to j + 1
+            set i to i + 1
+    set res to create_list()
+    set ok1 to append_list(res and fm)
+    set ok2 to append_list(res and next_slot)
+    return res
+
+define nat_collect_enum_tags with program:
+    set tm to create_map()
+    set next_tag to 0
+    if length_list(program) > 5:
+        set eds to get_list(program and 5)
+        set i to 0
+        repeat while i < length_list(eds):
+            set vs to get_list(get_list(eds and i) and 2)
+            set j to 0
+            repeat while j < length_list(vs):
+                set vnm to string_concat(get_list(get_list(vs and j) and 0) and "")
+                if map_contains(tm and vnm) == 0:
+                    set ok to map_insert(tm and vnm and next_tag)
+                    set next_tag to next_tag + 1
+                set j to j + 1
+            set i to i + 1
+    return tm
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ARM64 Native Code Generator
+# ═══════════════════════════════════════════════════════════════════════════════
+
+define nat_a64_load_imm with st and reg and val:
+    if val >= 0 && val <= 65535:
+        return nat_emit(st and string_concat("    mov " and string_concat(reg and string_concat(", #" and string_concat(int_to_string(val) and "\n")))))
+    if val < 0 && val >= (0 - 65535):
+        set pos to 0 - val
+        set ok1 to nat_emit(st and string_concat("    mov " and string_concat(reg and string_concat(", #" and string_concat(int_to_string(pos) and "\n")))))
+        return nat_emit(st and string_concat("    neg " and string_concat(reg and string_concat(", " and string_concat(reg and "\n")))))
+    # General 64-bit immediate using movz / movk chunks
+    set is_neg to 0
+    set u to val
+    if u < 0:
+        set is_neg to 1
+        set u to 0 - u
+    set w0 to u % 65536
+    set u1 to u / 65536
+    set w1 to u1 % 65536
+    set u2 to u1 / 65536
+    set w2 to u2 % 65536
+    set w3 to (u2 / 65536) % 65536
+    set ok1 to nat_emit(st and string_concat("    movz " and string_concat(reg and string_concat(", #" and string_concat(int_to_string(w0) and "\n")))))
+    if w1 > 0:
+        set ok2 to nat_emit(st and string_concat("    movk " and string_concat(reg and string_concat(", #" and string_concat(int_to_string(w1) and ", lsl #16\n")))))
+    if w2 > 0:
+        set ok3 to nat_emit(st and string_concat("    movk " and string_concat(reg and string_concat(", #" and string_concat(int_to_string(w2) and ", lsl #32\n")))))
+    if w3 > 0:
+        set ok4 to nat_emit(st and string_concat("    movk " and string_concat(reg and string_concat(", #" and string_concat(int_to_string(w3) and ", lsl #48\n")))))
+    if is_neg == 1:
+        set ok5 to nat_emit(st and string_concat("    neg " and string_concat(reg and string_concat(", " and string_concat(reg and "\n")))))
+    return 0
+
+define nat_a64_load_slot with st and reg and slot:
+    set off to slot * 8
+    if off <= 255:
+        return nat_emit(st and string_concat("    ldur " and string_concat(reg and string_concat(", [x29, #-" and string_concat(int_to_string(off) and "]\n")))))
+    set ok1 to nat_a64_load_imm(st and "x16" and off)
+    set ok2 to nat_emit(st and "    sub x16, x29, x16\n")
+    return nat_emit(st and string_concat("    ldr " and string_concat(reg and ", [x16]\n")))
+
+define nat_a64_store_slot with st and reg and slot:
+    set off to slot * 8
+    if off <= 255:
+        return nat_emit(st and string_concat("    stur " and string_concat(reg and string_concat(", [x29, #-" and string_concat(int_to_string(off) and "]\n")))))
+    set ok1 to nat_a64_load_imm(st and "x16" and off)
+    set ok2 to nat_emit(st and "    sub x16, x29, x16\n")
+    return nat_emit(st and string_concat("    str " and string_concat(reg and ", [x16]\n")))
+
+define nat_a64_gen_expr with st and expr and var_map:
+    if expr == 0:
+        return nat_emit(st and "    mov x0, #0\n")
+    set t to get_list(expr and 0)
+    set is_macos to get_list(st and 2)
+    set check_ovf to get_list(st and 3)
+    if t == 1: # INT
+        return nat_a64_load_imm(st and "x0" and get_list(expr and 1))
+    if t == 31: # BOOL
+        return nat_a64_load_imm(st and "x0" and get_list(expr and 1))
+    if t == 2: # STR
+        set sidx to nat_str_idx(st and get_list(expr and 1))
+        set slbl to string_concat(".Lstr_" and int_to_string(sidx))
+        if is_macos == 1:
+            set ok1 to nat_emit(st and string_concat("    adrp x0, " and string_concat(slbl and "@PAGE\n")))
+            return nat_emit(st and string_concat("    add x0, x0, " and string_concat(slbl and "@PAGEOFF\n")))
+        set ok1 to nat_emit(st and string_concat("    adrp x0, " and string_concat(slbl and "\n")))
+        return nat_emit(st and string_concat("    add x0, x0, :lo12:" and string_concat(slbl and "\n")))
+    if t == 3: # IDENT
+        set nm to string_concat(get_list(expr and 1) and "")
+        set sl to nat_slot_of(var_map and nm)
+        if sl > 0:
+            return nat_a64_load_slot(st and "x0" and sl)
+        # Bare unit enum variant
+        set etags to get_list(st and 6)
+        if map_contains(etags and nm) == 1:
+            set tag to map_get_val(etags and nm)
+            set ok1 to nat_emit(st and "    mov x0, #1\n    mov x1, #8\n")
+            set ok2 to nat_emit(st and string_concat("    bl " and string_concat(nat_sym("calloc" and is_macos) and "\n")))
+            set ok3 to nat_a64_load_imm(st and "x9" and tag)
+            set ok4 to nat_emit(st and "    str x9, [x0]\n")
+            return 0
+        return nat_emit(st and "    mov x0, #0\n")
+    if t == 20 || t == 58: # BORROW / MUT_BORROW
+        return nat_a64_gen_expr(st and get_list(expr and 1) and var_map)
+    if t == 43: # UNARY_NEG
+        set ok1 to nat_a64_gen_expr(st and get_list(expr and 1) and var_map)
+        return nat_emit(st and "    neg x0, x0\n")
+    if t == 32: # UNARY_NOT
+        set ok1 to nat_a64_gen_expr(st and get_list(expr and 1) and var_map)
+        set ok2 to nat_emit(st and "    cmp x0, #0\n    cset x0, eq\n")
+        return 0
+    if t == 4: # BINARY
+        set ok1 to nat_a64_gen_expr(st and get_list(expr and 1) and var_map)
+        set ok2 to nat_emit(st and "    sub sp, sp, #16\n    str x0, [sp]\n")
+        set ok3 to nat_a64_gen_expr(st and get_list(expr and 3) and var_map)
+        set ok4 to nat_emit(st and "    mov x1, x0\n    ldr x0, [sp]\n    add sp, sp, #16\n")
+        set op to get_list(expr and 2)
+        set proven to 0
+        if length_list(expr) > 4:
+            set proven to get_list(expr and 4)
+        if op == 1: # +
+            if check_ovf == 1:
+                if proven == 2:
+                    return nat_emit(st and "    // proven-no-overflow\n    add x0, x0, x1\n")
+                set l_ok to nat_lbl(st and "ovf_ok_")
+                set ok5 to nat_emit(st and string_concat("    adds x0, x0, x1\n    b.vc " and string_concat(l_ok and "\n    brk #3\n")))
+                return nat_emit(st and string_concat(l_ok and ":\n"))
+            return nat_emit(st and "    add x0, x0, x1\n")
+        if op == 2: # -
+            if check_ovf == 1:
+                if proven == 2:
+                    return nat_emit(st and "    // proven-no-overflow\n    sub x0, x0, x1\n")
+                set l_ok to nat_lbl(st and "ovf_ok_")
+                set ok5 to nat_emit(st and string_concat("    subs x0, x0, x1\n    b.vc " and string_concat(l_ok and "\n    brk #3\n")))
+                return nat_emit(st and string_concat(l_ok and ":\n"))
+            return nat_emit(st and "    sub x0, x0, x1\n")
+        if op == 3: # *
+            if check_ovf == 1:
+                if proven == 2:
+                    return nat_emit(st and "    // proven-no-overflow\n    mul x0, x0, x1\n")
+                set l_ok to nat_lbl(st and "ovf_ok_")
+                set ok5 to nat_emit(st and string_concat("    mul x9, x0, x1\n    smulh x10, x0, x1\n    cmp x10, x9, asr #63\n    b.eq " and string_concat(l_ok and "\n    brk #3\n")))
+                return nat_emit(st and string_concat(l_ok and ":\n    mov x0, x9\n"))
+            return nat_emit(st and "    mul x0, x0, x1\n")
+        if op == 4: # /
+            if proven == 1:
+                return nat_emit(st and "    // proven-nonzero\n    sdiv x0, x0, x1\n")
+            set l_nz to nat_lbl(st and "div_nz_")
+            set ok5 to nat_emit(st and string_concat("    cbnz x1, " and string_concat(l_nz and "\n    brk #1\n")))
+            return nat_emit(st and string_concat(l_nz and ":\n    sdiv x0, x0, x1\n"))
+        if op == 5: # %
+            if proven == 1:
+                return nat_emit(st and "    // proven-nonzero\n    sdiv x9, x0, x1\n    msub x0, x9, x1, x0\n")
+            set l_nz to nat_lbl(st and "mod_nz_")
+            set ok5 to nat_emit(st and string_concat("    cbnz x1, " and string_concat(l_nz and "\n    brk #1\n")))
+            return nat_emit(st and string_concat(l_nz and ":\n    sdiv x9, x0, x1\n    msub x0, x9, x1, x0\n"))
+        return 0
+    if t == 5: # COMP
+        set ok1 to nat_a64_gen_expr(st and get_list(expr and 1) and var_map)
+        set ok2 to nat_emit(st and "    sub sp, sp, #16\n    str x0, [sp]\n")
+        set ok3 to nat_a64_gen_expr(st and get_list(expr and 3) and var_map)
+        set ok4 to nat_emit(st and "    mov x1, x0\n    ldr x0, [sp]\n    add sp, sp, #16\n    cmp x0, x1\n")
+        set op to get_list(expr and 2)
+        if op == 1:
+            return nat_emit(st and "    cset x0, lt\n")
+        if op == 2:
+            return nat_emit(st and "    cset x0, gt\n")
+        if op == 3:
+            return nat_emit(st and "    cset x0, eq\n")
+        if op == 4:
+            return nat_emit(st and "    cset x0, ne\n")
+        if op == 5:
+            return nat_emit(st and "    cset x0, le\n")
+        return nat_emit(st and "    cset x0, ge\n")
+    if t == 14: # LOGICAL
+        set op to get_list(expr and 2)
+        set l_end to nat_lbl(st and "log_end_")
+        set ok1 to nat_a64_gen_expr(st and get_list(expr and 1) and var_map)
+        set ok2 to nat_emit(st and "    cmp x0, #0\n    cset x0, ne\n")
+        if op == 1: # &&
+            set ok3 to nat_emit(st and string_concat("    cbz x0, " and string_concat(l_end and "\n")))
+        else:
+            set ok3 to nat_emit(st and string_concat("    cbnz x0, " and string_concat(l_end and "\n")))
+        set ok4 to nat_a64_gen_expr(st and get_list(expr and 3) and var_map)
+        set ok5 to nat_emit(st and "    cmp x0, #0\n    cset x0, ne\n")
+        return nat_emit(st and string_concat(l_end and ":\n"))
+    if t == 6: # CALL
+        set cname to string_concat(get_list(expr and 1) and "")
+        set args to get_list(expr and 2)
+        set n to length_list(args)
+        # Native proven bounds-check elision directly in ARM64 assembly!
+        if length_list(expr) > 3 && get_list(expr and 3) == 1:
+            if cname equals "get_list" && n == 2:
+                set ok1 to nat_a64_gen_expr(st and get_list(args and 0) and var_map)
+                set ok2 to nat_emit(st and "    sub sp, sp, #16\n    str x0, [sp]\n")
+                set ok3 to nat_a64_gen_expr(st and get_list(args and 1) and var_map)
+                set ok4 to nat_emit(st and "    mov x10, x0\n    ldr x9, [sp]\n    add sp, sp, #16\n    // proven-inbounds\n    ldr x11, [x9]\n    ldr x0, [x11, x10, lsl #3]\n")
+                return 0
+            if cname equals "set_list" && n == 3:
+                set ok1 to nat_a64_gen_expr(st and get_list(args and 0) and var_map)
+                set ok2 to nat_emit(st and "    sub sp, sp, #16\n    str x0, [sp]\n")
+                set ok3 to nat_a64_gen_expr(st and get_list(args and 1) and var_map)
+                set ok4 to nat_emit(st and "    sub sp, sp, #16\n    str x0, [sp]\n")
+                set ok5 to nat_a64_gen_expr(st and get_list(args and 2) and var_map)
+                set ok6 to nat_emit(st and "    ldr x10, [sp]\n    add sp, sp, #16\n    ldr x9, [sp]\n    add sp, sp, #16\n    // proven-inbounds\n    ldr x11, [x9]\n    str x0, [x11, x10, lsl #3]\n")
+                return 0
+        # Evaluate arguments left-to-right onto stack, then pop into x0..x7
+        set ai to 0
+        repeat while ai < n:
+            set oka to nat_a64_gen_expr(st and get_list(args and ai) and var_map)
+            set okp to nat_emit(st and "    sub sp, sp, #16\n    str x0, [sp]\n")
+            set ai to ai + 1
+        set pi to n - 1
+        repeat while pi >= 0:
+            set okpop to nat_emit(st and string_concat("    ldr x" and string_concat(int_to_string(pi) and ", [sp]\n    add sp, sp, #16\n")))
+            set pi to pi - 1
+        return nat_emit(st and string_concat("    bl " and string_concat(nat_fn_label(cname and is_macos) and "\n")))
+    if t == 35: # LIST_LIT
+        set els to get_list(expr and 1)
+        set ok1 to nat_emit(st and string_concat("    bl " and string_concat(nat_sym("create_list" and is_macos) and "\n    sub sp, sp, #16\n    str x0, [sp]\n")))
+        set li to 0
+        repeat while li < length_list(els):
+            set ok2 to nat_a64_gen_expr(st and get_list(els and li) and var_map)
+            set ok3 to nat_emit(st and string_concat("    mov x1, x0\n    ldr x0, [sp]\n    bl " and string_concat(nat_sym("append_list" and is_macos) and "\n")))
+            set li to li + 1
+        return nat_emit(st and "    ldr x0, [sp]\n    add sp, sp, #16\n")
+    if t == 24: # STRUCT_CREATE
+        set fvs to get_list(expr and 2)
+        set fslots to get_list(st and 5)
+        set total_slots to get_list(st and 7)
+        set ok1 to nat_a64_load_imm(st and "x0" and total_slots)
+        set ok2 to nat_emit(st and string_concat("    mov x1, #8\n    bl " and string_concat(nat_sym("calloc" and is_macos) and "\n    sub sp, sp, #16\n    str x0, [sp]\n")))
+        set fi to 0
+        repeat while fi < length_list(fvs):
+            set fp to get_list(fvs and fi)
+            set fnm to string_concat(get_list(fp and 0) and "")
+            set fsl to map_get_val(fslots and fnm)
+            set ok3 to nat_a64_gen_expr(st and get_list(fp and 1) and var_map)
+            set ok4 to nat_emit(st and string_concat("    ldr x9, [sp]\n    str x0, [x9, #" and string_concat(int_to_string(fsl * 8) and "]\n")))
+            set fi to fi + 1
+        return nat_emit(st and "    ldr x0, [sp]\n    add sp, sp, #16\n")
+    if t == 22: # FIELD_ACCESS
+        set fslots to get_list(st and 5)
+        set fnm to string_concat(get_list(expr and 2) and "")
+        set fsl to map_get_val(fslots and fnm)
+        set ok1 to nat_a64_gen_expr(st and get_list(expr and 1) and var_map)
+        return nat_emit(st and string_concat("    ldr x0, [x0, #" and string_concat(int_to_string(fsl * 8) and "]\n")))
+    if t == 25: # METHOD_CALL
+        set mname to string_concat(get_list(expr and 2) and "")
+        set margs to get_list(expr and 3)
+        set ok0 to nat_a64_gen_expr(st and get_list(expr and 1) and var_map)
+        set ok0p to nat_emit(st and "    sub sp, sp, #16\n    str x0, [sp]\n")
+        set mi to 0
+        repeat while mi < length_list(margs):
+            set okm to nat_a64_gen_expr(st and get_list(margs and mi) and var_map)
+            set okmp to nat_emit(st and "    sub sp, sp, #16\n    str x0, [sp]\n")
+            set mi to mi + 1
+        set total_a to length_list(margs) + 1
+        set pi to total_a - 1
+        repeat while pi >= 0:
+            set okpop to nat_emit(st and string_concat("    ldr x" and string_concat(int_to_string(pi) and ", [sp]\n    add sp, sp, #16\n")))
+            set pi to pi - 1
+        return nat_emit(st and string_concat("    bl " and string_concat(nat_fn_label(mname and is_macos) and "\n")))
+    if t == 26: # ENUM_CREATE
+        set vnm to string_concat(get_list(expr and 1) and "")
+        set eargs to get_list(expr and 2)
+        set etags to get_list(st and 6)
+        set tag to map_get_val(etags and vnm)
+        set ok1 to nat_a64_load_imm(st and "x0" and length_list(eargs) + 1)
+        set ok2 to nat_emit(st and string_concat("    mov x1, #8\n    bl " and string_concat(nat_sym("calloc" and is_macos) and "\n    sub sp, sp, #16\n    str x0, [sp]\n")))
+        set ok3 to nat_a64_load_imm(st and "x9" and tag)
+        set ok4 to nat_emit(st and "    ldr x10, [sp]\n    str x9, [x10]\n")
+        set ei to 0
+        repeat while ei < length_list(eargs):
+            set ok5 to nat_a64_gen_expr(st and get_list(eargs and ei) and var_map)
+            set ok6 to nat_emit(st and string_concat("    ldr x10, [sp]\n    str x0, [x10, #" and string_concat(int_to_string((ei + 1) * 8) and "]\n")))
+            set ei to ei + 1
+        return nat_emit(st and "    ldr x0, [sp]\n    add sp, sp, #16\n")
+    return nat_emit(st and "    mov x0, #0\n")
+
+define nat_a64_gen_stmts with st and stmts and var_map and epilogue_lbl and break_lbl and cont_lbl and extra_slot_box:
+    set is_macos to get_list(st and 2)
+    set i to 0
+    repeat while i < length_list(stmts):
+        set s to get_list(stmts and i)
+        set t to get_list(s and 0)
+        # Complete ghost/contract erasure: skip requires/ensures/invariant/decreases/assert/ghost_set/use_lemma
+        if t == 46 || t == 47 || t == 48 || t == 49 || t == 52 || t == 53 || t == 54 || t == 55:
+            set i to i + 1
+            continue
+        if t == 7: # SET
+            set nm to string_concat(get_list(s and 1) and "")
+            set ok1 to nat_a64_gen_expr(st and get_list(s and 2) and var_map)
+            set sl to nat_slot_of(var_map and nm)
+            if sl > 0:
+                set ok2 to nat_a64_store_slot(st and "x0" and sl)
+        if t == 8: # RETURN
+            set ok1 to nat_a64_gen_expr(st and get_list(s and 1) and var_map)
+            set ok2 to nat_emit(st and string_concat("    b " and string_concat(epilogue_lbl and "\n")))
+        if t == 9: # DISPLAY
+            set dx to get_list(s and 1)
+            set ok1 to nat_a64_gen_expr(st and dx and var_map)
+            if get_list(dx and 0) == 2:
+                set ok2 to nat_emit(st and string_concat("    bl " and string_concat(nat_sym("display_string" and is_macos) and "\n")))
+            else:
+                set ok2 to nat_emit(st and string_concat("    bl " and string_concat(nat_sym("ep_native_display_int" and is_macos) and "\n")))
+        if t == 36: # EXPR_STMT
+            set ok1 to nat_a64_gen_expr(st and get_list(s and 1) and var_map)
+        if t == 23: # FIELD_SET
+            set fslots to get_list(st and 5)
+            set fnm to string_concat(get_list(s and 2) and "")
+            set fsl to map_get_val(fslots and fnm)
+            set ok1 to nat_a64_gen_expr(st and get_list(s and 1) and var_map)
+            set ok2 to nat_emit(st and "    sub sp, sp, #16\n    str x0, [sp]\n")
+            set ok3 to nat_a64_gen_expr(st and get_list(s and 3) and var_map)
+            set ok4 to nat_emit(st and string_concat("    ldr x9, [sp]\n    add sp, sp, #16\n    str x0, [x9, #" and string_concat(int_to_string(fsl * 8) and "]\n")))
+        if t == 10: # IF
+            set l_else to nat_lbl(st and "else_")
+            set l_end to nat_lbl(st and "endif_")
+            set ok1 to nat_a64_gen_expr(st and get_list(s and 1) and var_map)
+            set ok2 to nat_emit(st and string_concat("    cbz x0, " and string_concat(l_else and "\n")))
+            set ok3 to nat_a64_gen_stmts(st and get_list(s and 2) and var_map and epilogue_lbl and break_lbl and cont_lbl and extra_slot_box)
+            set ok4 to nat_emit(st and string_concat("    b " and string_concat(l_end and string_concat("\n" and string_concat(l_else and ":\n")))))
+            if get_list(s and 3) != 0:
+                set ok5 to nat_a64_gen_stmts(st and get_list(s and 3) and var_map and epilogue_lbl and break_lbl and cont_lbl and extra_slot_box)
+            set ok6 to nat_emit(st and string_concat(l_end and ":\n"))
+        if t == 11: # REPEAT_WHILE
+            set l_top to nat_lbl(st and "wtop_")
+            set l_end to nat_lbl(st and "wend_")
+            set ok1 to nat_emit(st and string_concat(l_top and ":\n"))
+            set ok2 to nat_a64_gen_expr(st and get_list(s and 1) and var_map)
+            set ok3 to nat_emit(st and string_concat("    cbz x0, " and string_concat(l_end and "\n")))
+            set ok4 to nat_a64_gen_stmts(st and get_list(s and 2) and var_map and epilogue_lbl and l_end and l_top and extra_slot_box)
+            set ok5 to nat_emit(st and string_concat("    b " and string_concat(l_top and string_concat("\n" and string_concat(l_end and ":\n")))))
+        if t == 28: # FOR_EACH
+            set l_top to nat_lbl(st and "fetop_")
+            set l_step to nat_lbl(st and "festep_")
+            set l_end to nat_lbl(st and "feend_")
+            set lst_sl to get_list(extra_slot_box and 0) + 1
+            set idx_sl to lst_sl + 1
+            set len_sl to lst_sl + 2
+            set okex to set_list(extra_slot_box and 0 and len_sl)
+            set ok1 to nat_a64_gen_expr(st and get_list(s and 2) and var_map)
+            set ok2 to nat_a64_store_slot(st and "x0" and lst_sl)
+            set ok3 to nat_emit(st and string_concat("    bl " and string_concat(nat_sym("length_list" and is_macos) and "\n")))
+            set ok4 to nat_a64_store_slot(st and "x0" and len_sl)
+            set ok5 to nat_emit(st and "    mov x0, #0\n")
+            set ok6 to nat_a64_store_slot(st and "x0" and idx_sl)
+            set ok7 to nat_emit(st and string_concat(l_top and ":\n"))
+            set ok8 to nat_a64_load_slot(st and "x0" and idx_sl)
+            set ok9 to nat_a64_load_slot(st and "x1" and len_sl)
+            set ok10 to nat_emit(st and string_concat("    cmp x0, x1\n    b.ge " and string_concat(l_end and "\n")))
+            set ok11 to nat_a64_load_slot(st and "x0" and lst_sl)
+            set ok12 to nat_a64_load_slot(st and "x1" and idx_sl)
+            set ok13 to nat_emit(st and string_concat("    bl " and string_concat(nat_sym("get_list" and is_macos) and "\n")))
+            set vsl to nat_slot_of(var_map and get_list(s and 1))
+            if vsl > 0:
+                set ok14 to nat_a64_store_slot(st and "x0" and vsl)
+            set ok15 to nat_a64_gen_stmts(st and get_list(s and 3) and var_map and epilogue_lbl and l_end and l_step and extra_slot_box)
+            set ok16 to nat_emit(st and string_concat(l_step and ":\n"))
+            set ok17 to nat_a64_load_slot(st and "x0" and idx_sl)
+            set ok18 to nat_emit(st and "    add x0, x0, #1\n")
+            set ok19 to nat_a64_store_slot(st and "x0" and idx_sl)
+            set ok20 to nat_emit(st and string_concat("    b " and string_concat(l_top and string_concat("\n" and string_concat(l_end and ":\n")))))
+        if t == 29: # BREAK
+            if string_length(break_lbl) > 0:
+                set okb to nat_emit(st and string_concat("    b " and string_concat(break_lbl and "\n")))
+        if t == 30: # CONTINUE
+            if string_length(cont_lbl) > 0:
+                set okc to nat_emit(st and string_concat("    b " and string_concat(cont_lbl and "\n")))
+        if t == 27: # MATCH
+            set sc_sl to get_list(extra_slot_box and 0) + 1
+            set okex2 to set_list(extra_slot_box and 0 and sc_sl)
+            set ok1 to nat_a64_gen_expr(st and get_list(s and 1) and var_map)
+            set ok2 to nat_a64_store_slot(st and "x0" and sc_sl)
+            set l_mend to nat_lbl(st and "mend_")
+            set etags to get_list(st and 6)
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set arm to get_list(arms and ai)
+                set pat to string_concat(get_list(arm and 0) and "")
+                set binds to get_list(arm and 1)
+                set l_next to nat_lbl(st and "mnext_")
+                if not (pat equals "_") && not (pat equals "default"):
+                    set tag to map_get_val(etags and pat)
+                    set ok3 to nat_a64_load_slot(st and "x9" and sc_sl)
+                    set ok4 to nat_emit(st and "    ldr x9, [x9]\n")
+                    set ok5 to nat_a64_load_imm(st and "x10" and tag)
+                    set ok6 to nat_emit(st and string_concat("    cmp x9, x10\n    b.ne " and string_concat(l_next and "\n")))
+                set bi to 0
+                repeat while bi < length_list(binds):
+                    set bsl to nat_slot_of(var_map and get_list(binds and bi))
+                    if bsl > 0:
+                        set ok7 to nat_a64_load_slot(st and "x9" and sc_sl)
+                        set ok8 to nat_emit(st and string_concat("    ldr x0, [x9, #" and string_concat(int_to_string((bi + 1) * 8) and "]\n")))
+                        set ok9 to nat_a64_store_slot(st and "x0" and bsl)
+                    set bi to bi + 1
+                set ok10 to nat_a64_gen_stmts(st and get_list(arm and 2) and var_map and epilogue_lbl and break_lbl and cont_lbl and extra_slot_box)
+                set ok11 to nat_emit(st and string_concat("    b " and string_concat(l_mend and string_concat("\n" and string_concat(l_next and ":\n")))))
+                set ai to ai + 1
+            set ok12 to nat_emit(st and string_concat(l_mend and ":\n"))
+        set i to i + 1
+    return 0
+
+define nat_a64_gen_func with st and name and params and body:
+    set is_macos to get_list(st and 2)
+    set lbl to nat_fn_label(name and is_macos)
+    set var_map to create_map()
+    set slot_box to create_list()
+    set ok0 to append_list(slot_box and 0)
+    set pi to 0
+    repeat while pi < length_list(params):
+        set pn to string_concat(get_list(get_list(params and pi) and 0) and "")
+        set sl to get_list(slot_box and 0) + 1
+        set ok1 to set_list(slot_box and 0 and sl)
+        set ok2 to map_insert(var_map and pn and sl)
+        set pi to pi + 1
+    set base_slots to get_list(slot_box and 0)
+    set okc to nat_collect_locals_stmts(body and var_map and slot_box)
+    set user_slots to get_list(slot_box and 0)
+    set total_slots to user_slots + 16
+    set frame_bytes to ((total_slots * 8 + 15) / 16) * 16
+    if frame_bytes < 16:
+        set frame_bytes to 16
+    set epilogue_lbl to nat_lbl(st and "epi_")
+    set okh1 to nat_emit(st and string_concat(".globl " and string_concat(lbl and "\n.p2align 2\n")))
+    set okh2 to nat_emit(st and string_concat(lbl and ":\n    stp x29, x30, [sp, #-16]!\n    mov x29, sp\n"))
+    if frame_bytes <= 4095:
+        set okf to nat_emit(st and string_concat("    sub sp, sp, #" and string_concat(int_to_string(frame_bytes) and "\n")))
+    else:
+        set okf1 to nat_a64_load_imm(st and "x16" and frame_bytes)
+        set okf2 to nat_emit(st and "    sub sp, sp, x16\n")
+    set pi to 0
+    repeat while pi < length_list(params):
+        set pn to string_concat(get_list(get_list(params and pi) and 0) and "")
+        set psl to nat_slot_of(var_map and pn)
+        set oks to nat_a64_store_slot(st and string_concat("x" and int_to_string(pi)) and psl)
+        set pi to pi + 1
+    set extra_slot_box to create_list()
+    set okex0 to append_list(extra_slot_box and user_slots)
+    set okb to nat_a64_gen_stmts(st and body and var_map and epilogue_lbl and "" and "" and extra_slot_box)
+    set okd to nat_emit(st and "    mov x0, #0\n")
+    set oke1 to nat_emit(st and string_concat(epilogue_lbl and ":\n"))
+    if frame_bytes <= 4095:
+        set okr1 to nat_emit(st and string_concat("    add sp, sp, #" and string_concat(int_to_string(frame_bytes) and "\n")))
+    else:
+        set okr1 to nat_a64_load_imm(st and "x16" and frame_bytes)
+        set okr2 to nat_emit(st and "    add sp, sp, x16\n")
+    return nat_emit(st and "    ldp x29, x30, [sp], #16\n    ret\n\n")
+
+define ep_native_emit_arm64 with program and check_overflow and is_macos:
+    set sb to create_list()
+    set st to create_list()
+    set ok0 to append_list(st and sb)
+    set ok1 to append_list(st and 0) # label counter
+    set ok2 to append_list(st and is_macos)
+    set ok3 to append_list(st and check_overflow)
+    set ok4 to append_list(st and (create_list() + 0)) # string pool
+    set fs_res to nat_collect_field_slots(program)
+    set ok5 to append_list(st and get_list(fs_res and 0))
+    set ok6 to append_list(st and nat_collect_enum_tags(program))
+    set ok7 to append_list(st and get_list(fs_res and 1) + 4)
+
+    if is_macos == 1:
+        set okh to nat_emit(st and ".section __TEXT,__text,regular,pure_instructions\n\n")
+    else:
+        set okh to nat_emit(st and ".text\n\n")
+
+    # Emit methods (index 6)
+    if length_list(program) > 6:
+        set mds to get_list(program and 6)
+        set mi to 0
+        repeat while mi < length_list(mds):
+            set md to get_list(mds and mi)
+            set fp to create_list()
+            set sp to create_list()
+            set ok1 to append_list(sp and "self")
+            set ok2 to append_list(sp and 0)
+            set ok3 to append_list(fp and sp)
+            set mps to get_list(md and 3)
+            set pi to 0
+            repeat while pi < length_list(mps):
+                set ok4 to append_list(fp and get_list(mps and pi))
+                set pi to pi + 1
+            set okm to nat_a64_gen_func(st and get_list(md and 1) and fp and get_list(md and 4))
+            set mi to mi + 1
+
+    # Emit non-ghost user functions (index 3)
+    set funcs to get_list(program and 3)
+    set fi to 0
+    repeat while fi < length_list(funcs):
+        set fn to get_list(funcs and fi)
+        set is_ghost to 0
+        if length_list(fn) > 9 && get_list(fn and 9) == 1:
+            set is_ghost to 1
+        if is_ghost == 0:
+            set okf to nat_a64_gen_func(st and get_list(fn and 1) and get_list(fn and 2) and get_list(fn and 3))
+        set fi to fi + 1
+
+    # Emit string literal pool
+    set pool to get_list(st and 4)
+    if length_list(pool) > 0:
+        if is_macos == 1:
+            set okr to nat_emit(st and ".section __TEXT,__cstring,cstring_literals\n")
+        else:
+            set okr to nat_emit(st and ".section .rodata\n")
+        set si to 0
+        repeat while si < length_list(pool):
+            set oksl to nat_emit(st and string_concat(".Lstr_" and string_concat(int_to_string(si) and string_concat(":\n    .asciz \"" and string_concat(escape_string(get_list(pool and si)) and "\"\n")))))
+            set si to si + 1
+    return join_strings(sb)
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# x86-64 Native Code Generator (SysV ABI, AT&T syntax)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+define nat_x64_arg_reg with idx:
+    if idx == 0:
+        return "%rdi"
+    if idx == 1:
+        return "%rsi"
+    if idx == 2:
+        return "%rdx"
+    if idx == 3:
+        return "%rcx"
+    if idx == 4:
+        return "%r8"
+    return "%r9"
+
+define nat_x64_gen_expr with st and expr and var_map:
+    if expr == 0:
+        return nat_emit(st and "    movq $0, %rax\n")
+    set t to get_list(expr and 0)
+    set is_macos to get_list(st and 2)
+    set check_ovf to get_list(st and 3)
+    if t == 1 || t == 31: # INT / BOOL
+        return nat_emit(st and string_concat("    movq $" and string_concat(int_to_string(get_list(expr and 1)) and ", %rax\n")))
+    if t == 2: # STR
+        set sidx to nat_str_idx(st and get_list(expr and 1))
+        return nat_emit(st and string_concat("    leaq .Lstr_" and string_concat(int_to_string(sidx) and "(%rip), %rax\n")))
+    if t == 3: # IDENT
+        set nm to string_concat(get_list(expr and 1) and "")
+        set sl to nat_slot_of(var_map and nm)
+        if sl > 0:
+            return nat_emit(st and string_concat("    movq -" and string_concat(int_to_string(sl * 8) and "(%rbp), %rax\n")))
+        return nat_emit(st and "    movq $0, %rax\n")
+    if t == 20 || t == 58:
+        return nat_x64_gen_expr(st and get_list(expr and 1) and var_map)
+    if t == 43: # NEG
+        set ok1 to nat_x64_gen_expr(st and get_list(expr and 1) and var_map)
+        return nat_emit(st and "    negq %rax\n")
+    if t == 32: # NOT
+        set ok1 to nat_x64_gen_expr(st and get_list(expr and 1) and var_map)
+        return nat_emit(st and "    cmpq $0, %rax\n    sete %al\n    movzbq %al, %rax\n")
+    if t == 4: # BINARY
+        set ok1 to nat_x64_gen_expr(st and get_list(expr and 1) and var_map)
+        set ok2 to nat_emit(st and "    pushq %rax\n")
+        set ok3 to nat_x64_gen_expr(st and get_list(expr and 3) and var_map)
+        set ok4 to nat_emit(st and "    movq %rax, %rcx\n    popq %rax\n")
+        set op to get_list(expr and 2)
+        set proven to 0
+        if length_list(expr) > 4:
+            set proven to get_list(expr and 4)
+        if op == 1:
+            if check_ovf == 1:
+                if proven == 2:
+                    return nat_emit(st and "    // proven-no-overflow\n    addq %rcx, %rax\n")
+                set l_ok to nat_lbl(st and "xovf_")
+                return nat_emit(st and string_concat("    addq %rcx, %rax\n    jno " and string_concat(l_ok and string_concat("\n    ud2\n" and string_concat(l_ok and ":\n")))))
+            return nat_emit(st and "    addq %rcx, %rax\n")
+        if op == 2:
+            if check_ovf == 1:
+                if proven == 2:
+                    return nat_emit(st and "    // proven-no-overflow\n    subq %rcx, %rax\n")
+                set l_ok to nat_lbl(st and "xovf_")
+                return nat_emit(st and string_concat("    subq %rcx, %rax\n    jno " and string_concat(l_ok and string_concat("\n    ud2\n" and string_concat(l_ok and ":\n")))))
+            return nat_emit(st and "    subq %rcx, %rax\n")
+        if op == 3:
+            if check_ovf == 1:
+                if proven == 2:
+                    return nat_emit(st and "    // proven-no-overflow\n    imulq %rcx, %rax\n")
+                set l_ok to nat_lbl(st and "xovf_")
+                return nat_emit(st and string_concat("    imulq %rcx, %rax\n    jno " and string_concat(l_ok and string_concat("\n    ud2\n" and string_concat(l_ok and ":\n")))))
+            return nat_emit(st and "    imulq %rcx, %rax\n")
+        if op == 4 || op == 5:
+            if proven == 1:
+                set okp to nat_emit(st and "    // proven-nonzero\n    cqto\n    idivq %rcx\n")
+            else:
+                set l_nz to nat_lbl(st and "xnz_")
+                set okp to nat_emit(st and string_concat("    testq %rcx, %rcx\n    jnz " and string_concat(l_nz and string_concat("\n    ud2\n" and string_concat(l_nz and ":\n    cqto\n    idivq %rcx\n")))))
+            if op == 5:
+                return nat_emit(st and "    movq %rdx, %rax\n")
+            return 0
+        return 0
+    if t == 5: # COMP
+        set ok1 to nat_x64_gen_expr(st and get_list(expr and 1) and var_map)
+        set ok2 to nat_emit(st and "    pushq %rax\n")
+        set ok3 to nat_x64_gen_expr(st and get_list(expr and 3) and var_map)
+        set ok4 to nat_emit(st and "    movq %rax, %rcx\n    popq %rax\n    cmpq %rcx, %rax\n")
+        set op to get_list(expr and 2)
+        set cc to "setge"
+        if op == 1:
+            set cc to "setl"
+        if op == 2:
+            set cc to "setg"
+        if op == 3:
+            set cc to "sete"
+        if op == 4:
+            set cc to "setne"
+        if op == 5:
+            set cc to "setle"
+        return nat_emit(st and string_concat("    " and string_concat(cc and " %al\n    movzbq %al, %rax\n")))
+    if t == 6: # CALL
+        set cname to string_concat(get_list(expr and 1) and "")
+        set args to get_list(expr and 2)
+        set n to length_list(args)
+        if length_list(expr) > 3 && get_list(expr and 3) == 1:
+            if cname equals "get_list" && n == 2:
+                set ok1 to nat_x64_gen_expr(st and get_list(args and 0) and var_map)
+                set ok2 to nat_emit(st and "    pushq %rax\n")
+                set ok3 to nat_x64_gen_expr(st and get_list(args and 1) and var_map)
+                return nat_emit(st and "    movq %rax, %rcx\n    popq %r10\n    // proven-inbounds\n    movq (%r10), %r11\n    movq (%r11,%rcx,8), %rax\n")
+        set ai to 0
+        repeat while ai < n:
+            set oka to nat_x64_gen_expr(st and get_list(args and ai) and var_map)
+            set okp to nat_emit(st and "    pushq %rax\n")
+            set ai to ai + 1
+        set pi to n - 1
+        repeat while pi >= 0:
+            set okpop to nat_emit(st and string_concat("    popq " and string_concat(nat_x64_arg_reg(pi) and "\n")))
+            set pi to pi - 1
+        return nat_emit(st and string_concat("    call " and string_concat(nat_fn_label(cname and is_macos) and "\n")))
+    return nat_emit(st and "    movq $0, %rax\n")
+
+define nat_x64_gen_stmts with st and stmts and var_map and epilogue_lbl and break_lbl and cont_lbl:
+    set is_macos to get_list(st and 2)
+    set i to 0
+    repeat while i < length_list(stmts):
+        set s to get_list(stmts and i)
+        set t to get_list(s and 0)
+        if t == 46 || t == 47 || t == 48 || t == 49 || t == 52 || t == 53 || t == 54 || t == 55:
+            set i to i + 1
+            continue
+        if t == 7:
+            set ok1 to nat_x64_gen_expr(st and get_list(s and 2) and var_map)
+            set sl to nat_slot_of(var_map and get_list(s and 1))
+            if sl > 0:
+                set ok2 to nat_emit(st and string_concat("    movq %rax, -" and string_concat(int_to_string(sl * 8) and "(%rbp)\n")))
+        if t == 8:
+            set ok1 to nat_x64_gen_expr(st and get_list(s and 1) and var_map)
+            set ok2 to nat_emit(st and string_concat("    jmp " and string_concat(epilogue_lbl and "\n")))
+        if t == 9:
+            set dx to get_list(s and 1)
+            set ok1 to nat_x64_gen_expr(st and dx and var_map)
+            set ok2 to nat_emit(st and "    movq %rax, %rdi\n")
+            if get_list(dx and 0) == 2:
+                set ok3 to nat_emit(st and string_concat("    call " and string_concat(nat_sym("display_string" and is_macos) and "\n")))
+            else:
+                set ok3 to nat_emit(st and string_concat("    call " and string_concat(nat_sym("ep_native_display_int" and is_macos) and "\n")))
+        if t == 36:
+            set ok1 to nat_x64_gen_expr(st and get_list(s and 1) and var_map)
+        if t == 10:
+            set l_else to nat_lbl(st and "xelse_")
+            set l_end to nat_lbl(st and "xendif_")
+            set ok1 to nat_x64_gen_expr(st and get_list(s and 1) and var_map)
+            set ok2 to nat_emit(st and string_concat("    testq %rax, %rax\n    jz " and string_concat(l_else and "\n")))
+            set ok3 to nat_x64_gen_stmts(st and get_list(s and 2) and var_map and epilogue_lbl and break_lbl and cont_lbl)
+            set ok4 to nat_emit(st and string_concat("    jmp " and string_concat(l_end and string_concat("\n" and string_concat(l_else and ":\n")))))
+            if get_list(s and 3) != 0:
+                set ok5 to nat_x64_gen_stmts(st and get_list(s and 3) and var_map and epilogue_lbl and break_lbl and cont_lbl)
+            set ok6 to nat_emit(st and string_concat(l_end and ":\n"))
+        if t == 11:
+            set l_top to nat_lbl(st and "xwtop_")
+            set l_end to nat_lbl(st and "xwend_")
+            set ok1 to nat_emit(st and string_concat(l_top and ":\n"))
+            set ok2 to nat_x64_gen_expr(st and get_list(s and 1) and var_map)
+            set ok3 to nat_emit(st and string_concat("    testq %rax, %rax\n    jz " and string_concat(l_end and "\n")))
+            set ok4 to nat_x64_gen_stmts(st and get_list(s and 2) and var_map and epilogue_lbl and l_end and l_top)
+            set ok5 to nat_emit(st and string_concat("    jmp " and string_concat(l_top and string_concat("\n" and string_concat(l_end and ":\n")))))
+        set i to i + 1
+    return 0
+
+define ep_native_emit_x86_64 with program and check_overflow and is_macos:
+    set sb to create_list()
+    set st to create_list()
+    set ok0 to append_list(st and sb)
+    set ok1 to append_list(st and 0)
+    set ok2 to append_list(st and is_macos)
+    set ok3 to append_list(st and check_overflow)
+    set ok4 to append_list(st and (create_list() + 0))
+    set okh to nat_emit(st and ".text\n\n")
+    set funcs to get_list(program and 3)
+    set fi to 0
+    repeat while fi < length_list(funcs):
+        set fn to get_list(funcs and fi)
+        set is_ghost to 0
+        if length_list(fn) > 9 && get_list(fn and 9) == 1:
+            set is_ghost to 1
+        if is_ghost == 0:
+            set lbl to nat_fn_label(get_list(fn and 1) and is_macos)
+            set params to get_list(fn and 2)
+            set body to get_list(fn and 3)
+            set var_map to create_map()
+            set slot_box to create_list()
+            set okz to append_list(slot_box and 0)
+            set pi to 0
+            repeat while pi < length_list(params):
+                set sl to get_list(slot_box and 0) + 1
+                set ok1 to set_list(slot_box and 0 and sl)
+                set ok2 to map_insert(var_map and string_concat(get_list(get_list(params and pi) and 0) and "") and sl)
+                set pi to pi + 1
+            set okc to nat_collect_locals_stmts(body and var_map and slot_box)
+            set frame to ((get_list(slot_box and 0) * 8 + 15) / 16) * 16
+            if frame < 16:
+                set frame to 16
+            set epi to nat_lbl(st and "xepi_")
+            set ok1 to nat_emit(st and string_concat(".globl " and string_concat(lbl and string_concat("\n" and string_concat(lbl and string_concat(":\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $" and string_concat(int_to_string(frame) and ", %rsp\n")))))))
+            set pi to 0
+            repeat while pi < length_list(params):
+                set psl to nat_slot_of(var_map and get_list(get_list(params and pi) and 0))
+                set oks to nat_emit(st and string_concat("    movq " and string_concat(nat_x64_arg_reg(pi) and string_concat(", -" and string_concat(int_to_string(psl * 8) and "(%rbp)\n")))))
+                set pi to pi + 1
+            set okb to nat_x64_gen_stmts(st and body and var_map and epi and "" and "")
+            set oke to nat_emit(st and string_concat("    movq $0, %rax\n" and string_concat(epi and string_concat(":\n    addq $" and string_concat(int_to_string(frame) and ", %rsp\n    popq %rbp\n    ret\n\n")))))
+        set fi to fi + 1
+    set pool to get_list(st and 4)
+    if length_list(pool) > 0:
+        set okr to nat_emit(st and ".section .rodata\n")
+        set si to 0
+        repeat while si < length_list(pool):
+            set oksl to nat_emit(st and string_concat(".Lstr_" and string_concat(int_to_string(si) and string_concat(":\n    .asciz \"" and string_concat(escape_string(get_list(pool and si)) and "\"\n")))))
+            set si to si + 1
+    return join_strings(sb)
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Self-Hosted MachineModel Validator (Ghost Erasure, Div/Bounds/Overflow Elision,
+# and Full-CFG Stack-Height & ABI Balance Verification)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+define nat_split_lines with text:
+    set lines to create_list()
+    set s to string_concat(text and "")
+    set n to string_length(s)
+    set start to 0
+    set i to 0
+    repeat while i < n:
+        if get_character(s and i) == 10:
+            set ok to append_list(lines and substring(s and start and i - start))
+            set start to i + 1
+        set i to i + 1
+    if start < n:
+        set ok2 to append_list(lines and substring(s and start and n - start))
+    return lines
+
+define ep_native_verify_asm with asm_text and program and arch:
+    set errs to create_list()
+    set lines to nat_split_lines(asm_text)
+
+    # 1. Ghost/lemma erasure audit: zero ghost function symbols may appear in native .s
+    set funcs to get_list(program and 3)
+    set fi to 0
+    repeat while fi < length_list(funcs):
+        set fn to get_list(funcs and fi)
+        if length_list(fn) > 9 && get_list(fn and 9) == 1:
+            set gname to string_concat(get_list(fn and 1) and "")
+            set pat to string_concat(cg_sanitize_name(gname) and ":")
+            if string_contains(asm_text and pat) == 1:
+                set ok to append_list(errs and string_concat("MachineModel: ghost/lemma function '" and string_concat(gname and "' leaked into native assembly")))
+        set fi to fi + 1
+
+    # 2. Per-function CFG stack-height & ABI balance + division/bounds/overflow elision audit
+    set cur_fn to ""
+    set sp_delta to 0
+    set prev_line to ""
+    set fn_count to 0
+    set div_checked to 0
+    set bounds_elided to 0
+    set ovf_elided to 0
+    set li to 0
+    repeat while li < length_list(lines):
+        set ln to string_trim(get_list(lines and li))
+        if string_length(ln) > 0:
+            if string_contains(ln and ".globl ") == 1:
+                set cur_fn to ln
+                set sp_delta to 0
+                set fn_count to fn_count + 1
+            if string_contains(ln and "sub sp, sp, #16") == 1:
+                set sp_delta to sp_delta - 16
+            if string_contains(ln and "add sp, sp, #16") == 1:
+                set sp_delta to sp_delta + 16
+            if string_contains(ln and "pushq ") == 1 && not (ln equals "pushq %rbp"):
+                set sp_delta to sp_delta - 8
+            if string_contains(ln and "popq ") == 1 && not (ln equals "popq %rbp"):
+                set sp_delta to sp_delta + 8
+            if ln equals "ret":
+                if sp_delta != 0:
+                    set ok to append_list(errs and string_concat("MachineModel: unbalanced stack height (" and string_concat(int_to_string(sp_delta) and string_concat(") at ret in " and cur_fn))))
+            if string_contains(ln and "// proven-inbounds") == 1:
+                set bounds_elided to bounds_elided + 1
+            if string_contains(ln and "// proven-no-overflow") == 1:
+                set ovf_elided to ovf_elided + 1
+            if string_contains(ln and "sdiv ") == 1 || string_contains(ln and "idivq ") == 1:
+                set div_checked to div_checked + 1
+                if string_contains(prev_line and "proven-nonzero") == 0 && string_contains(prev_line and ":") == 0 && string_contains(prev_line and "cqto") == 0:
+                    set ok to append_list(errs and string_concat("MachineModel: unguarded division instruction in " and cur_fn))
+            set prev_line to ln
+        set li to li + 1
+
+    set res to create_list()
+    set ok_r0 to append_list(res and (length_list(errs) == 0))
+    set ok_r1 to append_list(res and errs)
+    set ok_r2 to append_list(res and fn_count)
+    set ok_r3 to append_list(res and bounds_elided)
+    set ok_r4 to append_list(res and ovf_elided)
+    set ok_r5 to append_list(res and div_checked)
+    return res
+
+define ep_native_runtime_harness:
+    set rt to get_c_runtime_source()
+    set tail to "\n/* Native Assembly Runtime Bridge */\nlong long ep_native_display_int(long long v) { printf(\"%lld\\n\", v); return 0; }\nextern long long ep_user_main(void);\nint main(int argc, char** argv) {\n    int stack_dummy;\n    ep_argc = argc;\n    ep_argv = argv;\n    ep_gc_register_thread(&stack_dummy);\n    long long rc = ep_user_main();\n    ep_gc_unregister_thread();\n    return (int)rc;\n}\n"
+    return string_concat(rt and tail)

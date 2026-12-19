@@ -51,11 +51,24 @@ typedef int pthread_attr_t;
 /* Terminal control for read_key/terminal_columns/terminal_rows: raw keyboard
    input and window size, each with a native path per platform. */
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
 #include <conio.h>
 #include <io.h>
+#pragma comment(lib, "ws2_32.lib")
 #elif !defined(__wasm__)
 #include <termios.h>
 #include <sys/ioctl.h>
+#endif
+#if defined(_MSC_VER)
+#define __thread __declspec(thread)
+#define ep_memory_barrier() MemoryBarrier()
+#else
+#define ep_memory_barrier() __sync_synchronize()
 #endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -198,10 +211,6 @@ static void ep_install_signal_handlers(void) {
   #define ep_cond_wait(c, m) (void)(0)
   #define ep_cond_signal(c) (void)(0)
 #elif defined(_WIN32)
-  #include <winsock2.h>
-  #include <ws2tcpip.h>
-  #include <windows.h>
-  #pragma comment(lib, "ws2_32.lib")
   typedef HANDLE ep_thread_t;
   typedef CRITICAL_SECTION ep_mutex_t;
   typedef CONDITION_VARIABLE ep_cond_t;
@@ -211,6 +220,21 @@ static void ep_install_signal_handlers(void) {
   #define ep_cond_init(c) InitializeConditionVariable(c)
   #define ep_cond_wait(c, m) SleepConditionVariableCS(c, m, INFINITE)
   #define ep_cond_signal(c) WakeConditionVariable(c)
+  /* Native Windows SRWLOCK/CONDITION_VARIABLE shims for static GC mutex/cond */
+  #ifndef EP_HAVE_PTHREAD_SHIM
+  #define EP_HAVE_PTHREAD_SHIM 1
+  typedef SRWLOCK pthread_mutex_t;
+  typedef CONDITION_VARIABLE pthread_cond_t;
+  #define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
+  #define PTHREAD_COND_INITIALIZER CONDITION_VARIABLE_INIT
+  static inline int pthread_mutex_lock(pthread_mutex_t* m) { AcquireSRWLockExclusive(m); return 0; }
+  static inline int pthread_mutex_unlock(pthread_mutex_t* m) { ReleaseSRWLockExclusive(m); return 0; }
+  static inline int pthread_cond_wait(pthread_cond_t* c, pthread_mutex_t* m) {
+      SleepConditionVariableSRW(c, m, INFINITE, 0);
+      return 0;
+  }
+  static inline int pthread_cond_broadcast(pthread_cond_t* c) { WakeAllConditionVariable(c); return 0; }
+  #endif
 #else
   #include <sys/socket.h>
   #include <netinet/in.h>
@@ -993,34 +1017,36 @@ static void (*ep_gc_mark_map_values)(void* ptr) = NULL;
 static void (*ep_gc_mark_map_values_minor)(void* ptr) = NULL;
 static void (*ep_gc_free_map_entries)(void* ptr) = NULL;
 
-/* Thread registry for GC root scanning in multi-threaded environment */
-#define EP_MAX_THREADS 256
+/* Dynamic thread registry for GC root scanning (unbounded growth, no 256-thread cap).
+   All mutations/iterations of `ep_thread_slots` occur under `ep_gc_mutex`; each thread
+   updates its own heap-allocated `ep_local_gc_state` lock-free so array resizing never
+   races with shadow-stack pushes/pops. */
+#define EP_INITIAL_THREAD_CAP 256
 static __thread void* volatile ep_thread_local_top = NULL;
 static __thread void* ep_thread_local_bottom = NULL;
 
-static void* volatile* ep_thread_tops[EP_MAX_THREADS];
-static void* ep_thread_bottoms[EP_MAX_THREADS];
-static volatile int ep_thread_active[EP_MAX_THREADS];
-static int ep_num_threads = 0;
-
-/* Per-thread GC root state — heap-allocated, stable across thread lifetime.
-   Previous design stored raw pointers to __thread arrays (ep_gc_root_stack,
-   ep_gc_root_sp) in the global registry. When a thread exited, the __thread
-   storage was freed, leaving dangling pointers that ep_gc_mark would
-   dereference → segfault. Now each thread gets a heap-allocated state struct
-   that survives thread exit and is only recycled when the slot is reused. */
 typedef struct {
-    long long* roots[4096];  /* copy of root pointers, updated under lock */
+    long long* roots[4096];  /* copy of root pointers */
     volatile int sp;         /* current root stack pointer */
 } EpThreadGCState;
 
-static EpThreadGCState* ep_thread_gc_states[EP_MAX_THREADS];
+typedef struct {
+    void* volatile* top;
+    void* bottom;
+    volatile int active;
+    EpThreadGCState* gc_state;
+} EpThreadSlot;
+
+static EpThreadSlot* ep_thread_slots = NULL;
+static int ep_thread_cap = 0;
+static int ep_num_threads = 0;
 
 /* Shadow stack for explicit GC roots — thread-local to prevent cross-thread corruption */
 #define EP_GC_MAX_ROOTS 4096
 static __thread long long* ep_gc_root_stack[EP_GC_MAX_ROOTS];
 static __thread int ep_gc_root_sp = 0;
 static __thread int ep_thread_slot = -1;
+static __thread EpThreadGCState* ep_local_gc_state = NULL;
 
 /* ep_gc_root_sp is the *logical* shadow-stack depth. It always advances on
    push and retreats on pop so that per-frame push/pop counts stay balanced.
@@ -1033,10 +1059,10 @@ static void ep_gc_push_root(long long* root) {
     ep_gc_root_sp++;
     if (idx < EP_GC_MAX_ROOTS) {
         ep_gc_root_stack[idx] = root;
-        /* Update the heap-allocated state so GC mark can see it safely */
-        if (ep_thread_slot >= 0 && ep_thread_gc_states[ep_thread_slot]) {
-            ep_thread_gc_states[ep_thread_slot]->roots[idx] = root;
-            ep_thread_gc_states[ep_thread_slot]->sp =
+        /* Update the thread's own heap-allocated state lock-free (safe across registry resize) */
+        if (ep_local_gc_state) {
+            ep_local_gc_state->roots[idx] = root;
+            ep_local_gc_state->sp =
                 (ep_gc_root_sp < EP_GC_MAX_ROOTS) ? ep_gc_root_sp : EP_GC_MAX_ROOTS;
         }
     }
@@ -1044,17 +1070,16 @@ static void ep_gc_push_root(long long* root) {
 static void ep_gc_pop_roots(long long count) {
     ep_gc_root_sp -= (int)count;
     if (ep_gc_root_sp < 0) ep_gc_root_sp = 0;
-    /* Update the heap-allocated state (clamped to the array bound) */
-    if (ep_thread_slot >= 0 && ep_thread_gc_states[ep_thread_slot]) {
-        ep_thread_gc_states[ep_thread_slot]->sp =
+    if (ep_local_gc_state) {
+        ep_local_gc_state->sp =
             (ep_gc_root_sp < EP_GC_MAX_ROOTS) ? ep_gc_root_sp : EP_GC_MAX_ROOTS;
     }
 }
 static void ep_gc_restore_root_sp(int saved_sp) {
     if (saved_sp < 0) saved_sp = 0;
     ep_gc_root_sp = saved_sp;
-    if (ep_thread_slot >= 0 && ep_thread_gc_states[ep_thread_slot]) {
-        ep_thread_gc_states[ep_thread_slot]->sp =
+    if (ep_local_gc_state) {
+        ep_local_gc_state->sp =
             (ep_gc_root_sp < EP_GC_MAX_ROOTS) ? ep_gc_root_sp : EP_GC_MAX_ROOTS;
     }
 }
@@ -1064,19 +1089,12 @@ static void ep_gc_restore_root_sp(int saved_sp) {
    root set) is stable while parked, so the collector can scan it race-free. */
 static void ep_gc_park_if_stopped(void) {
     if (!ep_gc_stop_requested) return;
-    /* Spill registers onto the stack and publish this thread's current stack top
-       so the collector can conservatively scan its frozen C stack while parked —
-       this catches roots held only in registers/temporaries that the precise
-       shadow stack does not yet record. _dummy is declared below _pregs, so its
-       (lower) address bounds a scan range that covers the spilled registers. */
     jmp_buf _pregs;
     volatile char _top_marker;  /* function-scope: stays valid while parked */
     memset(&_pregs, 0, sizeof(_pregs));
     setjmp(_pregs);
-    /* _top_marker is declared after _pregs, so its (lower) address bounds a scan
-       range [&_top_marker, stack_bottom] that covers the spilled registers. */
     ep_thread_local_top = (void*)&_top_marker;
-    __sync_synchronize();  /* publish shadow-stack + top writes before parking */
+    ep_memory_barrier();  /* publish shadow-stack + top writes before parking */
     ep_gc_parked_count++;
     while (ep_gc_stop_requested) {
         pthread_cond_wait(&ep_gc_resume_cond, &ep_gc_mutex);
@@ -1084,22 +1102,13 @@ static void ep_gc_park_if_stopped(void) {
     ep_gc_parked_count--;
 }
 
-/* Begin a stop-the-world pause. MUST be called with ep_gc_mutex held.
-   Waits (briefly releasing the lock so blocked mutators can reach a safepoint)
-   until all other registered threads have parked. After a bounded fallback
-   (~50ms) it proceeds anyway: any thread that hasn't parked by then is blocked
-   or idle with a stable shadow stack, so scanning it is still safe in practice. */
+/* Begin a stop-the-world pause. MUST be called with ep_gc_mutex held. */
 static void ep_gc_stop_the_world(void) {
     ep_gc_stop_requested = 1;
-    /* Actively-running threads reach a safepoint (every allocation and every
-       function entry) within microseconds, so they park on the first spin or
-       two. The bound only caps the rare case where a thread is blocked/idle
-       (e.g. just entered a channel op) and won't park — those have a stable
-       shadow stack, so proceeding to scan them is safe. ~40 * 250us ≈ 10ms. */
     for (int spins = 0; spins < 40; spins++) {
         int others = 0;
         for (int t = 0; t < ep_num_threads; t++) {
-            if (ep_thread_active[t] && t != ep_thread_slot) others++;
+            if (ep_thread_slots[t].active && t != ep_thread_slot) others++;
         }
         if (others <= 0 || ep_gc_parked_count >= others) return;
         pthread_mutex_unlock(&ep_gc_mutex);
@@ -1118,6 +1127,25 @@ static void ep_gc_start_the_world(void) {
     pthread_cond_broadcast(&ep_gc_resume_cond);
 }
 
+static int ep_thread_registry_ensure_capacity(int needed) {
+    if (needed <= ep_thread_cap) return 1;
+    int new_cap = (ep_thread_cap == 0) ? EP_INITIAL_THREAD_CAP : ep_thread_cap * 2;
+    while (new_cap < needed) new_cap *= 2;
+    EpThreadSlot* grown = (EpThreadSlot*)realloc(ep_thread_slots, (size_t)new_cap * sizeof(EpThreadSlot));
+    if (!grown) return 0;
+    memset(grown + ep_thread_cap, 0, (size_t)(new_cap - ep_thread_cap) * sizeof(EpThreadSlot));
+    ep_thread_slots = grown;
+    ep_thread_cap = new_cap;
+    return 1;
+}
+
+long long ep_thread_registry_capacity(void) {
+    pthread_mutex_lock(&ep_gc_mutex);
+    long long cap = (long long)ep_thread_cap;
+    pthread_mutex_unlock(&ep_gc_mutex);
+    return cap;
+}
+
 static void ep_gc_register_thread(void* stack_bottom) {
     ep_thread_local_bottom = stack_bottom;
     ep_thread_local_top = stack_bottom;
@@ -1125,25 +1153,27 @@ static void ep_gc_register_thread(void* stack_bottom) {
     pthread_mutex_lock(&ep_gc_mutex);
     int slot = -1;
     for (int i = 0; i < ep_num_threads; i++) {
-        if (!ep_thread_active[i]) {
+        if (!ep_thread_slots[i].active) {
             slot = i;
             break;
         }
     }
-    if (slot == -1 && ep_num_threads < EP_MAX_THREADS) {
-        slot = ep_num_threads++;
+    if (slot == -1) {
+        if (ep_thread_registry_ensure_capacity(ep_num_threads + 1)) {
+            slot = ep_num_threads++;
+        }
     }
     if (slot != -1) {
-        ep_thread_tops[slot] = &ep_thread_local_top;
-        ep_thread_bottoms[slot] = stack_bottom;
-        /* Allocate or reuse heap state for this slot */
-        if (!ep_thread_gc_states[slot]) {
-            ep_thread_gc_states[slot] = (EpThreadGCState*)calloc(1, sizeof(EpThreadGCState));
+        ep_thread_slots[slot].top = &ep_thread_local_top;
+        ep_thread_slots[slot].bottom = stack_bottom;
+        if (!ep_thread_slots[slot].gc_state) {
+            ep_thread_slots[slot].gc_state = (EpThreadGCState*)calloc(1, sizeof(EpThreadGCState));
         }
-        ep_thread_gc_states[slot]->sp = 0;
+        ep_thread_slots[slot].gc_state->sp = 0;
+        ep_local_gc_state = ep_thread_slots[slot].gc_state;
         ep_thread_slot = slot;
-        __sync_synchronize();  /* Memory barrier: state must be visible before active */
-        ep_thread_active[slot] = 1;
+        ep_memory_barrier();  /* Memory barrier: state must be visible before active */
+        ep_thread_slots[slot].active = 1;
     }
     pthread_mutex_unlock(&ep_gc_mutex);
 }
@@ -1151,15 +1181,13 @@ static void ep_gc_register_thread(void* stack_bottom) {
 static void ep_gc_unregister_thread(void) {
     pthread_mutex_lock(&ep_gc_mutex);
     for (int i = 0; i < ep_num_threads; i++) {
-        if (ep_thread_active[i] && ep_thread_tops[i] == &ep_thread_local_top) {
-            /* Zero root count FIRST — even if ep_gc_mark races past the
-               active check, it will see sp=0 and walk no roots instead
-               of dereferencing stale __thread pointers */
-            if (ep_thread_gc_states[i]) {
-                ep_thread_gc_states[i]->sp = 0;
+        if (ep_thread_slots[i].active && ep_thread_slots[i].top == &ep_thread_local_top) {
+            if (ep_thread_slots[i].gc_state) {
+                ep_thread_slots[i].gc_state->sp = 0;
             }
-            __sync_synchronize();  /* Memory barrier: sp=0 visible before deactivation */
-            ep_thread_active[i] = 0;
+            ep_memory_barrier();  /* Memory barrier: sp=0 visible before deactivation */
+            ep_thread_slots[i].active = 0;
+            ep_local_gc_state = NULL;
             ep_thread_slot = -1;
             break;
         }
@@ -1482,15 +1510,10 @@ static void ep_gc_scan_thread_stacks(void) {
     { char* _a = (char*)(void*)&_top_marker; char* _b = (char*)(void*)&_regs;
       ep_thread_local_top = (void*)((_a < _b) ? _a : _b); }
     for (int t = 0; t < ep_num_threads; t++) {
-        if (!ep_thread_active[t]) continue;
-        if (!ep_thread_tops[t]) continue;
-        /* The published top comes from a char local, so it may not be pointer-aligned;
-           mask DOWN to 8 bytes. Aligning down only widens the conservative window by a
-           few harmless bytes — aligning up could skip the slot holding a live root.
-           Unaligned void** dereferences are UB and produce a skewed scan window on
-           strict platforms (caught by valgrind on Linux). */
-        void** start = (void**)((uintptr_t)*ep_thread_tops[t] & ~(uintptr_t)7);
-        void** end = (void**)ep_thread_bottoms[t];
+        if (!ep_thread_slots[t].active) continue;
+        if (!ep_thread_slots[t].top) continue;
+        void** start = (void**)((uintptr_t)*ep_thread_slots[t].top & ~(uintptr_t)7);
+        void** end = (void**)ep_thread_slots[t].bottom;
         if (!start || !end) continue;
         if (start > end) { void** tmp = start; start = end; end = tmp; }
         for (void** cur = start; cur < end; cur++) {
@@ -1509,8 +1532,8 @@ static void ep_gc_mark(void) {
     if (ep_gc_scan_channels_major) ep_gc_scan_channels_major();
     ep_gc_scan_thread_stacks();  /* conservative C-stack scan of all (parked) threads — major only */
     for (int t = 0; t < ep_num_threads; t++) {
-        if (!ep_thread_active[t]) continue;
-        EpThreadGCState* state = ep_thread_gc_states[t];
+        if (!ep_thread_slots[t].active) continue;
+        EpThreadGCState* state = ep_thread_slots[t].gc_state;
         if (!state) continue;
         int sp = state->sp;
         if (sp <= 0 || sp > EP_GC_MAX_ROOTS) continue;
@@ -1615,8 +1638,8 @@ static void ep_gc_mark_minor(void) {
        minor collection mid-expression would otherwise free. Own-thread only, so race-free. */
     ep_gc_scan_own_stack_minor();
     for (int t = 0; t < ep_num_threads; t++) {
-        if (!ep_thread_active[t]) continue;
-        EpThreadGCState* state = ep_thread_gc_states[t];
+        if (!ep_thread_slots[t].active) continue;
+        EpThreadGCState* state = ep_thread_slots[t].gc_state;
         if (!state) continue;
         int sp = state->sp;
         if (sp <= 0 || sp > EP_GC_MAX_ROOTS) continue;
@@ -1893,28 +1916,102 @@ static void ep_gc_shutdown(void) {
 /* ========== End Garbage Collector ========== */
 
 /* ========== Zero-GC Deterministic Ownership & RAII Allocator ========== */
-static long long ep_nogc_live_allocs = 0;
+static volatile long long ep_nogc_live_allocs = 0;
+
+static inline void ep_nogc_inc_live(void) {
+#if defined(_MSC_VER)
+    _InterlockedIncrement64(&ep_nogc_live_allocs);
+#elif defined(__GNUC__) || defined(__clang__)
+    __sync_fetch_and_add(&ep_nogc_live_allocs, 1);
+#else
+    ep_nogc_live_allocs++;
+#endif
+}
+
+static inline void ep_nogc_dec_live(void) {
+#if defined(_MSC_VER)
+    _InterlockedDecrement64(&ep_nogc_live_allocs);
+#elif defined(__GNUC__) || defined(__clang__)
+    __sync_fetch_and_sub(&ep_nogc_live_allocs, 1);
+#else
+    ep_nogc_live_allocs--;
+#endif
+}
+
+typedef void (*EpDropFn)(long long);
 
 long long ep_nogc_create_list(void);
 long long ep_nogc_drop_list(long long list_ptr);
+long long ep_nogc_drop_list_deep(long long list_ptr, EpDropFn elem_drop);
 long long ep_nogc_create_map(void);
 long long ep_nogc_drop_map(long long map_ptr);
+long long ep_nogc_drop_map_deep(long long map_ptr, EpDropFn val_drop);
 void* ep_nogc_alloc_obj(size_t sz);
 void ep_nogc_drop_obj(long long ptr);
+char* ep_nogc_alloc_str(const char* s);
+char* ep_nogc_concat_str(const char* a, const char* b);
+void ep_nogc_drop_str(long long ptr);
+void ep_nogc_drop_closure(long long ptr);
+void ep_nogc_drop_cell(long long ptr);
+void ep_nogc_drop_trait_obj(long long ptr, EpDropFn data_drop);
 long long ep_nogc_live_count(void);
 void ep_nogc_assert_zero_leaks(void);
 
 void* ep_nogc_alloc_obj(size_t sz) {
     void* p = calloc(1, sz);
-    if (p) ep_nogc_live_allocs++;
+    if (p) ep_nogc_inc_live();
     return p;
 }
 
 void ep_nogc_drop_obj(long long ptr) {
     if (ptr == 0) return;
     free((void*)ptr);
-    ep_nogc_live_allocs--;
+    ep_nogc_dec_live();
 }
+
+char* ep_nogc_alloc_str(const char* s) {
+    if (!s) s = "";
+    size_t len = strlen(s);
+    char* copy = (char*)malloc(len + 1);
+    if (!copy) { fprintf(stderr, "Fatal: out of memory in ep_nogc_alloc_str\n"); exit(1); }
+    memcpy(copy, s, len + 1);
+    ep_nogc_inc_live();
+    return copy;
+}
+
+char* ep_nogc_concat_str(const char* a, const char* b) {
+    if (!a) a = "";
+    if (!b) b = "";
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    char* out = (char*)malloc(la + lb + 1);
+    if (!out) { fprintf(stderr, "Fatal: out of memory in ep_nogc_concat_str\n"); exit(1); }
+    memcpy(out, a, la);
+    memcpy(out + la, b, lb + 1);
+    ep_nogc_inc_live();
+    return out;
+}
+
+void ep_nogc_drop_str(long long ptr) {
+    if (ptr == 0) return;
+    free((void*)ptr);
+    ep_nogc_dec_live();
+}
+
+void ep_nogc_drop_closure(long long ptr) {
+    if (ptr == 0) return;
+    free((void*)ptr);
+    ep_nogc_dec_live();
+}
+
+void ep_nogc_drop_cell(long long ptr) {
+    if (ptr == 0) return;
+    free((void*)ptr);
+    ep_nogc_dec_live();
+}
+
+static void ep_nogc_drop_list_void(long long p) { ep_nogc_drop_list(p); }
+static void ep_nogc_drop_map_void(long long p) { ep_nogc_drop_map(p); }
 
 long long ep_nogc_live_count(void) {
     return ep_nogc_live_allocs;
@@ -2101,7 +2198,7 @@ static void ep_gc_leave_blocking_region(void) {
         pthread_mutex_lock(&ep_gc_mutex); \
         { char* _a = (char*)(void*)&_ep_pin_marker; char* _b = (char*)(void*)&_ep_pin_regs; \
           ep_thread_local_top = (void*)((uintptr_t)((_a < _b) ? _a : _b) & ~(uintptr_t)7); } \
-        __sync_synchronize(); \
+        ep_memory_barrier(); \
         ep_gc_parked_count++; \
         pthread_mutex_unlock(&ep_gc_mutex); \
     }
@@ -2148,7 +2245,7 @@ long long receive_channel(long long chan_ptr) {
             if (chan->pending_bytes < 0) chan->pending_bytes = 0;
         }
     }
-    __sync_synchronize(); /* publish shadow-root copy before popping from channel */
+    ep_memory_barrier(); /* publish shadow-root copy before popping from channel */
     chan->head = (chan->head + 1) % chan->capacity;
     chan->size -= 1;
     ep_cond_signal(&chan->cond_send);
@@ -2307,7 +2404,7 @@ long long channel_select(long long channels_list, long long timeout_ms) {
         pthread_mutex_lock(&ep_gc_mutex);
         { char* _a = (char*)(void*)&_pin_marker; char* _b = (char*)(void*)&_pin_regs;
           ep_thread_local_top = (void*)((uintptr_t)((_a < _b) ? _a : _b) & ~(uintptr_t)7); }
-        __sync_synchronize();
+        ep_memory_barrier();
         ep_gc_parked_count++;
         pthread_mutex_unlock(&ep_gc_mutex);
     }
@@ -3341,7 +3438,7 @@ long long ep_nogc_create_map(void) {
         free(map);
         return 0;
     }
-    ep_nogc_live_allocs++;
+    ep_nogc_inc_live();
     return (long long)map;
 }
 
@@ -3355,7 +3452,26 @@ long long ep_nogc_drop_map(long long map_ptr) {
     }
     free(map->entries);
     free(map);
-    ep_nogc_live_allocs--;
+    ep_nogc_dec_live();
+    return 0;
+}
+
+long long ep_nogc_drop_map_deep(long long map_ptr, EpDropFn val_drop) {
+    EpMap* map = (EpMap*)map_ptr;
+    if (!map) return 0;
+    for (long long i = 0; i < map->capacity; i++) {
+        if (map->entries[i].used) {
+            if (val_drop && map->entries[i].value != 0) {
+                val_drop(map->entries[i].value);
+            }
+            if (map->entries[i].key != NULL) {
+                free(map->entries[i].key);
+            }
+        }
+    }
+    free(map->entries);
+    free(map);
+    ep_nogc_dec_live();
     return 0;
 }
 
@@ -4114,7 +4230,7 @@ long long ep_nogc_create_list(void) {
         free(list);
         return 0;
     }
-    ep_nogc_live_allocs++;
+    ep_nogc_inc_live();
     return (long long)list;
 }
 
@@ -4123,7 +4239,23 @@ long long ep_nogc_drop_list(long long list_ptr) {
     if (!list) return 0;
     free(list->data);
     free(list);
-    ep_nogc_live_allocs--;
+    ep_nogc_dec_live();
+    return 0;
+}
+
+long long ep_nogc_drop_list_deep(long long list_ptr, EpDropFn elem_drop) {
+    EpList* list = (EpList*)list_ptr;
+    if (!list) return 0;
+    if (elem_drop) {
+        for (long long i = 0; i < list->length; i++) {
+            if (list->data[i] != 0) {
+                elem_drop(list->data[i]);
+            }
+        }
+    }
+    free(list->data);
+    free(list);
+    ep_nogc_dec_live();
     return 0;
 }
 
@@ -6184,4 +6316,132 @@ static inline long long ep_div_nonzero(long long a, long long b) {
 static inline long long ep_mod_nonzero(long long a, long long b) {
     if (a == LLONG_MIN && b == -1) return 0;
     return a % b;
+}
+
+/* Checked 64-bit signed arithmetic traps (used under --check-overflow when not statically proven) */
+static inline long long ep_checked_add(long long a, long long b) {
+#if defined(__GNUC__) || defined(__clang__)
+    long long r = 0;
+    if (__builtin_add_overflow(a, b, &r)) {
+        fprintf(stderr, "Overflow Error [i64 +]: signed 64-bit addition overflow (%lld + %lld)\n", a, b);
+        exit(1);
+    }
+    return r;
+#else
+    if ((b > 0 && a > LLONG_MAX - b) || (b < 0 && a < LLONG_MIN - b)) {
+        fprintf(stderr, "Overflow Error [i64 +]: signed 64-bit addition overflow (%lld + %lld)\n", a, b);
+        exit(1);
+    }
+    return a + b;
+#endif
+}
+
+static inline long long ep_checked_sub(long long a, long long b) {
+#if defined(__GNUC__) || defined(__clang__)
+    long long r = 0;
+    if (__builtin_sub_overflow(a, b, &r)) {
+        fprintf(stderr, "Overflow Error [i64 -]: signed 64-bit subtraction overflow (%lld - %lld)\n", a, b);
+        exit(1);
+    }
+    return r;
+#else
+    if ((b < 0 && a > LLONG_MAX + b) || (b > 0 && a < LLONG_MIN + b)) {
+        fprintf(stderr, "Overflow Error [i64 -]: signed 64-bit subtraction overflow (%lld - %lld)\n", a, b);
+        exit(1);
+    }
+    return a - b;
+#endif
+}
+
+static inline long long ep_checked_mul(long long a, long long b) {
+#if defined(__GNUC__) || defined(__clang__)
+    long long r = 0;
+    if (__builtin_mul_overflow(a, b, &r)) {
+        fprintf(stderr, "Overflow Error [i64 *]: signed 64-bit multiplication overflow (%lld * %lld)\n", a, b);
+        exit(1);
+    }
+    return r;
+#else
+    if (a != 0 && b != 0) {
+        if ((a == -1 && b == LLONG_MIN) || (b == -1 && a == LLONG_MIN)) {
+            fprintf(stderr, "Overflow Error [i64 *]: signed 64-bit multiplication overflow (%lld * %lld)\n", a, b);
+            exit(1);
+        }
+        if ((a > 0 && b > 0 && a > LLONG_MAX / b) ||
+            (a > 0 && b < 0 && b < LLONG_MIN / a) ||
+            (a < 0 && b > 0 && a < LLONG_MIN / b) ||
+            (a < 0 && b < 0 && a < LLONG_MAX / b)) {
+            fprintf(stderr, "Overflow Error [i64 *]: signed 64-bit multiplication overflow (%lld * %lld)\n", a, b);
+            exit(1);
+        }
+    }
+    return a * b;
+#endif
+}
+
+/* Mutable closure capture cell (`EpCell`) — GC-traced 1-field box or deterministic zero-GC box */
+typedef struct {
+    long long val;
+} EpCell;
+
+static inline long long ep_cell_new(long long init) {
+    EpCell* c = (EpCell*)calloc(1, sizeof(EpCell));
+    if (!c) { fprintf(stderr, "Fatal: out of memory allocating EpCell\n"); exit(1); }
+    c->val = init;
+    ep_gc_register_fields(c, EP_OBJ_STRUCT, 1);
+    return (long long)c;
+}
+
+static inline long long ep_nogc_cell_new(long long init) {
+    EpCell* c = (EpCell*)ep_nogc_alloc_obj(sizeof(EpCell));
+    c->val = init;
+    return (long long)c;
+}
+
+static inline long long ep_cell_get(long long cell_ptr) {
+    return ((EpCell*)cell_ptr)->val;
+}
+
+static inline void ep_cell_set(long long cell_ptr, long long v) {
+    EpCell* c = (EpCell*)cell_ptr;
+    c->val = v;
+    ep_gc_write_barrier((void*)c, v);
+}
+
+/* Dynamic trait object fat pointer (`EpTraitObj`) — field 0 (`data`) is GC-traced */
+#define EP_TRAIT_OBJ_MAGIC 0x54524149544F424ALL
+typedef struct {
+    long long data;
+    long long vtable;
+    long long magic;
+} EpTraitObj;
+
+static inline long long ep_make_trait_obj(long long data, long long vtable) {
+    if (data != 0 && ((EpTraitObj*)data)->magic == EP_TRAIT_OBJ_MAGIC) {
+        return data;
+    }
+    EpTraitObj* obj = (EpTraitObj*)calloc(1, sizeof(EpTraitObj));
+    if (!obj) { fprintf(stderr, "Fatal: out of memory allocating EpTraitObj\n"); exit(1); }
+    obj->data = data;
+    obj->vtable = vtable;
+    obj->magic = EP_TRAIT_OBJ_MAGIC;
+    ep_gc_register_fields(obj, EP_OBJ_STRUCT, 1);
+    return (long long)obj;
+}
+
+static inline long long ep_nogc_make_trait_obj(long long data, long long vtable) {
+    EpTraitObj* obj = (EpTraitObj*)ep_nogc_alloc_obj(sizeof(EpTraitObj));
+    obj->data = data;
+    obj->vtable = vtable;
+    obj->magic = EP_TRAIT_OBJ_MAGIC;
+    return (long long)obj;
+}
+
+void ep_nogc_drop_trait_obj(long long ptr, EpDropFn data_drop) {
+    if (ptr == 0) return;
+    EpTraitObj* obj = (EpTraitObj*)ptr;
+    if (data_drop && obj->data != 0) {
+        data_drop(obj->data);
+    }
+    ep_nogc_drop_obj(ptr);
 }

@@ -70,6 +70,7 @@ impl ErrorCode {
     pub const MUTABLE_BORROW_CONFLICT: &'static str = "E0034";
     pub const SEND_BORROW: &'static str = "E0035";
     pub const NON_SEND: &'static str = "E0036";
+    pub const EXCLUSIVE_MUT_BORROW: &'static str = "E0037";
 
     // Warnings (W0040-W0049)
     pub const UNREACHABLE_CODE: &'static str = "W0040";
@@ -86,6 +87,9 @@ impl ErrorCode {
     pub const UNPROVEN_OBLIGATION: &'static str = "E0054";
     pub const TERMINATION_ERROR: &'static str = "E0055";
     pub const TOTALITY_VIOLATION: &'static str = "E0056";
+    pub const OVERFLOW_ERROR: &'static str = "E0057";
+    pub const NOGC_OWNERSHIP_ERROR: &'static str = "E0058";
+    pub const NOGC_LEAK_ERROR: &'static str = "E0059";
 }
 
 // ──────────────────────────────────────────────

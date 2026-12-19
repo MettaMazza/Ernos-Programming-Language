@@ -19,12 +19,48 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::ast::{Expr, ExprNode, Program, Span, Stmt, StmtNode, TypeAnnotation};
 use crate::mir::{MirFunction, MirInstr, MirModule, MirTerminator};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnedKind {
-    List,
-    Map,
-    Struct,
-    Enum,
+    List(Option<Box<OwnedKind>>),
+    Map(Option<Box<OwnedKind>>),
+    Struct(String),
+    Enum(String),
+    DynStr,
+    Closure,
+    TraitObj,
+}
+
+impl OwnedKind {
+    /// Emit a C drop call expression for a `long long` handle `c_var`.
+    pub fn emit_c_drop_call(&self, c_var: &str) -> String {
+        match self {
+            OwnedKind::List(None) => format!("ep_nogc_drop_list({})", c_var),
+            OwnedKind::List(Some(elem)) => match elem.as_ref() {
+                OwnedKind::Struct(sn) => format!("ep_nogc_drop_list_deep({}, ep_nogc_drop_struct_{})", c_var, sn),
+                OwnedKind::Enum(en) => format!("ep_nogc_drop_list_deep({}, ep_nogc_drop_enum_{})", c_var, en),
+                OwnedKind::List(_) => format!("ep_nogc_drop_list_deep({}, ep_nogc_drop_list_void)", c_var),
+                OwnedKind::Map(_) => format!("ep_nogc_drop_list_deep({}, ep_nogc_drop_map_void)", c_var),
+                OwnedKind::DynStr => format!("ep_nogc_drop_list_deep({}, ep_nogc_drop_str)", c_var),
+                OwnedKind::Closure => format!("ep_nogc_drop_list_deep({}, ep_nogc_drop_closure)", c_var),
+                OwnedKind::TraitObj => format!("ep_nogc_drop_list_deep({}, ep_nogc_drop_obj)", c_var),
+            },
+            OwnedKind::Map(None) => format!("ep_nogc_drop_map({})", c_var),
+            OwnedKind::Map(Some(val)) => match val.as_ref() {
+                OwnedKind::Struct(sn) => format!("ep_nogc_drop_map_deep({}, ep_nogc_drop_struct_{})", c_var, sn),
+                OwnedKind::Enum(en) => format!("ep_nogc_drop_map_deep({}, ep_nogc_drop_enum_{})", c_var, en),
+                OwnedKind::List(_) => format!("ep_nogc_drop_map_deep({}, ep_nogc_drop_list_void)", c_var),
+                OwnedKind::Map(_) => format!("ep_nogc_drop_map_deep({}, ep_nogc_drop_map_void)", c_var),
+                OwnedKind::DynStr => format!("ep_nogc_drop_map_deep({}, ep_nogc_drop_str)", c_var),
+                OwnedKind::Closure => format!("ep_nogc_drop_map_deep({}, ep_nogc_drop_closure)", c_var),
+                OwnedKind::TraitObj => format!("ep_nogc_drop_map_deep({}, ep_nogc_drop_obj)", c_var),
+            },
+            OwnedKind::Struct(sn) => format!("ep_nogc_drop_struct_{}({})", sn, c_var),
+            OwnedKind::Enum(en) => format!("ep_nogc_drop_enum_{}({})", en, c_var),
+            OwnedKind::DynStr => format!("ep_nogc_drop_str({})", c_var),
+            OwnedKind::Closure => format!("ep_nogc_drop_closure({})", c_var),
+            OwnedKind::TraitObj => format!("ep_nogc_drop_trait_obj({}, NULL)", c_var),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -78,10 +114,10 @@ pub fn analyze_program(
     let mut async_fns: HashSet<String> = HashSet::new();
     let mut struct_names: HashSet<String> = program.struct_defs.iter().map(|s| s.name.clone()).collect();
     let enum_names: HashSet<String> = program.enum_defs.iter().map(|e| e.name.clone()).collect();
-    let mut variant_to_enum: HashSet<String> = HashSet::new();
+    let mut variant_to_enum: HashMap<String, String> = HashMap::new();
     for ed in &program.enum_defs {
         for (v, _) in &ed.variants {
-            variant_to_enum.insert(v.clone());
+            variant_to_enum.insert(v.clone(), ed.name.clone());
         }
     }
     let _ = &mut struct_names;
@@ -178,31 +214,46 @@ pub fn analyze_program(
     report
 }
 
-fn type_ann_to_owned_kind(
+pub fn type_ann_to_owned_kind(
     ann: &TypeAnnotation,
     structs: &HashSet<String>,
     enums: &HashSet<String>,
 ) -> Option<OwnedKind> {
     match ann {
-        TypeAnnotation::List => Some(OwnedKind::List),
+        TypeAnnotation::List => Some(OwnedKind::List(None)),
+        TypeAnnotation::DynStr => Some(OwnedKind::DynStr),
+        TypeAnnotation::TraitObj(_) => Some(OwnedKind::TraitObj),
         TypeAnnotation::UserDefined(n) => {
             if n == "Map" || n == "map" {
-                Some(OwnedKind::Map)
+                Some(OwnedKind::Map(None))
             } else if n == "List" || n == "list" {
-                Some(OwnedKind::List)
+                Some(OwnedKind::List(None))
             } else if structs.contains(n) {
-                Some(OwnedKind::Struct)
+                Some(OwnedKind::Struct(n.clone()))
             } else if enums.contains(n) {
-                Some(OwnedKind::Enum)
+                Some(OwnedKind::Enum(n.clone()))
             } else {
                 None
             }
         }
-        TypeAnnotation::Generic(n, _) => {
+        TypeAnnotation::Generic(n, args) => {
             if n == "List" || n == "list" {
-                Some(OwnedKind::List)
+                let elem = args
+                    .first()
+                    .and_then(|a| type_ann_to_owned_kind(a, structs, enums))
+                    .map(Box::new);
+                Some(OwnedKind::List(elem))
             } else if n == "Map" || n == "map" {
-                Some(OwnedKind::Map)
+                let val = args
+                    .get(1)
+                    .or_else(|| args.first())
+                    .and_then(|a| type_ann_to_owned_kind(a, structs, enums))
+                    .map(Box::new);
+                Some(OwnedKind::Map(val))
+            } else if structs.contains(n) {
+                Some(OwnedKind::Struct(n.clone()))
+            } else if enums.contains(n) {
+                Some(OwnedKind::Enum(n.clone()))
             } else {
                 None
             }
@@ -243,7 +294,7 @@ struct FuncOwnershipCtx<'a> {
     fn_name: String,
     struct_names: &'a HashSet<String>,
     enum_names: &'a HashSet<String>,
-    variant_to_enum: &'a HashSet<String>,
+    variant_to_enum: &'a HashMap<String, String>,
     fn_param_borrows: &'a HashMap<String, Vec<bool>>,
     fn_return_kind: &'a HashMap<String, OwnedKind>,
     async_fns: &'a HashSet<String>,
@@ -259,31 +310,87 @@ struct FuncOwnershipCtx<'a> {
 impl<'a> FuncOwnershipCtx<'a> {
     fn infer_expr_kind(&self, expr: &Expr) -> Option<OwnedKind> {
         match &expr.node {
-            ExprNode::ListLiteral(_) => Some(OwnedKind::List),
-            ExprNode::MapLiteral(_) => Some(OwnedKind::Map),
-            ExprNode::StructCreate(_, _) => Some(OwnedKind::Struct),
-            ExprNode::EnumCreate(_, _, _) => Some(OwnedKind::Enum),
+            ExprNode::ListLiteral(elems) => {
+                let elem_k = elems
+                    .iter()
+                    .find_map(|el| self.infer_expr_kind(el))
+                    .map(Box::new);
+                Some(OwnedKind::List(elem_k))
+            }
+            ExprNode::MapLiteral(entries) => {
+                let val_k = entries
+                    .iter()
+                    .find_map(|(_, v)| self.infer_expr_kind(v))
+                    .map(Box::new);
+                Some(OwnedKind::Map(val_k))
+            }
+            ExprNode::StructCreate(sname, _) => Some(OwnedKind::Struct(sname.clone())),
+            ExprNode::EnumCreate(ename, vname, _) => {
+                let resolved = if ename.is_empty() {
+                    self.variant_to_enum.get(vname).cloned().unwrap_or_default()
+                } else {
+                    ename.clone()
+                };
+                Some(OwnedKind::Enum(resolved))
+            }
+            ExprNode::Closure(_, _) => Some(OwnedKind::Closure),
             ExprNode::Identifier(n) => {
-                if let Some(&k) = self.kinds.get(n) {
-                    Some(k)
-                } else if self.variant_to_enum.contains(n) {
-                    Some(OwnedKind::Enum)
+                if let Some(k) = self.kinds.get(n) {
+                    Some(k.clone())
+                } else if let Some(en) = self.variant_to_enum.get(n) {
+                    Some(OwnedKind::Enum(en.clone()))
                 } else {
                     None
                 }
             }
             ExprNode::Call(callee, _) => match callee.as_str() {
-                "create_list" => Some(OwnedKind::List),
-                "create_map" => Some(OwnedKind::Map),
-                other => self.fn_return_kind.get(other).copied(),
+                "create_list" => Some(OwnedKind::List(None)),
+                "create_map" => Some(OwnedKind::Map(None)),
+                "concat" | "ep_join_text" | "ep_nogc_alloc_str" | "ep_nogc_concat_str" => {
+                    Some(OwnedKind::DynStr)
+                }
+                other => self.fn_return_kind.get(other).cloned(),
             },
             _ => None,
+        }
+    }
+
+    /// True if `expr` directly allocates an owned heap handle (as opposed to referencing an already-bound variable).
+    fn is_fresh_owned_alloc(&self, expr: &Expr) -> bool {
+        match &expr.node {
+            ExprNode::ListLiteral(_)
+            | ExprNode::MapLiteral(_)
+            | ExprNode::StructCreate(_, _)
+            | ExprNode::EnumCreate(_, _, _)
+            | ExprNode::Closure(_, _) => true,
+            ExprNode::Call(callee, _) => {
+                matches!(
+                    callee.as_str(),
+                    "create_list"
+                        | "create_map"
+                        | "concat"
+                        | "ep_join_text"
+                        | "ep_nogc_alloc_str"
+                        | "ep_nogc_concat_str"
+                ) || self.fn_return_kind.contains_key(callee)
+            }
+            _ => false,
         }
     }
 
     fn err(&mut self, msg: String, span: Span, hint: Option<String>) {
         self.errors.push(OwnershipError {
             code: "E0058",
+            fn_name: self.fn_name.clone(),
+            message: msg,
+            span,
+            hint,
+        });
+    }
+
+    fn leak_err(&mut self, msg: String, span: Span, hint: Option<String>) {
+        self.errors.push(OwnershipError {
+            code: "E0059",
             fn_name: self.fn_name.clone(),
             message: msg,
             span,
@@ -341,7 +448,7 @@ impl<'a> FuncOwnershipCtx<'a> {
             ExprNode::Identifier(n) => {
                 self.ensure_readable(n, expr.span);
             }
-            ExprNode::Borrow(inner) => {
+            ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
                 if let ExprNode::Identifier(n) = &inner.node {
                     self.ensure_readable(n, expr.span);
                 } else {
@@ -434,6 +541,46 @@ impl<'a> FuncOwnershipCtx<'a> {
                                 || (callee == "set_list" && i == 2)
                                 || (callee == "map_insert" && i == 2);
                             if moves_val {
+                                if let Some(elem_k) = self.kinds.get(n).cloned() {
+                                    // Record deep element ownership on the target container!
+                                    if let Some(Expr { node: ExprNode::Identifier(container_name), .. }) = args.first() {
+                                        if callee == "append_list" || callee == "set_list" {
+                                            match self.kinds.get(container_name).cloned() {
+                                                Some(OwnedKind::List(None)) => {
+                                                    self.kinds.insert(container_name.clone(), OwnedKind::List(Some(Box::new(elem_k))));
+                                                }
+                                                Some(OwnedKind::List(Some(existing))) if *existing != elem_k => {
+                                                    self.leak_err(
+                                                        format!(
+                                                            "Zero-GC leak error in '{}': list '{}' mixes incompatible owned element types ({:?} vs {:?})",
+                                                            self.fn_name, container_name, existing, elem_k
+                                                        ),
+                                                        a.span,
+                                                        Some("Keep owned elements of a single concrete type per zero-GC list so deep RAII drop is exact.".to_string()),
+                                                    );
+                                                }
+                                                _ => {}
+                                            }
+                                        } else if callee == "map_insert" {
+                                            match self.kinds.get(container_name).cloned() {
+                                                Some(OwnedKind::Map(None)) => {
+                                                    self.kinds.insert(container_name.clone(), OwnedKind::Map(Some(Box::new(elem_k))));
+                                                }
+                                                Some(OwnedKind::Map(Some(existing))) if *existing != elem_k => {
+                                                    self.leak_err(
+                                                        format!(
+                                                            "Zero-GC leak error in '{}': map '{}' mixes incompatible owned value types ({:?} vs {:?})",
+                                                            self.fn_name, container_name, existing, elem_k
+                                                        ),
+                                                        a.span,
+                                                        Some("Keep owned values of a single concrete type per zero-GC map.".to_string()),
+                                                    );
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                }
                                 self.move_var(n, a.span, &format!("moved into {}", callee));
                                 moved_here.push(n.clone());
                             }
@@ -446,6 +593,41 @@ impl<'a> FuncOwnershipCtx<'a> {
                                 moved_here.push(n.clone());
                             }
                         }
+                    } else if self.is_fresh_owned_alloc(a) {
+                        // Passing a fresh inline owned allocation into a borrowing builtin/param leaks it!
+                        let moves_val = (callee == "append_list" && i == 1)
+                            || (callee == "set_list" && i == 2)
+                            || (callee == "map_insert" && i == 2);
+                        let param_is_borrow = if is_borrowing_builtin(callee) {
+                            !moves_val
+                        } else {
+                            borrows_sig.and_then(|v| v.get(i).copied()).unwrap_or(false)
+                        };
+                        if param_is_borrow {
+                            self.leak_err(
+                                format!(
+                                    "Zero-GC leak error in '{}': temporary owned allocation passed to borrowing argument {} of '{}' has no owner and would leak",
+                                    self.fn_name, i + 1, callee
+                                ),
+                                a.span,
+                                Some("Bind the allocation to a local variable (`set tmp to ...`) before passing it.".to_string()),
+                            );
+                        } else if moves_val {
+                            // Fresh owned allocation moved directly into container: record container element kind
+                            if let Some(elem_k) = self.infer_expr_kind(a) {
+                                if let Some(Expr { node: ExprNode::Identifier(container_name), .. }) = args.first() {
+                                    if (callee == "append_list" || callee == "set_list")
+                                        && matches!(self.kinds.get(container_name), Some(OwnedKind::List(None)))
+                                    {
+                                        self.kinds.insert(container_name.clone(), OwnedKind::List(Some(Box::new(elem_k))));
+                                    } else if callee == "map_insert"
+                                        && matches!(self.kinds.get(container_name), Some(OwnedKind::Map(None)))
+                                    {
+                                        self.kinds.insert(container_name.clone(), OwnedKind::Map(Some(Box::new(elem_k))));
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if !moved_here.is_empty() {
@@ -456,20 +638,24 @@ impl<'a> FuncOwnershipCtx<'a> {
                 }
             }
             ExprNode::MethodCall(obj, _, args) => {
+                if self.is_fresh_owned_alloc(obj) {
+                    self.leak_err(
+                        format!(
+                            "Zero-GC leak error in '{}': temporary owned allocation used as method receiver has no owner",
+                            self.fn_name
+                        ),
+                        obj.span,
+                        Some("Bind the object to a local variable before calling a method on it.".to_string()),
+                    );
+                }
                 self.check_expr(obj);
                 for a in args {
                     self.check_expr(a);
                 }
             }
-            ExprNode::Closure(_, _) => {
-                self.err(
-                    format!(
-                        "Zero-GC function '{}' cannot allocate GC-managed heap closures",
-                        self.fn_name
-                    ),
-                    expr.span,
-                    Some("Use a named helper function instead of a capturing closure in zero-GC mode.".to_string()),
-                );
+            ExprNode::Closure(_, body) => {
+                // Non-escaping zero-GC closures are allocated with ep_nogc_alloc_obj and dropped via ep_nogc_drop_closure
+                self.check_stmts(body);
             }
             _ => {}
         }
@@ -497,7 +683,7 @@ impl<'a> FuncOwnershipCtx<'a> {
                         }
                     }
 
-                    if let ExprNode::Borrow(inner) = &expr.node {
+                    if let ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) = &expr.node {
                         if let ExprNode::Identifier(target) = &inner.node {
                             self.ensure_readable(target, expr.span);
                             self.borrow_target.insert(name.clone(), target.clone());
@@ -515,7 +701,7 @@ impl<'a> FuncOwnershipCtx<'a> {
                     // Direct ownership transfer: `Set b to a`
                     if let ExprNode::Identifier(src) = &expr.node {
                         if src != name && self.kinds.contains_key(src) {
-                            let k = self.kinds[src];
+                            let k = self.kinds[src].clone();
                             self.move_var(src, expr.span, &format!("assigned to '{}'", name));
                             self.kinds.insert(name.clone(), k);
                             self.states.insert(name.clone(), VarState::Owned);
@@ -535,7 +721,7 @@ impl<'a> FuncOwnershipCtx<'a> {
                 StmtNode::Return(expr) => {
                     self.check_expr(expr);
                     match &expr.node {
-                        ExprNode::Borrow(inner) => {
+                        ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => {
                             if let ExprNode::Identifier(target) = &inner.node {
                                 if !self.borrowed_params.contains(target) {
                                     self.err(
@@ -607,9 +793,33 @@ impl<'a> FuncOwnershipCtx<'a> {
                     self.check_expr(iter);
                     self.check_stmts(body);
                 }
-                StmtNode::Display(e)
-                | StmtNode::ExprStmt(e)
-                | StmtNode::MatchGuard(e)
+                StmtNode::ExprStmt(e) => {
+                    if self.is_fresh_owned_alloc(e) {
+                        self.leak_err(
+                            format!(
+                                "Zero-GC leak error in '{}': owned allocation result is discarded without being bound or dropped",
+                                self.fn_name
+                            ),
+                            stmt.span,
+                            Some("Bind the allocation to a variable (`set x to ...`) so deterministic RAII can drop it.".to_string()),
+                        );
+                    }
+                    self.check_expr(e);
+                }
+                StmtNode::Display(e) => {
+                    if self.is_fresh_owned_alloc(e) {
+                        self.leak_err(
+                            format!(
+                                "Zero-GC leak error in '{}': temporary owned allocation passed directly to `display` would leak",
+                                self.fn_name
+                            ),
+                            stmt.span,
+                            Some("Bind the value to a local variable before displaying it.".to_string()),
+                        );
+                    }
+                    self.check_expr(e);
+                }
+                StmtNode::MatchGuard(e)
                 | StmtNode::Requires(e)
                 | StmtNode::Invariant(e)
                 | StmtNode::Decreases(e)
@@ -747,10 +957,61 @@ To build_sum returning Int:
         let (rep, mir_mod) = run_ownership(src, false);
         assert!(rep.errors.is_empty(), "unexpected errors: {:?}", rep.errors);
         let plan = rep.plans.get("build_sum").expect("plan");
-        assert_eq!(plan.owned_vars.get("xs"), Some(&OwnedKind::List));
+        assert_eq!(plan.owned_vars.get("xs"), Some(&OwnedKind::List(None)));
         assert!(plan.mir_drops_inserted >= 1, "expected MirInstr::Drop insertion");
         let dump = mir_mod.dump();
         assert!(dump.contains("drop xs"), "expected `drop xs` in MIR:\n{}", dump);
+    }
+
+    #[test]
+    fn test_nogc_static_leak_freedom_e0059_and_deep_owned_kinds() {
+        // 1. Discarded owned allocation in ExprStmt -> E0059
+        let src_discard = r#"
+To leaky returning Int:
+    Without GC.
+    create_list().
+    Return 0.
+"#;
+        let (rep_d, _) = run_ownership(src_discard, false);
+        assert!(
+            rep_d.errors.iter().any(|e| e.code == "E0059"),
+            "expected E0059 for discarded owned allocation, got {:?}",
+            rep_d.errors
+        );
+
+        // 2. Temporary owned allocation passed to borrowing builtin -> E0059
+        let src_temp = r#"
+To leaky_temp returning Int:
+    Without GC.
+    Return length_list([1, 2, 3]).
+"#;
+        let (rep_t, _) = run_ownership(src_temp, false);
+        assert!(
+            rep_t.errors.iter().any(|e| e.code == "E0059"),
+            "expected E0059 for temporary owned allocation in expression, got {:?}",
+            rep_t.errors
+        );
+
+        // 3. Deep recursive owned kinds: List owning Struct items
+        let src_deep = r#"
+define structure Item:
+    field data as List
+
+To build_items returning Int:
+    Without GC.
+    set xs to create_list()
+    set a to create Item:
+        data is [1, 2]
+    append_list(xs and a)
+    Return length_list(xs).
+"#;
+        let (rep_ok, _) = run_ownership(src_deep, false);
+        assert!(rep_ok.errors.is_empty(), "expected clean deep ownership, got {:?}", rep_ok.errors);
+        let plan = rep_ok.plans.get("build_items").expect("plan");
+        assert_eq!(
+            plan.owned_vars.get("xs"),
+            Some(&OwnedKind::List(Some(Box::new(OwnedKind::Struct("Item".to_string())))))
+        );
     }
 
     #[test]

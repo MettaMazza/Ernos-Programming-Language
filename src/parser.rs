@@ -640,6 +640,12 @@ impl Parser {
         let (tok, span) = self.advance();
         match tok {
             Token::Identifier(name) => {
+                if (name.eq_ignore_ascii_case("any") || name.eq_ignore_ascii_case("dyn"))
+                    && matches!(self.peek(), Token::Identifier(_))
+                {
+                    let (tname, _) = self.expect_identifier()?;
+                    return Ok(TypeAnnotation::TraitObj(tname));
+                }
                 match name.as_str() {
                     "Int" | "Number" | "Whole" | "Integer" => Ok(TypeAnnotation::Int),
                     "Float" | "Decimal" | "Real" => Ok(TypeAnnotation::Float),
@@ -683,7 +689,7 @@ impl Parser {
                             }
                             return Ok(TypeAnnotation::Generic("Map".to_string(), type_args));
                         }
-                        Ok(TypeAnnotation::Int)
+                        Ok(TypeAnnotation::UserDefined("Map".to_string()))
                     }
                     _ => {
                         // Check for generic: Name<T, U> or Name of T and U
@@ -1033,6 +1039,7 @@ impl Parser {
                 name: "main".to_string(),
                 type_params: Vec::new(),
                 params: Vec::new(),
+                mut_borrow_params: Vec::new(),
                 return_type: None,
                 body: script_stmts,
                 is_async: false,
@@ -1189,6 +1196,7 @@ impl Parser {
         };
 
         let mut params = Vec::new();
+        let mut mut_borrow_params = Vec::new();
         // Optional lead-in preposition: `with`, `of`, `for` (or bare parameter right after fn name)
         let has_prep = matches!(self.peek(), Token::With | Token::Of | Token::For);
         if has_prep {
@@ -1207,11 +1215,22 @@ impl Parser {
                     self.advance();
                 }
                 let mut is_borrow = false;
-                if self.peek() == &Token::Borrow {
+                let mut is_mut_borrow = false;
+                if (self.is_ident_word("mut") || self.is_ident_word("mutable"))
+                    && self.peek_at(1) == &Token::Borrow
+                {
+                    self.advance();
+                    self.advance();
+                    is_borrow = true;
+                    is_mut_borrow = true;
+                } else if self.peek() == &Token::Borrow {
                     self.advance();
                     is_borrow = true;
                 }
                 let (pname, _) = self.expect_identifier()?;
+                if is_mut_borrow {
+                    mut_borrow_params.push(pname.clone());
+                }
                 let ptype = if self.peek() == &Token::LeftParen {
                     self.advance();
                     let ty = self.parse_type_annotation()?;
@@ -1269,9 +1288,9 @@ impl Parser {
         self.cur_fn_nogc = prev_nogc;
         let body = body_res?;
         if let Some(struct_name) = method_struct {
-            Ok(ProseTopDef::Method(MethodDef { name, struct_name, params, return_type, body, is_total, is_nogc, doc_comment }))
+            Ok(ProseTopDef::Method(MethodDef { name, struct_name, params, mut_borrow_params, return_type, body, is_total, is_nogc, doc_comment }))
         } else {
-            Ok(ProseTopDef::Func(Function { name, type_params, params, return_type, body, is_async, is_private: false, is_total, is_ghost: false, is_nogc, doc_comment }))
+            Ok(ProseTopDef::Func(Function { name, type_params, params, mut_borrow_params, return_type, body, is_async, is_private: false, is_total, is_ghost: false, is_nogc, doc_comment }))
         }
     }
 
@@ -1280,14 +1299,26 @@ impl Parser {
         self.expect(Token::Define)?;
         let (name, _) = self.expect_identifier()?;
         let mut params = Vec::new();
+        let mut mut_borrow_params = Vec::new();
         if self.peek() == &Token::With {
             self.advance(); // consume "with"
             let mut is_borrow = false;
-            if self.peek() == &Token::Borrow {
+            let mut is_mut_borrow = false;
+            if (self.is_ident_word("mut") || self.is_ident_word("mutable"))
+                && self.peek_at(1) == &Token::Borrow
+            {
+                self.advance();
+                self.advance();
+                is_borrow = true;
+                is_mut_borrow = true;
+            } else if self.peek() == &Token::Borrow {
                 self.advance();
                 is_borrow = true;
             }
             let (first_param, _) = self.expect_identifier()?;
+            if is_mut_borrow {
+                mut_borrow_params.push(first_param.clone());
+            }
             let mut first_type = None;
             if self.peek() == &Token::As {
                 self.advance(); // consume "as"
@@ -1297,11 +1328,22 @@ impl Parser {
             while self.peek() == &Token::And {
                 self.advance(); // consume "and"
                 let mut next_is_borrow = false;
-                if self.peek() == &Token::Borrow {
+                let mut next_is_mut = false;
+                if (self.is_ident_word("mut") || self.is_ident_word("mutable"))
+                    && self.peek_at(1) == &Token::Borrow
+                {
+                    self.advance();
+                    self.advance();
+                    next_is_borrow = true;
+                    next_is_mut = true;
+                } else if self.peek() == &Token::Borrow {
                     self.advance();
                     next_is_borrow = true;
                 }
                 let (next_param, _) = self.expect_identifier()?;
+                if next_is_mut {
+                    mut_borrow_params.push(next_param.clone());
+                }
                 let mut next_type = None;
                 if self.peek() == &Token::As {
                     self.advance(); // consume "as"
@@ -1344,7 +1386,7 @@ impl Parser {
             self.parse_statement_into(&mut contracts, false)?;
             self.skip_newlines();
         }
-        Ok(crate::ast::ExternalFunction { name, params, return_type, is_trusted, contracts })
+        Ok(crate::ast::ExternalFunction { name, params, mut_borrow_params, return_type, is_trusted, contracts })
     }
 
     fn parse_struct_def(&mut self, doc_comment: Option<String>) -> Result<StructDef, ParseError> {
@@ -1450,14 +1492,26 @@ impl Parser {
         let type_params = self.parse_optional_type_params(false)?;
         
         let mut params = Vec::new();
+        let mut mut_borrow_params = Vec::new();
         if self.peek() == &Token::With {
             self.advance(); // consume "with"
             let mut is_borrow = false;
-            if self.peek() == &Token::Borrow {
+            let mut is_mut = false;
+            if (self.is_ident_word("mut") || self.is_ident_word("mutable"))
+                && self.peek_at(1) == &Token::Borrow
+            {
+                self.advance();
+                self.advance();
+                is_borrow = true;
+                is_mut = true;
+            } else if self.peek() == &Token::Borrow {
                 self.advance();
                 is_borrow = true;
             }
             let (first_param, _) = self.expect_identifier()?;
+            if is_mut {
+                mut_borrow_params.push(first_param.clone());
+            }
             let mut first_type = None;
             if self.peek() == &Token::As {
                 self.advance(); // consume "as"
@@ -1468,11 +1522,22 @@ impl Parser {
             while self.peek() == &Token::And {
                 self.advance(); // consume "and"
                 let mut next_is_borrow = false;
-                if self.peek() == &Token::Borrow {
+                let mut next_is_mut = false;
+                if (self.is_ident_word("mut") || self.is_ident_word("mutable"))
+                    && self.peek_at(1) == &Token::Borrow
+                {
+                    self.advance();
+                    self.advance();
+                    next_is_borrow = true;
+                    next_is_mut = true;
+                } else if self.peek() == &Token::Borrow {
                     self.advance();
                     next_is_borrow = true;
                 }
                 let (next_param, _) = self.expect_identifier()?;
+                if next_is_mut {
+                    mut_borrow_params.push(next_param.clone());
+                }
                 let mut next_type = None;
                 if self.peek() == &Token::As {
                     self.advance(); // consume "as"
@@ -1512,7 +1577,7 @@ impl Parser {
         self.cur_fn_nogc = prev_nogc;
         let body = body_res?;
 
-        Ok(Function { name, type_params, params, return_type, body, is_async, is_private: false, is_total, is_ghost: false, is_nogc, doc_comment })
+        Ok(Function { name, type_params, params, mut_borrow_params, return_type, body, is_async, is_private: false, is_total, is_ghost: false, is_nogc, doc_comment })
     }
 
     fn parse_method_def(&mut self, doc_comment: Option<String>) -> Result<MethodDef, ParseError> {
@@ -1522,14 +1587,26 @@ impl Parser {
         let (struct_name, _) = self.expect_identifier()?;
 
         let mut params = Vec::new();
+        let mut mut_borrow_params = Vec::new();
         if self.peek() == &Token::With {
             self.advance(); // consume "with"
             let mut is_borrow = false;
-            if self.peek() == &Token::Borrow {
+            let mut is_mut = false;
+            if (self.is_ident_word("mut") || self.is_ident_word("mutable"))
+                && self.peek_at(1) == &Token::Borrow
+            {
+                self.advance();
+                self.advance();
+                is_borrow = true;
+                is_mut = true;
+            } else if self.peek() == &Token::Borrow {
                 self.advance();
                 is_borrow = true;
             }
             let (first_param, _) = self.expect_identifier()?;
+            if is_mut {
+                mut_borrow_params.push(first_param.clone());
+            }
             let mut first_type = None;
             if self.peek() == &Token::As {
                 self.advance();
@@ -1539,11 +1616,22 @@ impl Parser {
             while self.peek() == &Token::And {
                 self.advance();
                 let mut next_is_borrow = false;
-                if self.peek() == &Token::Borrow {
+                let mut next_is_mut = false;
+                if (self.is_ident_word("mut") || self.is_ident_word("mutable"))
+                    && self.peek_at(1) == &Token::Borrow
+                {
+                    self.advance();
+                    self.advance();
+                    next_is_borrow = true;
+                    next_is_mut = true;
+                } else if self.peek() == &Token::Borrow {
                     self.advance();
                     next_is_borrow = true;
                 }
                 let (next_param, _) = self.expect_identifier()?;
+                if next_is_mut {
+                    mut_borrow_params.push(next_param.clone());
+                }
                 let mut next_type = None;
                 if self.peek() == &Token::As {
                     self.advance();
@@ -1572,7 +1660,7 @@ impl Parser {
         self.cur_fn_total = prev_total;
         self.cur_fn_nogc = prev_nogc;
         let body = body_res?;
-        Ok(MethodDef { name, struct_name, params, return_type, body, is_total, is_nogc, doc_comment })
+        Ok(MethodDef { name, struct_name, params, mut_borrow_params, return_type, body, is_total, is_nogc, doc_comment })
     }
 
     fn parse_trait_def(&mut self, doc_comment: Option<String>) -> Result<TraitDef, ParseError> {
@@ -1583,11 +1671,23 @@ impl Parser {
         self.skip_newlines();
 
         self.expect(Token::Indent)?;
+        let mut associated_types = Vec::new();
         let mut method_signatures = Vec::new();
 
         while self.peek() != &Token::Dedent && self.peek() != &Token::EOF {
             if matches!(self.peek(), Token::Newline | Token::BlankLine) {
                 self.advance();
+                continue;
+            }
+
+            if self.is_ident_word("type") {
+                self.advance();
+                let (assoc_name, _) = self.expect_identifier()?;
+                if matches!(self.peek(), Token::Period | Token::Colon) {
+                    self.advance();
+                }
+                associated_types.push(assoc_name);
+                self.skip_newlines();
                 continue;
             }
 
@@ -1640,7 +1740,7 @@ impl Parser {
             self.advance();
         }
 
-        Ok(TraitDef { name, method_signatures, doc_comment })
+        Ok(TraitDef { name, associated_types, method_signatures, doc_comment })
     }
 
     fn parse_trait_impl(&mut self) -> Result<TraitImpl, ParseError> {
@@ -1652,6 +1752,7 @@ impl Parser {
         self.skip_newlines();
 
         self.expect(Token::Indent)?;
+        let mut associated_types = Vec::new();
         let mut methods = Vec::new();
 
         let prev_in_method = self.in_method;
@@ -1662,6 +1763,21 @@ impl Parser {
                 continue;
             }
 
+            if self.is_ident_word("type") {
+                self.advance();
+                let (assoc_name, _) = self.expect_identifier()?;
+                if matches!(self.peek(), Token::Is | Token::As | Token::Equals) {
+                    self.advance();
+                }
+                let assoc_ty = self.parse_type_annotation()?;
+                if self.peek() == &Token::Period {
+                    self.advance();
+                }
+                associated_types.push((assoc_name, assoc_ty));
+                self.skip_newlines();
+                continue;
+            }
+
             let func = if self.is_word("to") {
                 match self.parse_prose_to_def(false, None) {
                     Ok(ProseTopDef::Func(f)) => f,
@@ -1669,6 +1785,7 @@ impl Parser {
                         name: m.name,
                         type_params: Vec::new(),
                         params: m.params,
+                        mut_borrow_params: m.mut_borrow_params,
                         return_type: m.return_type,
                         body: m.body,
                         is_async: false,
@@ -1700,7 +1817,7 @@ impl Parser {
             self.advance();
         }
 
-        Ok(TraitImpl { trait_name, for_type, methods })
+        Ok(TraitImpl { trait_name, for_type, associated_types, methods })
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, ParseError> {
@@ -3510,6 +3627,11 @@ impl Parser {
                         "old" if self.in_contract => {
                             let inner = self.parse_expr(Precedence::Call)?;
                             return Ok(Expr::with_span(ExprNode::Old(Box::new(inner)), span));
+                        }
+                        "mut" | "mutable" if self.peek() == &Token::Borrow => {
+                            self.advance(); // consume "borrow"
+                            let target = self.parse_expr(Precedence::Lowest)?;
+                            return Ok(Expr::with_span(ExprNode::MutBorrow(Box::new(target)), span));
                         }
                         "yes" => return Ok(Expr::with_span(ExprNode::BoolLiteral(true), span)),
                         "no" => return Ok(Expr::with_span(ExprNode::BoolLiteral(false), span)),

@@ -66,6 +66,10 @@ pub struct VerificationResult {
     pub proven_contract_spans: HashSet<(usize, usize)>,
     /// Spans `(line, col)` of `/` or `%` proven statically non-zero.
     pub proven_div_spans: HashSet<(usize, usize)>,
+    /// Spans `(line, col)` of `+`/`-`/`*`/unary `-` proven overflow-free over `i64`.
+    pub proven_overflow_spans: HashSet<(usize, usize)>,
+    /// Unproven axioms encountered/used (body-less `Lemma`, `trusted external define`).
+    pub axioms_used: Vec<String>,
     pub functions_verified: usize,
     pub cache_hits: usize,
     pub obligations_proven: usize,
@@ -240,9 +244,145 @@ impl Interval {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct FloatInterval {
+    min: Option<f64>,
+    max: Option<f64>,
+    finite: bool,
+    non_zero: bool,
+}
+
+impl FloatInterval {
+    fn exact(v: f64) -> Self {
+        if v.is_finite() {
+            Self { min: Some(v), max: Some(v), finite: true, non_zero: v != 0.0 }
+        } else {
+            Self::default()
+        }
+    }
+
+    fn is_definitely_nonzero(&self) -> bool {
+        self.non_zero
+            || self.min.is_some_and(|m| m > 0.0)
+            || self.max.is_some_and(|m| m < 0.0)
+    }
+
+    fn tighten_min(&mut self, lo: f64) {
+        if !lo.is_finite() {
+            return;
+        }
+        self.min = Some(match self.min {
+            Some(cur) => cur.max(lo),
+            None => lo,
+        });
+        if lo > 0.0 {
+            self.non_zero = true;
+        }
+    }
+
+    fn tighten_max(&mut self, hi: f64) {
+        if !hi.is_finite() {
+            return;
+        }
+        self.max = Some(match self.max {
+            Some(cur) => cur.min(hi),
+            None => hi,
+        });
+        if hi < 0.0 {
+            self.non_zero = true;
+        }
+    }
+
+    fn join(a: Self, b: Self) -> Self {
+        let min = match (a.min, b.min) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            _ => None,
+        };
+        let max = match (a.max, b.max) {
+            (Some(x), Some(y)) => Some(x.max(y)),
+            _ => None,
+        };
+        Self {
+            min,
+            max,
+            finite: a.finite && b.finite,
+            non_zero: a.is_definitely_nonzero() && b.is_definitely_nonzero(),
+        }
+    }
+
+    fn add(a: Self, b: Self) -> Self {
+        let min = match (a.min, b.min) {
+            (Some(x), Some(y)) if (x + y).is_finite() => Some(x + y),
+            _ => None,
+        };
+        let max = match (a.max, b.max) {
+            (Some(x), Some(y)) if (x + y).is_finite() => Some(x + y),
+            _ => None,
+        };
+        let finite = a.finite && b.finite && min.is_some() && max.is_some();
+        let non_zero = min.is_some_and(|m| m > 0.0) || max.is_some_and(|m| m < 0.0);
+        Self { min, max, finite, non_zero }
+    }
+
+    fn sub(a: Self, b: Self) -> Self {
+        let min = match (a.min, b.max) {
+            (Some(x), Some(y)) if (x - y).is_finite() => Some(x - y),
+            _ => None,
+        };
+        let max = match (a.max, b.min) {
+            (Some(x), Some(y)) if (x - y).is_finite() => Some(x - y),
+            _ => None,
+        };
+        let finite = a.finite && b.finite && min.is_some() && max.is_some();
+        let non_zero = min.is_some_and(|m| m > 0.0) || max.is_some_and(|m| m < 0.0);
+        Self { min, max, finite, non_zero }
+    }
+
+    fn mul(a: Self, b: Self) -> Self {
+        let (min, max) = match (a.min, a.max, b.min, b.max) {
+            (Some(a0), Some(a1), Some(b0), Some(b1)) => {
+                let ps = [a0 * b0, a0 * b1, a1 * b0, a1 * b1];
+                if ps.iter().all(|v| v.is_finite()) {
+                    let lo = ps.iter().copied().fold(f64::INFINITY, f64::min);
+                    let hi = ps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    (Some(lo), Some(hi))
+                } else {
+                    (None, None)
+                }
+            }
+            (Some(a0), _, Some(b0), _) if a0 >= 0.0 && b0 >= 0.0 && (a0 * b0).is_finite() => {
+                (Some(a0 * b0), None)
+            }
+            _ => (None, None),
+        };
+        let finite = a.finite && b.finite && min.is_some() && max.is_some();
+        let non_zero = a.is_definitely_nonzero() && b.is_definitely_nonzero();
+        Self { min, max, finite, non_zero }
+    }
+
+    fn div(a: Self, b: Self) -> Self {
+        if a.min.is_some_and(|m| m >= 0.0) && b.min.is_some_and(|m| m > 0.0) {
+            let max = match (a.max, b.min) {
+                (Some(hi), Some(blo)) if blo > 0.0 && (hi / blo).is_finite() => Some(hi / blo),
+                _ => None,
+            };
+            let min = match (a.min, b.max) {
+                (Some(lo), Some(bhi)) if bhi > 0.0 && (lo / bhi).is_finite() => Some(lo / bhi),
+                _ => Some(0.0),
+            };
+            let finite = a.finite && b.finite && max.is_some();
+            let non_zero = min.is_some_and(|m| m > 0.0);
+            return Self { min, max, finite, non_zero };
+        }
+        Self::default()
+    }
+}
+
 #[derive(Debug, Clone)]
 struct FactEnv {
     intervals: HashMap<String, Interval>,
+    /// IEEE-754 finite/bounded float intervals.
+    float_intervals: HashMap<String, FloatInterval>,
     /// Symbolic relational facts: `(lhs_key, op, rhs_key)`
     /// Keys are canonical expression strings (`x`, `acc.balance`, `len(xs)`, `old(acc.balance)`).
     relations: HashSet<(String, &'static str, String)>,
@@ -256,6 +396,8 @@ struct FactEnv {
     raw_hyps: Vec<Expr>,
     /// Assumed universal quantifiers `(bound_var, domain, body)` for pattern instantiation.
     quant_facts: Vec<(String, QuantDomain, Expr)>,
+    /// Structural subterm ordering for inductive enum recursion: `child_var -> parent_var`.
+    structural_subterms: HashMap<String, String>,
     /// Monotonic SSA rename counter for preserving pre-assignment facts in `lin_hyps`.
     ssa_counter: usize,
     /// False after an unconditional `return`/`break` along this path.
@@ -266,12 +408,14 @@ impl Default for FactEnv {
     fn default() -> Self {
         Self {
             intervals: HashMap::new(),
+            float_intervals: HashMap::new(),
             relations: HashSet::new(),
             list_lens: HashMap::new(),
             expr_defs: HashMap::new(),
             lin_hyps: Vec::new(),
             raw_hyps: Vec::new(),
             quant_facts: Vec::new(),
+            structural_subterms: HashMap::new(),
             ssa_counter: 0,
             reachable: true,
         }
@@ -289,6 +433,434 @@ impl FactEnv {
                     && args.len() == 1 =>
             {
                 Some(format!("len({})", Self::key_of(&args[0])?))
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_float_interval(&self, expr: &Expr) -> FloatInterval {
+        match &expr.node {
+            ExprNode::FloatLiteral(f) => FloatInterval::exact(*f),
+            ExprNode::Identifier(n) => {
+                if let Some(&fiv) = self.float_intervals.get(n) {
+                    return fiv;
+                }
+                if let Some(def) = self.expr_defs.get(n) {
+                    return self.eval_float_interval(def);
+                }
+                FloatInterval::default()
+            }
+            ExprNode::FieldAccess(_, _) | ExprNode::Old(_) => {
+                if let Some(k) = Self::key_of(expr) {
+                    if let Some(&fiv) = self.float_intervals.get(&k) {
+                        return fiv;
+                    }
+                }
+                FloatInterval::default()
+            }
+            ExprNode::Call(fname, args) if fname == "int_to_float" && args.len() == 1 => {
+                let iv = self.eval_interval(&args[0]);
+                FloatInterval {
+                    min: iv.min.map(|x| x as f64),
+                    max: iv.max.map(|x| x as f64),
+                    finite: true,
+                    non_zero: iv.is_definitely_nonzero(),
+                }
+            }
+            ExprNode::UnaryNeg(inner) => {
+                let f = self.eval_float_interval(inner);
+                FloatInterval {
+                    min: f.max.map(|x| -x),
+                    max: f.min.map(|x| -x),
+                    finite: f.finite,
+                    non_zero: f.non_zero,
+                }
+            }
+            ExprNode::Binary(l, op, r) => {
+                let a = self.eval_float_interval(l);
+                let b = self.eval_float_interval(r);
+                match op {
+                    Op::Add => FloatInterval::add(a, b),
+                    Op::Sub => FloatInterval::sub(a, b),
+                    Op::Mul => FloatInterval::mul(a, b),
+                    Op::Div => FloatInterval::div(a, b),
+                    Op::Mod => FloatInterval::default(),
+                }
+            }
+            _ => FloatInterval::default(),
+        }
+    }
+
+    fn has_float_signal(&self, expr: &Expr) -> bool {
+        match &expr.node {
+            ExprNode::FloatLiteral(_) => true,
+            ExprNode::Identifier(n) => self.float_intervals.contains_key(n),
+            ExprNode::Call(fname, _) if fname == "int_to_float" => true,
+            ExprNode::Binary(l, _, r) => self.has_float_signal(l) || self.has_float_signal(r),
+            ExprNode::UnaryNeg(i) => self.has_float_signal(i),
+            _ => false,
+        }
+    }
+
+    fn assume_float_comp(&mut self, l: &Expr, op: CompOp, r: &Expr) {
+        if !self.has_float_signal(l) && !self.has_float_signal(r) {
+            return;
+        }
+        let lf = self.eval_float_interval(l);
+        let rf = self.eval_float_interval(r);
+        if let Some(lk) = Self::key_of(l) {
+            let entry = self.float_intervals.entry(lk).or_default();
+            match op {
+                CompOp::GreaterThan => {
+                    if let Some(rmin) = rf.min {
+                        entry.tighten_min(rmin);
+                        if rmin >= 0.0 {
+                            entry.non_zero = true;
+                            entry.tighten_min(rmin + f64::MIN_POSITIVE);
+                        }
+                        if rf.finite { entry.finite = true; }
+                    }
+                }
+                CompOp::GreaterEqual => {
+                    if let Some(rmin) = rf.min {
+                        entry.tighten_min(rmin);
+                    }
+                }
+                CompOp::LessThan => {
+                    if let Some(rmax) = rf.max {
+                        entry.tighten_max(rmax);
+                        if rmax <= 0.0 {
+                            entry.non_zero = true;
+                            entry.tighten_max(rmax - f64::MIN_POSITIVE);
+                        }
+                        if rf.finite { entry.finite = true; }
+                    }
+                }
+                CompOp::LessEqual => {
+                    if let Some(rmax) = rf.max {
+                        entry.tighten_max(rmax);
+                    }
+                }
+                CompOp::Equals => {
+                    if let Some(rmin) = rf.min { entry.tighten_min(rmin); }
+                    if let Some(rmax) = rf.max { entry.tighten_max(rmax); }
+                    if rf.finite { entry.finite = true; }
+                    if rf.is_definitely_nonzero() { entry.non_zero = true; }
+                }
+                CompOp::NotEquals => {
+                    if rf.min == Some(0.0) && rf.max == Some(0.0) {
+                        entry.non_zero = true;
+                    }
+                }
+            }
+            if entry.min.is_some() && entry.max.is_some() {
+                entry.finite = true;
+            }
+        }
+        if let Some(rk) = Self::key_of(r) {
+            let flipped = flip_comp(op);
+            let entry = self.float_intervals.entry(rk).or_default();
+            match flipped {
+                CompOp::GreaterThan => {
+                    if let Some(lmin) = lf.min {
+                        entry.tighten_min(lmin);
+                        if lmin >= 0.0 {
+                            entry.non_zero = true;
+                            entry.tighten_min(lmin + f64::MIN_POSITIVE);
+                        }
+                    }
+                }
+                CompOp::GreaterEqual => {
+                    if let Some(lmin) = lf.min { entry.tighten_min(lmin); }
+                }
+                CompOp::LessThan => {
+                    if let Some(lmax) = lf.max {
+                        entry.tighten_max(lmax);
+                        if lmax <= 0.0 {
+                            entry.non_zero = true;
+                            entry.tighten_max(lmax - f64::MIN_POSITIVE);
+                        }
+                    }
+                }
+                CompOp::LessEqual => {
+                    if let Some(lmax) = lf.max { entry.tighten_max(lmax); }
+                }
+                _ => {}
+            }
+            if entry.min.is_some() && entry.max.is_some() {
+                entry.finite = true;
+            }
+        }
+    }
+
+    fn check_float_comp(&self, l: &Expr, op: CompOp, r: &Expr) -> Option<(ProofStatus, Option<ProofTerm>)> {
+        if !self.has_float_signal(l) && !self.has_float_signal(r) {
+            return None;
+        }
+        let a = self.eval_float_interval(l);
+        let b = self.eval_float_interval(r);
+        let mk_cert = |f: FloatInterval, e: &Expr, nz: bool| ProofTerm::FloatFinite {
+            expr_text: fmt_expr(e),
+            min: f.min,
+            max: f.max,
+            non_zero: nz,
+        };
+        match op {
+            CompOp::GreaterEqual => {
+                if let (Some(amin), Some(bmax)) = (a.min, b.max) {
+                    if amin >= bmax {
+                        return Some((ProofStatus::Proven, Some(mk_cert(a, l, false))));
+                    }
+                }
+                if let (Some(amax), Some(bmin)) = (a.max, b.min) {
+                    if amax < bmin {
+                        return Some((ProofStatus::Violated(format!("float contradiction: max {} < min {}", amax, bmin)), None));
+                    }
+                }
+            }
+            CompOp::GreaterThan => {
+                if let (Some(amin), Some(bmax)) = (a.min, b.max) {
+                    if amin > bmax {
+                        return Some((ProofStatus::Proven, Some(mk_cert(a, l, bmax >= 0.0))));
+                    }
+                }
+                if let (Some(amax), Some(bmin)) = (a.max, b.min) {
+                    if amax <= bmin {
+                        return Some((ProofStatus::Violated(format!("float contradiction: max {} <= min {}", amax, bmin)), None));
+                    }
+                }
+            }
+            CompOp::LessEqual => {
+                if let (Some(amax), Some(bmin)) = (a.max, b.min) {
+                    if amax <= bmin {
+                        return Some((ProofStatus::Proven, Some(mk_cert(a, l, false))));
+                    }
+                }
+                if let (Some(amin), Some(bmax)) = (a.min, b.max) {
+                    if amin > bmax {
+                        return Some((ProofStatus::Violated(format!("float contradiction: min {} > max {}", amin, bmax)), None));
+                    }
+                }
+            }
+            CompOp::LessThan => {
+                if let (Some(amax), Some(bmin)) = (a.max, b.min) {
+                    if amax < bmin {
+                        return Some((ProofStatus::Proven, Some(mk_cert(a, l, false))));
+                    }
+                }
+                if let (Some(amin), Some(bmax)) = (a.min, b.max) {
+                    if amin >= bmax {
+                        return Some((ProofStatus::Violated(format!("float contradiction: min {} >= max {}", amin, bmax)), None));
+                    }
+                }
+            }
+            CompOp::NotEquals => {
+                let r_is_zero = (b.min == Some(0.0) && b.max == Some(0.0))
+                    || matches!(r.node, ExprNode::Integer(0));
+                let l_is_zero = (a.min == Some(0.0) && a.max == Some(0.0))
+                    || matches!(l.node, ExprNode::Integer(0));
+                if r_is_zero && a.is_definitely_nonzero() {
+                    let nz_bound = a.min.is_some_and(|m| m > 0.0) || a.max.is_some_and(|m| m < 0.0);
+                    return Some((ProofStatus::Proven, Some(mk_cert(a, l, nz_bound))));
+                }
+                if l_is_zero && b.is_definitely_nonzero() {
+                    let nz_bound = b.min.is_some_and(|m| m > 0.0) || b.max.is_some_and(|m| m < 0.0);
+                    return Some((ProofStatus::Proven, Some(mk_cert(b, r, nz_bound))));
+                }
+            }
+            CompOp::Equals => {}
+        }
+        None
+    }
+
+    fn is_structural_descendant<'a>(&'a self, mut var: &'a str, ancestor: &str) -> bool {
+        let mut hops = 0;
+        while let Some(parent) = self.structural_subterms.get(var) {
+            if parent == ancestor {
+                return true;
+            }
+            var = parent.as_str();
+            hops += 1;
+            if hops > 32 {
+                break;
+            }
+        }
+        false
+    }
+
+    /// Sound Non-Linear Integer Arithmetic (NIA) proof search backed by `ErnosTT` proof terms:
+    ///   - Squares: `e * e >= 0`, `e * e > 0` (when `e != 0`), `e * e + k > 0` (`k > 0`), `a*a + b*b >= 0`
+    ///   - Product signs: `a >= 0 /\ b >= 0 => a * b >= 0`, `a > 0 /\ b > 0 => a * b > 0`, `a < 0 /\ b < 0 => a * b > 0`
+    ///   - Monotonicity: `a <= b /\ c >= 0 => a * c <= b * c`, `a < b /\ c > 0 => a * c < b * c`
+    fn try_prove_nonlinear(&self, l: &Expr, op: CompOp, r: &Expr, smt_mode: SmtMode) -> Option<ProofTerm> {
+        let l_exp = self.expand_expr(l, 2);
+        let r_exp = self.expand_expr(r, 2);
+        // Normalize `0 <= rhs` -> `rhs >= 0`, etc.
+        let (lhs, cmp, rhs) = match (&l_exp.node, op) {
+            (ExprNode::Integer(0), CompOp::LessEqual) => (&r_exp, CompOp::GreaterEqual, &l_exp),
+            (ExprNode::Integer(0), CompOp::LessThan) => (&r_exp, CompOp::GreaterThan, &l_exp),
+            _ => (&l_exp, op, &r_exp),
+        };
+        let is_zero = matches!(rhs.node, ExprNode::Integer(0));
+
+        // Rule 1: Square non-negativity & positivity (`e * e >= 0`, `e * e > 0`, `e * e + k > 0`, `a*a + b*b >= 0`)
+        if is_zero && matches!(cmp, CompOp::GreaterEqual | CompOp::GreaterThan) {
+            let strict = cmp == CompOp::GreaterThan;
+            if let Some(pf) = self.prove_nonneg_sum_of_squares(lhs, strict, smt_mode) {
+                return Some(pf);
+            }
+        }
+
+        // Rule 2: Product sign rules (`a * b >= 0`, `a * b > 0`)
+        if is_zero && matches!(cmp, CompOp::GreaterEqual | CompOp::GreaterThan) {
+            if let ExprNode::Binary(a, Op::Mul, b) = &lhs.node {
+                let z = Expr::new(ExprNode::Integer(0));
+                if cmp == CompOp::GreaterThan {
+                    let a_gt = Expr::new(ExprNode::Comparison(a.clone(), CompOp::GreaterThan, Box::new(z.clone())));
+                    let b_gt = Expr::new(ExprNode::Comparison(b.clone(), CompOp::GreaterThan, Box::new(z.clone())));
+                    let (sa, pa, _) = self.check_with_proof(&a_gt, smt_mode);
+                    let (sb, pb, _) = self.check_with_proof(&b_gt, smt_mode);
+                    if matches!(sa, ProofStatus::Proven) && matches!(sb, ProofStatus::Proven) {
+                        return Some(ProofTerm::MulSignMonotone {
+                            lhs_text: fmt_expr(a),
+                            rhs_text: fmt_expr(b),
+                            kind: "pos_pos",
+                            left_proof: Box::new(pa.unwrap_or(ProofTerm::TrivialTrue)),
+                            right_proof: Box::new(pb.unwrap_or(ProofTerm::TrivialTrue)),
+                        });
+                    }
+                    let a_lt = Expr::new(ExprNode::Comparison(a.clone(), CompOp::LessThan, Box::new(z.clone())));
+                    let b_lt = Expr::new(ExprNode::Comparison(b.clone(), CompOp::LessThan, Box::new(z)));
+                    let (sa2, pa2, _) = self.check_with_proof(&a_lt, smt_mode);
+                    let (sb2, pb2, _) = self.check_with_proof(&b_lt, smt_mode);
+                    if matches!(sa2, ProofStatus::Proven) && matches!(sb2, ProofStatus::Proven) {
+                        return Some(ProofTerm::MulSignMonotone {
+                            lhs_text: fmt_expr(a),
+                            rhs_text: fmt_expr(b),
+                            kind: "neg_neg",
+                            left_proof: Box::new(pa2.unwrap_or(ProofTerm::TrivialTrue)),
+                            right_proof: Box::new(pb2.unwrap_or(ProofTerm::TrivialTrue)),
+                        });
+                    }
+                } else {
+                    let a_ge = Expr::new(ExprNode::Comparison(a.clone(), CompOp::GreaterEqual, Box::new(z.clone())));
+                    let b_ge = Expr::new(ExprNode::Comparison(b.clone(), CompOp::GreaterEqual, Box::new(z.clone())));
+                    let (sa, pa, _) = self.check_with_proof(&a_ge, smt_mode);
+                    let (sb, pb, _) = self.check_with_proof(&b_ge, smt_mode);
+                    if matches!(sa, ProofStatus::Proven) && matches!(sb, ProofStatus::Proven) {
+                        return Some(ProofTerm::MulSignMonotone {
+                            lhs_text: fmt_expr(a),
+                            rhs_text: fmt_expr(b),
+                            kind: "nonneg_nonneg",
+                            left_proof: Box::new(pa.unwrap_or(ProofTerm::TrivialTrue)),
+                            right_proof: Box::new(pb.unwrap_or(ProofTerm::TrivialTrue)),
+                        });
+                    }
+                    let a_le = Expr::new(ExprNode::Comparison(a.clone(), CompOp::LessEqual, Box::new(z.clone())));
+                    let b_le = Expr::new(ExprNode::Comparison(b.clone(), CompOp::LessEqual, Box::new(z)));
+                    let (sa2, pa2, _) = self.check_with_proof(&a_le, smt_mode);
+                    let (sb2, pb2, _) = self.check_with_proof(&b_le, smt_mode);
+                    if matches!(sa2, ProofStatus::Proven) && matches!(sb2, ProofStatus::Proven) {
+                        return Some(ProofTerm::MulSignMonotone {
+                            lhs_text: fmt_expr(a),
+                            rhs_text: fmt_expr(b),
+                            kind: "neg_neg",
+                            left_proof: Box::new(pa2.unwrap_or(ProofTerm::TrivialTrue)),
+                            right_proof: Box::new(pb2.unwrap_or(ProofTerm::TrivialTrue)),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Rule 3: Multiplication monotonicity (`a * c <= b * c` when `a <= b /\ c >= 0`, etc.)
+        if matches!(cmp, CompOp::LessEqual | CompOp::LessThan | CompOp::GreaterEqual | CompOp::GreaterThan) {
+            if let (ExprNode::Binary(la, Op::Mul, lb), ExprNode::Binary(ra, Op::Mul, rb)) = (&lhs.node, &rhs.node) {
+                let pairs = [
+                    (la.as_ref(), ra.as_ref(), lb.as_ref(), rb.as_ref()),
+                    (lb.as_ref(), rb.as_ref(), la.as_ref(), ra.as_ref()),
+                    (la.as_ref(), rb.as_ref(), lb.as_ref(), ra.as_ref()),
+                    (lb.as_ref(), ra.as_ref(), la.as_ref(), rb.as_ref()),
+                ];
+                let z = Expr::new(ExprNode::Integer(0));
+                for (u, v, c1, c2) in pairs {
+                    if fmt_expr(c1) == fmt_expr(c2) {
+                        let strict = matches!(cmp, CompOp::LessThan | CompOp::GreaterThan);
+                        let c_cond = Expr::new(ExprNode::Comparison(
+                            Box::new(c1.clone()),
+                            if strict { CompOp::GreaterThan } else { CompOp::GreaterEqual },
+                            Box::new(z.clone()),
+                        ));
+                        let uv_cond = Expr::new(ExprNode::Comparison(Box::new(u.clone()), cmp, Box::new(v.clone())));
+                        let (sc, pc, _) = self.check_with_proof(&c_cond, smt_mode);
+                        let (suv, puv, _) = self.check_with_proof(&uv_cond, smt_mode);
+                        if matches!(sc, ProofStatus::Proven) && matches!(suv, ProofStatus::Proven) {
+                            return Some(ProofTerm::MulSignMonotone {
+                                lhs_text: fmt_expr(lhs),
+                                rhs_text: fmt_expr(rhs),
+                                kind: if strict { "monotone_pos" } else { "monotone_nonneg" },
+                                left_proof: Box::new(puv.unwrap_or(ProofTerm::TrivialTrue)),
+                                right_proof: Box::new(pc.unwrap_or(ProofTerm::TrivialTrue)),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn prove_nonneg_sum_of_squares(&self, expr: &Expr, strict: bool, smt_mode: SmtMode) -> Option<ProofTerm> {
+        match &expr.node {
+            ExprNode::Binary(a, Op::Mul, b) if fmt_expr(a) == fmt_expr(b) => {
+                if !strict {
+                    Some(ProofTerm::SquareNonNeg {
+                        expr_text: fmt_expr(a),
+                        strict: false,
+                        nonzero_proof: None,
+                    })
+                } else {
+                    let nz = Expr::new(ExprNode::Comparison(
+                        a.clone(),
+                        CompOp::NotEquals,
+                        Box::new(Expr::new(ExprNode::Integer(0))),
+                    ));
+                    let (st, pf, _) = self.check_with_proof(&nz, smt_mode);
+                    if matches!(st, ProofStatus::Proven) {
+                        Some(ProofTerm::SquareNonNeg {
+                            expr_text: fmt_expr(a),
+                            strict: true,
+                            nonzero_proof: Some(Box::new(pf.unwrap_or(ProofTerm::TrivialTrue))),
+                        })
+                    } else {
+                        None
+                    }
+                }
+            }
+            ExprNode::Binary(l, Op::Add, r) => {
+                // `sq + k > 0` when `sq >= 0` and `k > 0`, or `sq1 + sq2 >= 0`
+                let lv = self.eval_interval(l);
+                let rv = self.eval_interval(r);
+                if let Some(p_l) = self.prove_nonneg_sum_of_squares(l, false, smt_mode) {
+                    if strict && rv.min.is_some_and(|m| m > 0) {
+                        return Some(ProofTerm::AndIntro(Box::new(p_l), Box::new(ProofTerm::TrivialTrue)));
+                    }
+                    if !strict && rv.min.is_some_and(|m| m >= 0) {
+                        return Some(ProofTerm::AndIntro(Box::new(p_l), Box::new(ProofTerm::TrivialTrue)));
+                    }
+                    if let Some(p_r) = self.prove_nonneg_sum_of_squares(r, strict, smt_mode) {
+                        return Some(ProofTerm::AndIntro(Box::new(p_l), Box::new(p_r)));
+                    }
+                }
+                if let Some(p_r) = self.prove_nonneg_sum_of_squares(r, false, smt_mode) {
+                    if strict && lv.min.is_some_and(|m| m > 0) {
+                        return Some(ProofTerm::AndIntro(Box::new(ProofTerm::TrivialTrue), Box::new(p_r)));
+                    }
+                    if !strict && lv.min.is_some_and(|m| m >= 0) {
+                        return Some(ProofTerm::AndIntro(Box::new(ProofTerm::TrivialTrue), Box::new(p_r)));
+                    }
+                }
+                None
             }
             _ => None,
         }
@@ -354,7 +926,13 @@ impl FactEnv {
                 match op {
                     Op::Add => Interval::add(a, b),
                     Op::Sub => Interval::sub(a, b),
-                    Op::Mul => Interval::mul(a, b),
+                    Op::Mul => {
+                        let mut r_iv = Interval::mul(a, b);
+                        if fmt_expr(l) == fmt_expr(r) {
+                            r_iv.tighten_min(0);
+                        }
+                        r_iv
+                    }
                     Op::Div => Interval::div(a, b),
                     Op::Mod => Interval::rem(a, b),
                 }
@@ -590,9 +1168,12 @@ impl FactEnv {
 
     fn invalidate_key(&mut self, key: &str) {
         self.intervals.remove(key);
+        self.float_intervals.remove(key);
+        self.structural_subterms.remove(key);
         self.expr_defs.remove(key);
         let prefix = format!("{}.", key);
         self.intervals.retain(|k, _| k != key && !k.starts_with(&prefix));
+        self.float_intervals.retain(|k, _| k != key && !k.starts_with(&prefix));
         self.relations.retain(|(l, _, r)| {
             l != key && r != key && !l.starts_with(&prefix) && !r.starts_with(&prefix)
         });
@@ -616,9 +1197,11 @@ impl FactEnv {
     /// Lightweight invalidate used during `Set` when `bind_ssa_assign` already preserved `lin_hyps`.
     fn invalidate_key_keep_lin(&mut self, key: &str) {
         self.intervals.remove(key);
+        self.float_intervals.remove(key);
         self.expr_defs.remove(key);
         let prefix = format!("{}.", key);
         self.intervals.retain(|k, _| k != key && !k.starts_with(&prefix));
+        self.float_intervals.retain(|k, _| k != key && !k.starts_with(&prefix));
         self.relations.retain(|(l, _, r)| {
             l != key && r != key && !l.starts_with(&prefix) && !r.starts_with(&prefix)
         });
@@ -650,6 +1233,8 @@ impl FactEnv {
                 }
             }
             ExprNode::Comparison(l, op, r) => {
+                // Float-interval assumption (for IEEE-754 finite/bounded reasoning)
+                self.assume_float_comp(l, *op, r);
                 let lv = self.eval_interval(l);
                 let rv = self.eval_interval(r);
                 if let Some(lk) = Self::key_of(l) {
@@ -1024,6 +1609,17 @@ impl FactEnv {
                     return (fast, pf, None);
                 }
 
+                // 2b. Try ErnosTT Non-Linear Integer Arithmetic (NIA) proof rules
+                //     (`e*e >= 0`, `e*e > 0`, sum-of-squares, product sign & monotonicity)!
+                if let Some(nia_pf) = self.try_prove_nonlinear(l, *op, r, smt_mode) {
+                    return (ProofStatus::Proven, Some(nia_pf), None);
+                }
+
+                // 2c. Try IEEE-754 finite floating-point interval decision!
+                if let Some((fst, fpf)) = self.check_float_comp(l, *op, r) {
+                    return (fst, fpf, None);
+                }
+
                 // 3. Try ProofKernel LIA refutation (catches multi-variable linear contradictions!)
                 if let Some(_refute_pf) = refute_comparison(&all_hyps, l, *op, r) {
                     return (
@@ -1393,6 +1989,16 @@ impl FactEnv {
                 out.intervals.insert(k.clone(), Interval::join(va, vb));
             }
         }
+        for (k, &va) in &a.float_intervals {
+            if let Some(&vb) = b.float_intervals.get(k) {
+                out.float_intervals.insert(k.clone(), FloatInterval::join(va, vb));
+            }
+        }
+        for (k, va) in &a.structural_subterms {
+            if b.structural_subterms.get(k) == Some(va) {
+                out.structural_subterms.insert(k.clone(), va.clone());
+            }
+        }
         for rel in &a.relations {
             if b.relations.contains(rel) {
                 out.relations.insert(rel.clone());
@@ -1720,24 +2326,55 @@ pub struct ContractVerifier {
     smt_mode: SmtMode,
     emit_smt: bool,
     emit_proofs: bool,
+    check_overflow: bool,
+    no_axioms: bool,
     contracts: HashMap<String, CalleeContract>,
+    /// Recursive enum variants: `variant_name -> (enum_name, recursive_field_indices)`
+    enum_recursive_fields: HashMap<String, (String, Vec<usize>)>,
+    /// Body-less `Lemma` / `ghost` functions (unproven axioms).
+    axiom_lemmas: HashSet<String>,
     cache: VerificationCache,
 }
 
 impl ContractVerifier {
     pub fn new(program: &Program, strict: bool, cache_base: &Path, use_cache: bool) -> Self {
         let mut contracts = HashMap::new();
+        let mut axiom_lemmas = HashSet::new();
+        let mut enum_recursive_fields: HashMap<String, (String, Vec<usize>)> = HashMap::new();
+        for ed in &program.enum_defs {
+            for (vname, fields) in &ed.variants {
+                let mut rec_indices = Vec::new();
+                for (fi, (_, fty)) in fields.iter().enumerate() {
+                    let is_rec = match fty {
+                        crate::ast::TypeAnnotation::UserDefined(n)
+                        | crate::ast::TypeAnnotation::Generic(n, _) => n == &ed.name,
+                        _ => false,
+                    };
+                    if is_rec {
+                        rec_indices.push(fi);
+                    }
+                }
+                if !rec_indices.is_empty() {
+                    enum_recursive_fields.insert(vname.clone(), (ed.name.clone(), rec_indices));
+                }
+            }
+        }
         for f in &program.functions {
             let mut reqs = Vec::new();
             let mut enss = Vec::new();
             let mut dec = None;
+            let mut has_non_contract_body = false;
             for s in &f.body {
                 match &s.node {
                     StmtNode::Requires(e) => reqs.push((e.clone(), s.span)),
                     StmtNode::Ensures(e) => enss.push((e.clone(), s.span)),
                     StmtNode::Decreases(e) if dec.is_none() => dec = Some(e.clone()),
-                    _ => {}
+                    StmtNode::Decreases(_) => {}
+                    _ => has_non_contract_body = true,
                 }
+            }
+            if f.is_ghost && !has_non_contract_body && !enss.is_empty() {
+                axiom_lemmas.insert(f.name.clone());
             }
             contracts.insert(
                 f.name.clone(),
@@ -1810,7 +2447,11 @@ impl ContractVerifier {
             smt_mode: SmtMode::Off,
             emit_smt: false,
             emit_proofs: false,
+            check_overflow: false,
+            no_axioms: false,
             contracts,
+            enum_recursive_fields,
+            axiom_lemmas,
             cache: VerificationCache::new(cache_base, use_cache),
         }
     }
@@ -1819,6 +2460,12 @@ impl ContractVerifier {
         self.smt_mode = smt_mode;
         self.emit_smt = emit_smt;
         self.emit_proofs = emit_proofs;
+        self
+    }
+
+    pub fn with_strict_options(mut self, check_overflow: bool, no_axioms: bool) -> Self {
+        self.check_overflow = check_overflow;
+        self.no_axioms = no_axioms;
         self
     }
 
@@ -1875,6 +2522,131 @@ impl ContractVerifier {
         }
     }
 
+    /// Frame-preserving collection mutation reasoning for `set_list`, `append_list`, and `pop_list`.
+    /// Preserves `length_list(xs)` and any `forall v in xs: P(v)` proven to hold for the newly inserted value,
+    /// recording `ProofTerm::FramePreservation` certificates audited by `ProofKernel`.
+    fn apply_collection_mutation(
+        &self,
+        func: &Function,
+        expr: &Expr,
+        env: &mut FactEnv,
+        res: &mut VerificationResult,
+    ) {
+        let ExprNode::Call(fname, args) = &expr.node else {
+            return;
+        };
+        if fname == "set_list" && args.len() == 3 {
+            if let Some(lk) = FactEnv::key_of(&args[0]) {
+                let val_expr = &args[2];
+                // Length of `xs` is strictly preserved by `set_list`!
+                // Retain only universal list quantifiers on `xs` whose body is proven for `val_expr`.
+                let old_q = std::mem::take(&mut env.quant_facts);
+                let mut kept = Vec::with_capacity(old_q.len());
+                for (qv, qdom, qbody) in old_q {
+                    let targets_xs = matches!(&qdom, QuantDomain::List(qxs) if FactEnv::key_of(qxs).as_deref() == Some(lk.as_str()));
+                    if !targets_xs {
+                        kept.push((qv, qdom, qbody));
+                        continue;
+                    }
+                    let mut mp = HashMap::new();
+                    mp.insert(qv.clone(), val_expr.clone());
+                    let inst = substitute_expr_map(&qbody, &mp);
+                    let (st, pf, _) = env.check_with_proof(&inst, self.smt_mode);
+                    if matches!(st, ProofStatus::Proven) {
+                        res.obligations_proven += 1;
+                        self.record_cert(
+                            res,
+                            &func.name,
+                            "frame_preservation",
+                            format!("set_list({}) preserves forall {}: {}", lk, qv, fmt_expr(&qbody)),
+                            expr.span,
+                            ProofTerm::FramePreservation {
+                                target: lk.clone(),
+                                operation: "set_list",
+                                prop_text: fmt_expr(&qbody),
+                                elem_proof: Box::new(pf.unwrap_or(ProofTerm::TrivialTrue)),
+                            },
+                        );
+                        kept.push((qv, qdom, qbody));
+                    }
+                }
+                env.quant_facts = kept;
+            }
+        } else if fname == "append_list" && args.len() == 2 {
+            if let Some(lk) = FactEnv::key_of(&args[0]) {
+                let val_expr = &args[1];
+                let cur = env.list_lens.get(&lk).copied().unwrap_or_else(|| {
+                    let mut iv = Interval::top();
+                    iv.tighten_min(0);
+                    iv
+                });
+                let next = Interval::add(cur, Interval::exact(1));
+                env.list_lens.insert(lk.clone(), next);
+                env.intervals.insert(format!("len({})", lk), next);
+                let old_q = std::mem::take(&mut env.quant_facts);
+                let mut kept = Vec::with_capacity(old_q.len());
+                for (qv, qdom, qbody) in old_q {
+                    let targets_xs = matches!(&qdom, QuantDomain::List(qxs) if FactEnv::key_of(qxs).as_deref() == Some(lk.as_str()));
+                    if !targets_xs {
+                        kept.push((qv, qdom, qbody));
+                        continue;
+                    }
+                    let mut mp = HashMap::new();
+                    mp.insert(qv.clone(), val_expr.clone());
+                    let inst = substitute_expr_map(&qbody, &mp);
+                    let (st, pf, _) = env.check_with_proof(&inst, self.smt_mode);
+                    if matches!(st, ProofStatus::Proven) {
+                        res.obligations_proven += 1;
+                        self.record_cert(
+                            res,
+                            &func.name,
+                            "frame_preservation",
+                            format!("append_list({}) preserves forall {}: {}", lk, qv, fmt_expr(&qbody)),
+                            expr.span,
+                            ProofTerm::FramePreservation {
+                                target: lk.clone(),
+                                operation: "append_list",
+                                prop_text: fmt_expr(&qbody),
+                                elem_proof: Box::new(pf.unwrap_or(ProofTerm::TrivialTrue)),
+                            },
+                        );
+                        kept.push((qv, qdom, qbody));
+                    }
+                }
+                env.quant_facts = kept;
+            }
+        } else if fname == "pop_list" && args.len() == 1 {
+            if let Some(lk) = FactEnv::key_of(&args[0]) {
+                if let Some(&cur) = env.list_lens.get(&lk) {
+                    let mut next = Interval::sub(cur, Interval::exact(1));
+                    if next.min.is_some_and(|m| m < 0) || next.min.is_none() {
+                        next.min = Some(0);
+                    }
+                    env.list_lens.insert(lk.clone(), next);
+                    env.intervals.insert(format!("len({})", lk), next);
+                }
+                // Removing an element ALWAYS preserves every universal element invariant on `xs`!
+                for (qv, qdom, qbody) in &env.quant_facts {
+                    if matches!(qdom, QuantDomain::List(qxs) if FactEnv::key_of(qxs).as_deref() == Some(lk.as_str())) {
+                        self.record_cert(
+                            res,
+                            &func.name,
+                            "frame_preservation",
+                            format!("pop_list({}) preserves forall {}: {}", lk, qv, fmt_expr(qbody)),
+                            expr.span,
+                            ProofTerm::FramePreservation {
+                                target: lk.clone(),
+                                operation: "pop_list",
+                                prop_text: fmt_expr(qbody),
+                                elem_proof: Box::new(ProofTerm::TrivialTrue),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     pub fn verify_program(&self, program: &Program, mir: &MirModule) -> VerificationResult {
         let (scc_of, in_cycle) = compute_call_sccs(mir);
         let mut res = VerificationResult::default();
@@ -1882,7 +2654,43 @@ impl ContractVerifier {
         let axioms_hash = external_axioms_hash(&program.externals);
         let mir_by_name: HashMap<&str, &crate::mir::MirFunction> =
             mir.functions.iter().map(|f| (f.name.as_str(), f)).collect();
-        let allow_cache = !self.emit_proofs && !self.emit_smt;
+        let allow_cache = !self.emit_proofs && !self.emit_smt && !self.check_overflow && !self.no_axioms;
+
+        // Audit unproven axioms (body-less `Lemma` declarations and `trusted external define`)
+        for ext in &program.externals {
+            if ext.is_trusted {
+                let tag = format!("trusted external {}", ext.name);
+                if !res.axioms_used.contains(&tag) {
+                    res.axioms_used.push(tag.clone());
+                }
+                if self.no_axioms {
+                    res.errors.push(VerifyError {
+                        code: "E0056",
+                        message: format!("Axiom '{}' is forbidden under --no-axioms", tag),
+                        span: Span::default(),
+                        hint: Some("Remove `trusted external` or omit `--no-axioms`.".to_string()),
+                        fn_name: ext.name.clone(),
+                        obligation: "axiom-free verification".to_string(),
+                    });
+                }
+            }
+        }
+        for ax_name in &self.axiom_lemmas {
+            let tag = format!("body-less lemma {}", ax_name);
+            if !res.axioms_used.contains(&tag) {
+                res.axioms_used.push(tag.clone());
+            }
+            if self.no_axioms {
+                res.errors.push(VerifyError {
+                    code: "E0056",
+                    message: format!("Unproven axiom '{}' is forbidden under --no-axioms; provide a proof body", tag),
+                    span: Span::default(),
+                    hint: Some("Add a body proving the lemma's `ensures`, or omit `--no-axioms`.".to_string()),
+                    fn_name: ax_name.clone(),
+                    obligation: "axiom-free verification".to_string(),
+                });
+            }
+        }
 
         for func in &program.functions {
             let empty_callees = std::collections::BTreeSet::new();
@@ -1926,6 +2734,7 @@ impl ContractVerifier {
             res.proven_bounds_spans.extend(fn_res.proven_bounds_spans);
             res.proven_contract_spans.extend(fn_res.proven_contract_spans);
             res.proven_div_spans.extend(fn_res.proven_div_spans);
+            res.proven_overflow_spans.extend(fn_res.proven_overflow_spans);
         }
 
         for md in &program.method_defs {
@@ -1935,6 +2744,7 @@ impl ContractVerifier {
                 name: format!("{}_{}", md.struct_name, md.name),
                 type_params: Vec::new(),
                 params,
+                mut_borrow_params: md.mut_borrow_params.clone(),
                 return_type: md.return_type.clone(),
                 body: md.body.clone(),
                 is_async: false,
@@ -1957,6 +2767,7 @@ impl ContractVerifier {
             res.proven_bounds_spans.extend(fn_res.proven_bounds_spans);
             res.proven_contract_spans.extend(fn_res.proven_contract_spans);
             res.proven_div_spans.extend(fn_res.proven_div_spans);
+            res.proven_overflow_spans.extend(fn_res.proven_overflow_spans);
         }
 
         res
@@ -2314,7 +3125,10 @@ impl ContractVerifier {
                     let is_ghost_stmt = matches!(stmt.node, StmtNode::GhostSet(_, _, _));
                     for env in paths.iter_mut().filter(|e| e.reachable) {
                         self.verify_expr(func, expr, env, fn_decreases, scc_of, in_cycle, is_ghost_stmt || func.is_ghost, res);
+                        // Frame-preserving collection mutations (`set ok to set_list(...)` / `append_list` / `pop_list`)
+                        self.apply_collection_mutation(func, expr, env, res);
                         let iv = env.eval_interval(expr);
+                        let fiv = if env.has_float_signal(expr) { Some(env.eval_float_interval(expr)) } else { None };
                         let expanded = env.expand_expr(expr, 3);
                         let list_lit_len = match &expr.node {
                             ExprNode::ListLiteral(items) => Some(Interval::exact(items.len() as i64)),
@@ -2332,6 +3146,9 @@ impl ContractVerifier {
                         env.bind_ssa_assign(dst, expr);
                         let merged_iv = env.intervals.get(dst).copied().map_or(iv, |cur| Interval::meet(cur, iv));
                         env.intervals.insert(dst.clone(), merged_iv);
+                        if let Some(f) = fiv {
+                            env.float_intervals.insert(dst.clone(), f);
+                        }
                         if !matches!(expanded.node, ExprNode::Identifier(ref x) if x == dst) {
                             env.expr_defs.insert(dst.clone(), expanded);
                         }
@@ -2373,11 +3190,15 @@ impl ContractVerifier {
                         if !ensures.is_empty() {
                             let mut ret_env = env.clone();
                             let ret_iv = ret_env.eval_interval(ret_expr);
+                            let ret_fiv = if ret_env.has_float_signal(ret_expr) { Some(ret_env.eval_float_interval(ret_expr)) } else { None };
                             let ret_exp = ret_env.expand_expr(ret_expr, 3);
                             ret_env.invalidate_key_keep_lin("result");
                             ret_env.bind_ssa_assign("result", ret_expr);
                             let merged_ret_iv = ret_env.intervals.get("result").copied().map_or(ret_iv, |cur| Interval::meet(cur, ret_iv));
                             ret_env.intervals.insert("result".to_string(), merged_ret_iv);
+                            if let Some(rf) = ret_fiv {
+                                ret_env.float_intervals.insert("result".to_string(), rf);
+                            }
                             ret_env.expr_defs.insert("result".to_string(), ret_exp);
                             if let Some(rk) = FactEnv::key_of(ret_expr) {
                                 ret_env.relations.insert(("result".to_string(), "==", rk.clone()));
@@ -2441,6 +3262,7 @@ impl ContractVerifier {
                 }
                 StmtNode::If(cond, tb, eb) => {
                     let mut next_paths: Vec<FactEnv> = Vec::new();
+                    let child_keep = keep_branch_paths && paths.len() <= 4;
                     for env in paths.iter().filter(|e| e.reachable) {
                         self.verify_expr(func, cond, env, fn_decreases, scc_of, in_cycle, func.is_ghost, res);
                         let mut then_paths = vec![{
@@ -2458,7 +3280,7 @@ impl ContractVerifier {
                             in_cycle,
                             proven_ensures_all,
                             res,
-                            keep_branch_paths,
+                            child_keep,
                         );
 
                         let mut else_paths = vec![{
@@ -2479,7 +3301,7 @@ impl ContractVerifier {
                                 in_cycle,
                                 proven_ensures_all,
                                 res,
-                                keep_branch_paths,
+                                child_keep,
                             );
                         }
 
@@ -2671,6 +3493,7 @@ impl ContractVerifier {
                         .cloned()
                         .collect();
                     let mut loop_post_paths = vec![loop_env];
+                    let keep_loop_paths = !loop_invs.is_empty() || loop_dec.is_some();
                     self.verify_stmts_paths(
                         func,
                         &body_non_inv,
@@ -2681,7 +3504,7 @@ impl ContractVerifier {
                         in_cycle,
                         proven_ensures_all,
                         res,
-                        true, // keep_branch_paths for exact inductive & decreases verification!
+                        keep_loop_paths,
                     );
                     let reachable_backedges: Vec<&FactEnv> =
                         loop_post_paths.iter().filter(|e| e.reachable).collect();
@@ -2844,10 +3667,24 @@ impl ContractVerifier {
                 StmtNode::Match(scrut, arms) => {
                     for env in paths.iter_mut().filter(|e| e.reachable) {
                         self.verify_expr(func, scrut, env, fn_decreases, scc_of, in_cycle, func.is_ghost, res);
+                        let scrut_ident = match &scrut.node {
+                            ExprNode::Identifier(n) => Some(n.clone()),
+                            _ => None,
+                        };
                         let mut joined: Option<FactEnv> = None;
-                        for (_, bindings, arm_body) in arms {
+                        for (vname, bindings, arm_body) in arms {
                             let mut arm_env = env.clone();
                             for b in bindings { arm_env.invalidate_key(b); }
+                            // Record structural subterm ordering for inductive enum recursion!
+                            if let (Some(ref parent_name), Some((_, rec_indices))) = (&scrut_ident, self.enum_recursive_fields.get(vname)) {
+                                for &fi in rec_indices {
+                                    if let Some(child_b) = bindings.get(fi) {
+                                        if child_b != "_" && child_b != parent_name {
+                                            arm_env.structural_subterms.insert(child_b.clone(), parent_name.clone());
+                                        }
+                                    }
+                                }
+                            }
                             self.verify_stmts(func, arm_body, &mut arm_env, ensures, fn_decreases, scc_of, in_cycle, proven_ensures_all, res);
                             joined = Some(match joined {
                                 None => arm_env,
@@ -2860,20 +3697,7 @@ impl ContractVerifier {
                 StmtNode::Display(e) | StmtNode::ExprStmt(e) | StmtNode::MatchGuard(e) => {
                     for env in paths.iter_mut().filter(|e| e.reachable) {
                         self.verify_expr(func, e, env, fn_decreases, scc_of, in_cycle, func.is_ghost, res);
-                        if let ExprNode::Call(fname, args) = &e.node {
-                            if fname == "append_list" && args.len() == 2 {
-                                if let Some(lk) = FactEnv::key_of(&args[0]) {
-                                    let cur = env.list_lens.get(&lk).copied().unwrap_or_else(|| {
-                                        let mut iv = Interval::top();
-                                        iv.tighten_min(0);
-                                        iv
-                                    });
-                                    let next = Interval::add(cur, Interval::exact(1));
-                                    env.list_lens.insert(lk.clone(), next);
-                                    env.intervals.insert(format!("len({})", lk), next);
-                                }
-                            }
-                        }
+                        self.apply_collection_mutation(func, e, env, res);
                     }
                 }
                 StmtNode::Send(v, c) => {
@@ -2923,6 +3747,87 @@ impl ContractVerifier {
             ExprNode::Binary(l, op, r) => {
                 self.verify_expr(func, l, env, fn_decreases, scc_of, in_cycle, in_ghost_ctx, res);
                 self.verify_expr(func, r, env, fn_decreases, scc_of, in_cycle, in_ghost_ctx, res);
+                // Signed 64-bit integer overflow verification (`--check-overflow`)
+                if self.check_overflow && matches!(op, Op::Add | Op::Sub | Op::Mul) && !env.has_float_signal(l) && !env.has_float_signal(r) {
+                    let op_s = match op {
+                        Op::Add => "+",
+                        Op::Sub => "-",
+                        Op::Mul => "*",
+                        _ => "+",
+                    };
+                    let a = env.eval_interval(l);
+                    let b = env.eval_interval(r);
+                    if let (Some(a0), Some(a1), Some(b0), Some(b1)) = (a.min, a.max, b.min, b.max) {
+                        if ProofKernel::check_no_overflow64(op_s, (a0, a1), (b0, b1)).is_ok() {
+                            res.obligations_proven += 1;
+                            res.proven_overflow_spans.insert((expr.span.line, expr.span.col));
+                            self.record_cert(
+                                res,
+                                &func.name,
+                                "no_overflow_64",
+                                format!("no_overflow64({})", fmt_expr(expr)),
+                                expr.span,
+                                ProofTerm::NoOverflow64 { op: op_s, lhs_range: (a0, a1), rhs_range: (b0, b1) },
+                            );
+                        } else {
+                            // Check if ALL corners overflow (guaranteed overflow -> E0057!)
+                            let corners: Vec<i128> = match op {
+                                Op::Add => vec![a0 as i128 + b0 as i128, a1 as i128 + b1 as i128],
+                                Op::Sub => vec![a0 as i128 - b1 as i128, a1 as i128 - b0 as i128],
+                                Op::Mul => vec![
+                                    a0 as i128 * b0 as i128,
+                                    a0 as i128 * b1 as i128,
+                                    a1 as i128 * b0 as i128,
+                                    a1 as i128 * b1 as i128,
+                                ],
+                                _ => vec![],
+                            };
+                            let all_oob = !corners.is_empty()
+                                && corners.iter().all(|&v| v < i64::MIN as i128 || v > i64::MAX as i128);
+                            if all_oob {
+                                res.errors.push(VerifyError {
+                                    code: "E0057",
+                                    message: format!(
+                                        "Signed 64-bit integer overflow statically guaranteed in '{}' ({})",
+                                        func.name, fmt_expr(expr)
+                                    ),
+                                    span: expr.span,
+                                    hint: Some("Bound operand ranges so the result fits in 64-bit signed integer range.".to_string()),
+                                    fn_name: func.name.clone(),
+                                    obligation: format!("no_overflow64({})", fmt_expr(expr)),
+                                });
+                            } else if self.strict {
+                                res.errors.push(VerifyError {
+                                    code: "E0054",
+                                    message: format!(
+                                        "Cannot statically prove '{}' cannot overflow i64 in '{}'",
+                                        fmt_expr(expr), func.name
+                                    ),
+                                    span: expr.span,
+                                    hint: Some("Add upper/lower bounds (`requires`) so the interval fits inside i64.".to_string()),
+                                    fn_name: func.name.clone(),
+                                    obligation: format!("no_overflow64({})", fmt_expr(expr)),
+                                });
+                            } else {
+                                res.obligations_runtime_checked += 1;
+                            }
+                        }
+                    } else if self.strict {
+                        res.errors.push(VerifyError {
+                            code: "E0054",
+                            message: format!(
+                                "Cannot statically prove '{}' cannot overflow i64 in '{}' (unbounded operand)",
+                                fmt_expr(expr), func.name
+                            ),
+                            span: expr.span,
+                            hint: Some("Add upper and lower `requires` bounds on both operands.".to_string()),
+                            fn_name: func.name.clone(),
+                            obligation: format!("no_overflow64({})", fmt_expr(expr)),
+                        });
+                    } else {
+                        res.obligations_runtime_checked += 1;
+                    }
+                }
                 if matches!(op, Op::Div | Op::Mod) {
                     let nz_cond = Expr::with_span(
                         ExprNode::Comparison(
@@ -3113,6 +4018,50 @@ impl ContractVerifier {
                             }
                             ProofStatus::Unproven(_) => {}
                         }
+                    } else if callee == &func.name {
+                        // Structural induction check over recursive `define choice` enum!
+                        let mut struct_ok = None;
+                        for ((pname, _, pty), arg) in func.params.iter().zip(args.iter()) {
+                            if let ExprNode::Identifier(arg_name) = &arg.node {
+                                if env.is_structural_descendant(arg_name, pname) {
+                                    let ename = match pty {
+                                        Some(crate::ast::TypeAnnotation::UserDefined(n))
+                                        | Some(crate::ast::TypeAnnotation::Generic(n, _)) => n.clone(),
+                                        _ => "RecursiveEnum".to_string(),
+                                    };
+                                    struct_ok = Some((ename, pname.clone(), arg_name.clone()));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some((ename, pname, child)) = struct_ok {
+                            res.obligations_proven += 1;
+                            self.record_cert(
+                                res,
+                                &func.name,
+                                "structural_induction",
+                                format!("{} <struct {}", child, pname),
+                                expr.span,
+                                ProofTerm::StructuralInduction {
+                                    enum_name: ename,
+                                    fn_name: func.name.clone(),
+                                    base_cases: vec!["non-recursive variant".to_string()],
+                                    inductive_steps: vec![(child, ProofTerm::TrivialTrue)],
+                                },
+                            );
+                        } else if func.is_total {
+                            res.errors.push(VerifyError {
+                                code: "E0055",
+                                message: format!(
+                                    "Total recursive/mutually-recursive function '{}' (calling '{}') must declare a `decreases` termination measure or recurse on a strictly smaller enum sub-variant",
+                                    func.name, callee
+                                ),
+                                span: expr.span,
+                                hint: Some("Add `decreases <expr>` (or `Decreasing <expr>.`) or recurse on a matched enum sub-field.".to_string()),
+                                fn_name: func.name.clone(),
+                                obligation: "recursive termination measure".to_string(),
+                            });
+                        }
                     } else if func.is_total {
                         res.errors.push(VerifyError {
                             code: "E0055",
@@ -3231,6 +4180,7 @@ impl ContractVerifier {
             ExprNode::UnaryNot(i)
             | ExprNode::UnaryNeg(i)
             | ExprNode::Borrow(i)
+            | ExprNode::MutBorrow(i)
             | ExprNode::Receive(i)
             | ExprNode::FieldAccess(i, _)
             | ExprNode::TryExpr(i)
@@ -3383,6 +4333,7 @@ fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
         | ExprNode::FieldAccess(i, _)
         | ExprNode::Old(i)
         | ExprNode::Borrow(i)
+        | ExprNode::MutBorrow(i)
         | ExprNode::Await(i)
         | ExprNode::TryExpr(i) => expr_mentions_ident(i, name),
         ExprNode::ForAll { var, domain, body } | ExprNode::Exists { var, domain, body } => {
@@ -3860,5 +4811,129 @@ To main:
             "calling ghost function from runtime code must fail E0056: {:?}",
             res.errors
         );
+    }
+
+    #[test]
+    fn test_nonlinear_squares_and_monotonicity() {
+        let src = r#"Total to sq_nonneg with x as Int returning Int:
+    It guarantees that the result >= 0.
+    Assert that x * x >= 0.
+    Assert that x * x + 1 > 0.
+    Return x * x.
+
+Total to mul_mono with a as Int and b as Int and c as Int returning Int:
+    It requires that a <= b.
+    It requires that c >= 0.
+    Assert that a * c <= b * c.
+    Return b * c - a * c.
+"#;
+        let prog = parse_src(src);
+        let mir = MirModule::lower_program(&prog);
+        let tmp = std::env::temp_dir();
+        let res = ContractVerifier::new(&prog, true, &tmp, false)
+            .with_options(SmtMode::Off, false, true)
+            .verify_program(&prog, &mir);
+        assert!(res.errors.is_empty(), "NIA squares & monotonicity must verify: {:?}", res.errors);
+        assert!(res.certificates.iter().all(|c| c.kernel_verified));
+    }
+
+    #[test]
+    fn test_signed_64bit_overflow_verification() {
+        let good = r#"Total to safe_mul with a as Int and b as Int returning Int:
+    It requires that a >= -1000 and a <= 1000.
+    It requires that b >= -1000 and b <= 1000.
+    Return a * b + 1.
+"#;
+        let p_ok = parse_src(good);
+        let m_ok = MirModule::lower_program(&p_ok);
+        let tmp = std::env::temp_dir();
+        let r_ok = ContractVerifier::new(&p_ok, true, &tmp, false)
+            .with_options(SmtMode::Off, false, true)
+            .with_strict_options(true, false)
+            .verify_program(&p_ok, &m_ok);
+        assert!(r_ok.errors.is_empty(), "bounded i64 arithmetic must prove overflow-free: {:?}", r_ok.errors);
+        assert!(r_ok.certificates.iter().filter(|c| c.kind == "no_overflow_64").count() >= 2);
+        assert!(r_ok.certificates.iter().all(|c| c.kernel_verified));
+
+        let bad = r#"To boom returning Int:
+    Return 9223372036854775807 + 1.
+"#;
+        let p_bad = parse_src(bad);
+        let m_bad = MirModule::lower_program(&p_bad);
+        let r_bad = ContractVerifier::new(&p_bad, true, &tmp, false)
+            .with_strict_options(true, false)
+            .verify_program(&p_bad, &m_bad);
+        assert!(
+            r_bad.errors.iter().any(|e| e.code == "E0057"),
+            "guaranteed i64 overflow must emit E0057: {:?}",
+            r_bad.errors
+        );
+    }
+
+    #[test]
+    fn test_structural_induction_on_recursive_enum() {
+        let src = r#"define choice Tree:
+    variant Leaf with v as Int
+    variant Node with left as Tree and right as Tree
+
+Total to tree_size with t as Tree returning Int:
+    It guarantees that the result >= 1.
+    check t:
+        if Leaf with v:
+            return 1
+        if Node with left and right:
+            set l to tree_size(left)
+            set r to tree_size(right)
+            return 1 + l + r
+    return 1
+"#;
+        let prog = parse_src(src);
+        let mir = MirModule::lower_program(&prog);
+        let tmp = std::env::temp_dir();
+        let res = ContractVerifier::new(&prog, true, &tmp, false)
+            .with_options(SmtMode::Off, false, true)
+            .verify_program(&prog, &mir);
+        assert!(res.errors.is_empty(), "structural recursion over Tree must verify without numeric decreases: {:?}", res.errors);
+        assert!(res.certificates.iter().any(|c| c.kind == "structural_induction"));
+    }
+
+    #[test]
+    fn test_mutable_list_framing_and_float_intervals_and_no_axioms() {
+        let src = r#"Total to update_positive with xs as List of Int returning Int:
+    It requires that length_list(xs) >= 1.
+    It requires that for every v in xs satisfies v > 0.
+    set _ to set_list(xs and 0 and 42)
+    set _ to append_list(xs and 99)
+    set h to get_list(xs and 0)
+    return 100 / h
+
+Total to safe_float_ratio with a as Float and b as Float returning Float:
+    It requires that a >= 0.0 and a <= 100.0.
+    It requires that b >= 1.0 and b <= 10.0.
+    It guarantees that the result >= 0.0.
+    Return a / b.
+"#;
+        let prog = parse_src(src);
+        let mir = MirModule::lower_program(&prog);
+        let tmp = std::env::temp_dir();
+        let res = ContractVerifier::new(&prog, true, &tmp, false)
+            .with_options(SmtMode::Off, false, true)
+            .with_strict_options(false, true)
+            .verify_program(&prog, &mir);
+        assert!(res.errors.is_empty(), "frame-preserving list mutations & float intervals must verify: {:?}", res.errors);
+        assert!(res.certificates.iter().any(|c| c.kind == "frame_preservation"));
+        assert!(res.certificates.iter().all(|c| c.kernel_verified));
+
+        let axiom_src = r#"Lemma to magic with x as Int:
+    It guarantees that x > 0.
+To main:
+    Return 0.
+"#;
+        let pa = parse_src(axiom_src);
+        let ma = MirModule::lower_program(&pa);
+        let ra = ContractVerifier::new(&pa, true, &tmp, false)
+            .with_strict_options(false, true)
+            .verify_program(&pa, &ma);
+        assert!(ra.errors.iter().any(|e| e.code == "E0056"), "--no-axioms must reject body-less Lemma: {:?}", ra.errors);
     }
 }

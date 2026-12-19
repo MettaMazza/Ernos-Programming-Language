@@ -68,7 +68,7 @@ define opt_fold_expr with expr:
             set okca to set_list(args and ai and opt_fold_expr(get_list(args and ai)))
             set ai to ai + 1
         return expr
-    if t == 18 || t == 21 || t == 32 || t == 33 || t == 50: # RECEIVE/AWAIT/NOT/TRY/OLD
+    if t == 18 || t == 20 || t == 21 || t == 32 || t == 33 || t == 50 || t == 58: # RECEIVE/BORROW/AWAIT/NOT/TRY/OLD/MUT_BORROW
         set ok1c to set_list(expr and 1 and opt_fold_expr(get_list(expr and 1)))
         return expr
     if t == 56 || t == 57: # FORALL / EXISTS

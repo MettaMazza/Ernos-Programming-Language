@@ -319,6 +319,49 @@ pub enum ProofTerm {
         lemma_name: String,
         precondition_proofs: Vec<ProofTerm>,
     },
+    /// Non-linear arithmetic: square is non-negative (`e * e >= 0`), or strictly positive
+    /// (`e * e > 0`) when backed by a proof of `e != 0`.
+    SquareNonNeg {
+        expr_text: String,
+        strict: bool,
+        nonzero_proof: Option<Box<ProofTerm>>,
+    },
+    /// Non-linear arithmetic: product sign / multiplication monotonicity
+    /// (`pos_pos`, `nonneg_nonneg`, `neg_neg`, `monotone_nonneg`, `monotone_pos`).
+    MulSignMonotone {
+        lhs_text: String,
+        rhs_text: String,
+        kind: &'static str,
+        left_proof: Box<ProofTerm>,
+        right_proof: Box<ProofTerm>,
+    },
+    /// Signed 64-bit integer overflow freedom checked independently via exact `i128` corners.
+    NoOverflow64 {
+        op: &'static str,
+        lhs_range: (i64, i64),
+        rhs_range: (i64, i64),
+    },
+    /// IEEE-754 floating-point finite / non-NaN / bounded interval proof.
+    FloatFinite {
+        expr_text: String,
+        min: Option<f64>,
+        max: Option<f64>,
+        non_zero: bool,
+    },
+    /// Structural induction over a recursive enum (`define choice`).
+    StructuralInduction {
+        enum_name: String,
+        fn_name: String,
+        base_cases: Vec<String>,
+        inductive_steps: Vec<(String, ProofTerm)>,
+    },
+    /// Frame preservation of a quantified/length/multiset invariant across collection mutation.
+    FramePreservation {
+        target: String,
+        operation: &'static str,
+        prop_text: String,
+        elem_proof: Box<ProofTerm>,
+    },
     /// Obligation discharged by an external SMT-LIB2 solver (explicitly tagged in TCB audit).
     SmtOracle {
         solver: String,
@@ -720,8 +763,107 @@ impl ProofKernel {
                 }
                 Ok(n)
             }
+            ProofTerm::SquareNonNeg { strict, nonzero_proof, .. } => {
+                if *strict {
+                    let nz = nonzero_proof
+                        .as_ref()
+                        .ok_or("Kernel reject: strict SquareNonNeg requires nonzero_proof")?;
+                    Ok(1 + Self::audit_term(nz)?)
+                } else {
+                    Ok(1)
+                }
+            }
+            ProofTerm::MulSignMonotone { kind, left_proof, right_proof, .. } => {
+                if !matches!(
+                    *kind,
+                    "pos_pos" | "nonneg_nonneg" | "neg_neg" | "monotone_nonneg" | "monotone_pos"
+                ) {
+                    return Err(format!("Kernel reject: unknown MulSignMonotone rule '{}'", kind));
+                }
+                Ok(1 + Self::audit_term(left_proof)? + Self::audit_term(right_proof)?)
+            }
+            ProofTerm::NoOverflow64 { op, lhs_range, rhs_range } => {
+                Self::check_no_overflow64(op, *lhs_range, *rhs_range)?;
+                Ok(1)
+            }
+            ProofTerm::FloatFinite { min, max, non_zero, .. } => {
+                if let Some(lo) = min {
+                    if !lo.is_finite() {
+                        return Err("Kernel reject: FloatFinite min is non-finite/NaN".to_string());
+                    }
+                }
+                if let Some(hi) = max {
+                    if !hi.is_finite() {
+                        return Err("Kernel reject: FloatFinite max is non-finite/NaN".to_string());
+                    }
+                }
+                if let (Some(lo), Some(hi)) = (min, max) {
+                    if lo > hi {
+                        return Err(format!("Kernel reject: FloatFinite empty interval [{}, {}]", lo, hi));
+                    }
+                }
+                if *non_zero {
+                    let ok = min.is_some_and(|lo| lo > 0.0) || max.is_some_and(|hi| hi < 0.0);
+                    if !ok {
+                        return Err("Kernel reject: FloatFinite non_zero not backed by strict sign bound".to_string());
+                    }
+                }
+                Ok(1)
+            }
+            ProofTerm::StructuralInduction { base_cases, inductive_steps, .. } => {
+                if base_cases.is_empty() {
+                    return Err("Kernel reject: StructuralInduction requires at least one base case".to_string());
+                }
+                let mut n = 1 + base_cases.len();
+                for (_, p) in inductive_steps {
+                    n += Self::audit_term(p)?;
+                }
+                Ok(n)
+            }
+            ProofTerm::FramePreservation { elem_proof, .. } => Ok(1 + Self::audit_term(elem_proof)?),
             ProofTerm::SmtOracle { .. } => Ok(1),
         }
+    }
+
+    /// Independently verify signed 64-bit integer overflow freedom over exact `i128` corners.
+    pub fn check_no_overflow64(op: &str, lhs: (i64, i64), rhs: (i64, i64)) -> Result<(), String> {
+        if lhs.0 > lhs.1 || rhs.0 > rhs.1 {
+            return Err("Kernel reject: malformed interval bounds in NoOverflow64".to_string());
+        }
+        let min64 = i64::MIN as i128;
+        let max64 = i64::MAX as i128;
+        let check_val = |v: i128| -> Result<(), String> {
+            if v < min64 || v > max64 {
+                Err(format!("Kernel reject: 64-bit overflow in '{}' (result {} out of i64 range)", op, v))
+            } else {
+                Ok(())
+            }
+        };
+        let a0 = lhs.0 as i128;
+        let a1 = lhs.1 as i128;
+        let b0 = rhs.0 as i128;
+        let b1 = rhs.1 as i128;
+        match op {
+            "+" => {
+                check_val(a0 + b0)?;
+                check_val(a1 + b1)?;
+            }
+            "-" => {
+                check_val(a0 - b1)?;
+                check_val(a1 - b0)?;
+            }
+            "*" => {
+                for &v in &[a0 * b0, a0 * b1, a1 * b0, a1 * b1] {
+                    check_val(v)?;
+                }
+            }
+            "neg" => {
+                check_val(-a0)?;
+                check_val(-a1)?;
+            }
+            _ => return Err(format!("Kernel reject: unsupported NoOverflow64 op '{}'", op)),
+        }
+        Ok(())
     }
 }
 
@@ -750,6 +892,28 @@ pub fn format_proof_term(term: &ProofTerm) -> String {
         }
         ProofTerm::LemmaApply { lemma_name, precondition_proofs } => {
             format!("Lemma({} [{} preconds])", lemma_name, precondition_proofs.len())
+        }
+        ProofTerm::SquareNonNeg { expr_text, strict, .. } => {
+            if *strict {
+                format!("SquarePos({}^2 > 0)", expr_text)
+            } else {
+                format!("SquareNonNeg({}^2 >= 0)", expr_text)
+            }
+        }
+        ProofTerm::MulSignMonotone { lhs_text, rhs_text, kind, .. } => {
+            format!("MulNIA[{}]({}, {})", kind, lhs_text, rhs_text)
+        }
+        ProofTerm::NoOverflow64 { op, lhs_range, rhs_range } => {
+            format!("NoOverflow64({}: [{},{}] vs [{},{}])", op, lhs_range.0, lhs_range.1, rhs_range.0, rhs_range.1)
+        }
+        ProofTerm::FloatFinite { expr_text, min, max, non_zero } => {
+            format!("FloatFinite({}: [{:?},{:?}]{})", expr_text, min, max, if *non_zero { ", nz" } else { "" })
+        }
+        ProofTerm::StructuralInduction { enum_name, base_cases, inductive_steps, .. } => {
+            format!("StructuralInduction({}: {} base, {} step)", enum_name, base_cases.len(), inductive_steps.len())
+        }
+        ProofTerm::FramePreservation { target, operation, prop_text, .. } => {
+            format!("FramePreservation({}.{} preserves {})", target, operation, prop_text)
         }
         ProofTerm::SmtOracle { solver, query_sha256 } => {
             format!("SmtOracle({}:{})", solver, &query_sha256[..query_sha256.len().min(12)])
@@ -853,5 +1017,49 @@ mod tests {
             neg_goal_weight: 1,
         };
         assert!(ProofKernel::check_lin_proof(&hyps, &bad_goal, &forged).is_err());
+    }
+
+    #[test]
+    fn test_kernel_overflow_nia_and_float_checks() {
+        // Valid 64-bit overflow proof
+        let ok_ov = ProofTerm::NoOverflow64 {
+            op: "*",
+            lhs_range: (-1000, 1000),
+            rhs_range: (-1000, 1000),
+        };
+        assert!(ProofKernel::audit_term(&ok_ov).is_ok());
+
+        // Forged overflow proof MUST be rejected by kernel!
+        let bad_ov = ProofTerm::NoOverflow64 {
+            op: "+",
+            lhs_range: (i64::MAX - 5, i64::MAX),
+            rhs_range: (10, 20),
+        };
+        assert!(ProofKernel::audit_term(&bad_ov).is_err());
+
+        // Strict square without nonzero proof MUST be rejected
+        let bad_sq = ProofTerm::SquareNonNeg {
+            expr_text: "x".into(),
+            strict: true,
+            nonzero_proof: None,
+        };
+        assert!(ProofKernel::audit_term(&bad_sq).is_err());
+
+        // NaN float certificate MUST be rejected
+        let bad_flt = ProofTerm::FloatFinite {
+            expr_text: "f".into(),
+            min: Some(f64::NAN),
+            max: Some(1.0),
+            non_zero: false,
+        };
+        assert!(ProofKernel::audit_term(&bad_flt).is_err());
+
+        let ok_flt = ProofTerm::FloatFinite {
+            expr_text: "f".into(),
+            min: Some(1.0),
+            max: Some(10.0),
+            non_zero: true,
+        };
+        assert!(ProofKernel::audit_term(&ok_flt).is_ok());
     }
 }

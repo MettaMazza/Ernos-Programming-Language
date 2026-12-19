@@ -70,6 +70,12 @@ pub enum MonoType {
     /// Borrowed reference to T
     Ref(Box<MonoType>),
 
+    /// Exclusive mutable borrowed reference to T (`mut borrow x`)
+    RefMut(Box<MonoType>),
+
+    /// Dynamic trait object (`any Printable` / `dyn Printable`)
+    TraitObj(String),
+
     /// Future<T> — result type of an async function
     Future(Box<MonoType>),
 }
@@ -77,7 +83,15 @@ pub enum MonoType {
 impl MonoType {
     /// Returns true if this type is or contains heap-allocated data
     pub fn is_heap_allocated(&self) -> bool {
-        matches!(self, MonoType::DynStr | MonoType::List(_) | MonoType::Struct(_, _) | MonoType::Enum(_, _))
+        matches!(
+            self,
+            MonoType::DynStr
+                | MonoType::List(_)
+                | MonoType::Map(_, _)
+                | MonoType::Struct(_, _)
+                | MonoType::Enum(_, _)
+                | MonoType::TraitObj(_)
+        )
     }
     
     /// Human-readable name for error messages
@@ -116,6 +130,8 @@ impl MonoType {
                 }
             }
             MonoType::Ref(inner) => format!("borrow of {}", inner.display_name()),
+            MonoType::RefMut(inner) => format!("mut borrow of {}", inner.display_name()),
+            MonoType::TraitObj(name) => format!("any {}", name),
             MonoType::Future(inner) => format!("Future of {}", inner.display_name()),
         }
     }
@@ -160,7 +176,10 @@ impl MonoType {
 
             // Borrowed references are NOT Send — they point into the borrower's scope
             // and the referenced data may be freed when the scope exits
-            MonoType::Ref(_) => false,
+            MonoType::Ref(_) | MonoType::RefMut(_) => false,
+
+            // Trait objects own their wrapped value (Send)
+            MonoType::TraitObj(_) => true,
 
             // Futures: Send — they are owned handles to async results
             MonoType::Future(_) => true,
@@ -204,6 +223,7 @@ impl MonoType {
 
             // Borrowed references: Sync if the inner type is Sync
             MonoType::Ref(inner) => inner.is_sync(),
+            MonoType::RefMut(_) | MonoType::TraitObj(_) => false,
 
             // Futures: not Sync (one-shot consumption)
             MonoType::Future(_) => false,
@@ -282,6 +302,8 @@ impl Substitution {
                 args.iter().map(|a| self.apply(a)).collect(),
             ),
             MonoType::Ref(inner) => MonoType::Ref(Box::new(self.apply(inner))),
+            MonoType::RefMut(inner) => MonoType::RefMut(Box::new(self.apply(inner))),
+            MonoType::TraitObj(n) => MonoType::TraitObj(n.clone()),
             MonoType::Future(inner) => MonoType::Future(Box::new(self.apply(inner))),
             // Primitive types are not affected by substitution
             _ => ty.clone(),
@@ -322,7 +344,7 @@ impl Substitution {
             MonoType::Struct(_, args) | MonoType::Enum(_, args) => {
                 args.iter().any(|a| self.occurs_in(var, a))
             }
-            MonoType::Ref(inner) | MonoType::Future(inner) => self.occurs_in(var, inner),
+            MonoType::Ref(inner) | MonoType::RefMut(inner) | MonoType::Future(inner) => self.occurs_in(var, inner),
             _ => false,
         }
     }
@@ -421,6 +443,10 @@ fn unify(subst: &mut Substitution, t1: &MonoType, t2: &MonoType, span: Span) -> 
         }
         
         (MonoType::Ref(i1), MonoType::Ref(i2)) => unify(subst, i1, i2, span),
+        (MonoType::RefMut(i1), MonoType::RefMut(i2)) => unify(subst, i1, i2, span),
+        // Mutable borrow coerces cleanly to shared immutable borrow
+        (MonoType::RefMut(i1), MonoType::Ref(i2)) => unify(subst, i1, i2, span),
+        (MonoType::TraitObj(n1), MonoType::TraitObj(n2)) if n1 == n2 => Ok(()),
         (MonoType::Future(i1), MonoType::Future(i2)) => unify(subst, i1, i2, span),
 
         // Incompatible types
@@ -479,8 +505,14 @@ pub struct TypeChecker {
     method_types: HashMap<(String, String), (Vec<MonoType>, MonoType)>,
     /// Trait name → method signatures: (method_name, param_types, return_type)
     trait_defs: HashMap<String, Vec<(String, Vec<MonoType>, MonoType)>>,
+    /// Trait name → declared associated type names (e.g. `type Item`)
+    trait_assoc_types: HashMap<String, Vec<String>>,
+    /// Active associated type bindings while checking a `TraitImpl` (`Item -> Int`)
+    active_assoc_types: HashMap<String, MonoType>,
     /// (trait_name, for_type)
     trait_impls: std::collections::HashSet<(String, String)>,
+    /// Return expression types collected during an unannotated function for HM let-generalization.
+    collected_return_types: Vec<MonoType>,
     /// Collected errors (we continue checking even after errors)
     pub errors: Vec<TypeError>,
     /// Collected warnings
@@ -516,7 +548,10 @@ impl TypeChecker {
             active_type_params: Vec::new(),
             method_types: HashMap::new(),
             trait_defs: HashMap::new(),
+            trait_assoc_types: HashMap::new(),
+            active_assoc_types: HashMap::new(),
             trait_impls: std::collections::HashSet::new(),
+            collected_return_types: Vec::new(),
             errors: Vec::new(),
             warnings: Vec::new(),
             holes: Vec::new(),
@@ -584,7 +619,7 @@ impl TypeChecker {
                 for p in params { self.collect_type_params(p, names); }
                 self.collect_type_params(ret, names);
             }
-            MonoType::Ref(inner) | MonoType::Future(inner) => self.collect_type_params(inner, names),
+            MonoType::Ref(inner) | MonoType::RefMut(inner) | MonoType::Future(inner) => self.collect_type_params(inner, names),
             MonoType::Struct(_, args) | MonoType::Enum(_, args) => {
                 for a in args { self.collect_type_params(a, names); }
             }
@@ -608,6 +643,7 @@ impl TypeChecker {
                 Box::new(self.substitute_type_params(ret, mapping)),
             ),
             MonoType::Ref(inner) => MonoType::Ref(Box::new(self.substitute_type_params(inner, mapping))),
+            MonoType::RefMut(inner) => MonoType::RefMut(Box::new(self.substitute_type_params(inner, mapping))),
             MonoType::Future(inner) => MonoType::Future(Box::new(self.substitute_type_params(inner, mapping))),
             MonoType::Struct(name, args) => MonoType::Struct(
                 name.clone(),
@@ -634,7 +670,7 @@ impl TypeChecker {
                 for p in params { self.collect_vars(p, ids); }
                 self.collect_vars(ret, ids);
             }
-            MonoType::Ref(inner) => self.collect_vars(inner, ids),
+            MonoType::Ref(inner) | MonoType::RefMut(inner) => self.collect_vars(inner, ids),
             MonoType::Future(inner) => self.collect_vars(inner, ids),
             MonoType::Struct(_, args) | MonoType::Enum(_, args) => {
                 for a in args { self.collect_vars(a, ids); }
@@ -665,6 +701,7 @@ impl TypeChecker {
                 MonoType::Fun(new_params, Box::new(self.substitute_vars(ret, mapping)))
             }
             MonoType::Ref(inner) => MonoType::Ref(Box::new(self.substitute_vars(inner, mapping))),
+            MonoType::RefMut(inner) => MonoType::RefMut(Box::new(self.substitute_vars(inner, mapping))),
             MonoType::Future(inner) => MonoType::Future(Box::new(self.substitute_vars(inner, mapping))),
             MonoType::Struct(name, args) => {
                 let new_args: Vec<MonoType> = args.iter()
@@ -721,14 +758,21 @@ impl TypeChecker {
             TypeAnnotation::UserDefined(name) => {
                 if name == "Any" {
                     MonoType::Any
+                } else if name == "Map" {
+                    MonoType::Map(Box::new(self.fresh_var()), Box::new(self.fresh_var()))
+                } else if let Some(assoc_t) = self.active_assoc_types.get(name).cloned() {
+                    assoc_t
                 } else if self.active_type_params.iter().any(|tp| tp == name) {
                     MonoType::TypeParam(name.clone())
+                } else if self.trait_defs.contains_key(name) {
+                    MonoType::TraitObj(name.clone())
                 } else if self.enum_defs.contains_key(name) {
                     MonoType::Enum(name.clone(), vec![])
                 } else {
                     MonoType::Struct(name.clone(), vec![])
                 }
             }
+            TypeAnnotation::TraitObj(name) => MonoType::TraitObj(name.clone()),
             TypeAnnotation::Generic(name, args) => {
                 let mono_args: Vec<MonoType> = args.iter().map(|a| self.annotation_to_mono(a)).collect();
                 if name == "List" {
@@ -746,6 +790,36 @@ impl TypeChecker {
                 }
             }
         }
+    }
+
+    /// Unify two types with awareness of dynamic trait object coercion (`Struct`/`Enum` -> `any Trait`).
+    fn unify_types(&mut self, found: &MonoType, expected: &MonoType, span: Span) -> Result<(), TypeError> {
+        let f = self.subst.apply(found);
+        let e = self.subst.apply(expected);
+        match (&f, &e) {
+            (MonoType::Struct(s, _), MonoType::TraitObj(t))
+            | (MonoType::Enum(s, _), MonoType::TraitObj(t)) => {
+                if self.trait_impls.contains(&(t.clone(), s.clone())) {
+                    return Ok(());
+                }
+                return Err(TypeError::new(
+                    format!("Type '{}' does not implement trait '{}'", s, t),
+                    span,
+                ));
+            }
+            (MonoType::TraitObj(t), MonoType::Struct(s, _))
+            | (MonoType::TraitObj(t), MonoType::Enum(s, _)) => {
+                if self.trait_impls.contains(&(t.clone(), s.clone())) {
+                    return Ok(());
+                }
+                return Err(TypeError::new(
+                    format!("Type '{}' does not implement trait '{}'", s, t),
+                    span,
+                ));
+            }
+            _ => {}
+        }
+        unify(&mut self.subst, &f, &e, span)
     }
 
     /// Record an error without stopping
@@ -797,17 +871,25 @@ impl TypeChecker {
             self.enum_defs.insert(ed.name.clone(), variants);
         }
 
+        // Pre-register trait names & associated type declarations so function signatures can reference `any Trait` / `Trait`
+        for td in &program.trait_defs {
+            self.trait_defs.insert(td.name.clone(), vec![]);
+            self.trait_assoc_types.insert(td.name.clone(), td.associated_types.clone());
+        }
+
         // Register function signatures (with active generic type params)
         for func in &program.functions {
             self.active_type_params = func.type_params.clone();
             let param_types: Vec<MonoType> = func.params.iter()
-                .map(|(_, is_borrowed, ann)| {
+                .map(|(pname, is_borrowed, ann)| {
                     let base = if let Some(a) = ann {
                         self.annotation_to_mono(a)
                     } else {
                         self.fresh_var()
                     };
-                    if *is_borrowed {
+                    if func.mut_borrow_params.contains(pname) {
+                        MonoType::RefMut(Box::new(base))
+                    } else if *is_borrowed {
                         MonoType::Ref(Box::new(base))
                     } else {
                         base
@@ -889,8 +971,9 @@ impl TypeChecker {
             );
         }
 
-        // Register trait definitions
+        // Register trait definitions (allowing associated type names as type params inside trait signatures)
         for td in &program.trait_defs {
+            let saved_tps = std::mem::replace(&mut self.active_type_params, td.associated_types.clone());
             let methods: Vec<(String, Vec<MonoType>, MonoType)> = td.method_signatures.iter()
                 .map(|(name, params, ret_ann)| {
                     let param_types: Vec<MonoType> = params.iter()
@@ -911,12 +994,18 @@ impl TypeChecker {
                     (name.clone(), param_types, ret_type)
                 })
                 .collect();
+            self.active_type_params = saved_tps;
             self.trait_defs.insert(td.name.clone(), methods);
         }
 
-        // Register trait implementation methods as regular methods
+        // Register trait implementation methods as regular methods (with associated type bindings active)
         for ti in &program.trait_impls {
             self.trait_impls.insert((ti.trait_name.clone(), ti.for_type.clone()));
+            let saved_assoc = std::mem::take(&mut self.active_assoc_types);
+            for (aname, aty) in &ti.associated_types {
+                let mono = self.annotation_to_mono(aty);
+                self.active_assoc_types.insert(aname.clone(), mono);
+            }
             for func in &ti.methods {
                 let param_types: Vec<MonoType> = func.params.iter()
                     .map(|(_, is_borrowed, ann)| {
@@ -938,6 +1027,7 @@ impl TypeChecker {
                     (param_types, ret_type),
                 );
             }
+            self.active_assoc_types = saved_assoc;
         }
     }
 
@@ -1261,12 +1351,18 @@ impl TypeChecker {
                         }
                     }
                 }
+                let saved_assoc = std::mem::take(&mut self.active_assoc_types);
+                for (aname, aty) in &ti.associated_types {
+                    let mono = self.annotation_to_mono(aty);
+                    self.active_assoc_types.insert(aname.clone(), mono);
+                }
                 let saved_ret = self.current_return_type.take();
                 self.current_return_type = func.return_type.as_ref().map(|ann| self.annotation_to_mono(ann));
                 for stmt in &func.body {
                     self.check_stmt(stmt);
                 }
                 self.current_return_type = saved_ret;
+                self.active_assoc_types = saved_assoc;
                 self.pop_scope();
             }
         }
@@ -1299,12 +1395,34 @@ impl TypeChecker {
                 continue;
             }
 
+            // Check associated types declared by the trait are all bound in the impl
+            let mut assoc_map: HashMap<String, MonoType> = HashMap::new();
+            for (aname, aty) in &ti.associated_types {
+                assoc_map.insert(aname.clone(), self.annotation_to_mono(aty));
+            }
+            if let Some(req_assocs) = self.trait_assoc_types.get(&ti.trait_name).cloned() {
+                for req_a in &req_assocs {
+                    if !assoc_map.contains_key(req_a) {
+                        self.error(
+                            format!("Trait '{}' requires associated type '{}' but it is not specified for '{}'",
+                                ti.trait_name, req_a, ti.for_type),
+                            Span::default(),
+                        );
+                    }
+                }
+            }
+
             // Check each required method is implemented
             let impl_method_names: Vec<&str> = ti.methods.iter()
                 .map(|f| f.name.as_str())
                 .collect();
 
-            for (method_name, expected_params, _expected_ret) in &trait_methods {
+            for (method_name, expected_params_raw, expected_ret_raw) in &trait_methods {
+                let expected_params: Vec<MonoType> = expected_params_raw
+                    .iter()
+                    .map(|p| self.substitute_type_params(p, &assoc_map))
+                    .collect();
+                let _expected_ret = self.substitute_type_params(expected_ret_raw, &assoc_map);
                 if !impl_method_names.contains(&method_name.as_str()) {
                     self.error(
                         format!("Trait '{}' requires method '{}' but it is not implemented for '{}'",
@@ -1340,12 +1458,12 @@ impl TypeChecker {
                         }
                         if !matches!(_expected_ret, MonoType::Unit | MonoType::Var(_) | MonoType::Any)
                             && !matches!(impl_ret, MonoType::Var(_) | MonoType::Any)
-                            && unify(&mut self.subst, _expected_ret, &impl_ret, Span::default()).is_err()
+                            && unify(&mut self.subst, &_expected_ret, &impl_ret, Span::default()).is_err()
                         {
                             self.error(
                                 format!("Method '{}' in trait '{}' return type: expected {}, found {}",
                                     method_name, ti.trait_name,
-                                    self.subst.apply(_expected_ret).display_name(),
+                                    self.subst.apply(&_expected_ret).display_name(),
                                     self.subst.apply(&impl_ret).display_name()),
                                 Span::default(),
                             );
@@ -1470,10 +1588,49 @@ impl TypeChecker {
         // Enforce the declared return type only when one is written explicitly.
         let saved_ret = self.current_return_type.take();
         self.current_return_type = func.return_type.as_ref().map(|ann| self.annotation_to_mono(ann));
+        let saved_collected = std::mem::take(&mut self.collected_return_types);
 
         // Check body
         for stmt in &func.body {
             self.check_stmt(stmt);
+        }
+
+        // HM Let-Polymorphism generalization:
+        // When an unannotated function (e.g. `define id with x: return x`) has consistent
+        // return types, update its registered scheme to the resolved param/return types
+        // while keeping free type variables generalized for fresh instantiation per call site!
+        let ret_samples = std::mem::replace(&mut self.collected_return_types, saved_collected);
+        if func.return_type.is_none() && !ret_samples.is_empty() {
+            if let Some((orig_params, _orig_ret)) = self.func_types.get(&func.name).cloned() {
+                let first_r = self.subst.apply(&ret_samples[0]);
+                let mut probe = self.subst.clone();
+                let mut all_agree = true;
+                for r in ret_samples.iter().skip(1) {
+                    if unify(&mut probe, &first_r, r, Span::default()).is_err() {
+                        all_agree = false;
+                        break;
+                    }
+                }
+                if all_agree {
+                    let resolved_params: Vec<MonoType> = orig_params
+                        .iter()
+                        .zip(func.params.iter())
+                        .map(|(p, (_, _, ann))| {
+                            let rp = probe.apply(p);
+                            // On unannotated legacy functions (e.g. `epc.ep` passing `create_list() + 0`),
+                            // don't reject opaque Int list handles when the parameter had no `: List` annotation
+                            // unless the return type directly shares this parameter's type variable.
+                            if ann.is_none() && matches!(rp, MonoType::List(_)) {
+                                self.fresh_var()
+                            } else {
+                                rp
+                            }
+                        })
+                        .collect();
+                    let resolved_ret = probe.apply(&first_r);
+                    self.func_types.insert(func.name.clone(), (resolved_params, resolved_ret));
+                }
+            }
         }
 
         self.flush_pending_holes();
@@ -1536,10 +1693,10 @@ impl TypeChecker {
                 
                 if let Some(ann) = type_ann {
                     let declared_type = self.annotation_to_mono(ann);
-                    if let Err(_e) = unify(&mut self.subst, &declared_type, &expr_type, expr.span) {
+                    if let Err(e) = self.unify_types(&expr_type, &declared_type, expr.span) {
                         self.error_with_hint(
-                            format!("Cannot assign {} to variable '{}' declared as {}",
-                                expr_type.display_name(), name, declared_type.display_name()),
+                            format!("Cannot assign {} to variable '{}' declared as {} ({})",
+                                self.subst.apply(&expr_type).display_name(), name, declared_type.display_name(), e.message),
                             stmt.span,
                             format!("The expression has type {} but the variable was declared as {}",
                                 self.subst.apply(&expr_type).display_name(),
@@ -1597,14 +1754,15 @@ impl TypeChecker {
 
             StmtNode::Return(expr) => {
                 let ret_type = self.check_expr(expr);
+                self.collected_return_types.push(ret_type.clone());
                 // Enforce the declared return type when the function annotates one.
                 if let Some(declared) = self.current_return_type.clone() {
                     let is_null_zero_idiom = matches!(expr.node, ExprNode::Integer(0))
                         && matches!(
                             self.subst.apply(&declared),
-                            MonoType::Str | MonoType::DynStr | MonoType::Struct(_, _) | MonoType::Enum(_, _) | MonoType::List(_)
+                            MonoType::Str | MonoType::DynStr | MonoType::Struct(_, _) | MonoType::Enum(_, _) | MonoType::List(_) | MonoType::TraitObj(_)
                         );
-                    if !is_null_zero_idiom && unify(&mut self.subst, &ret_type, &declared, stmt.span).is_err() {
+                    if !is_null_zero_idiom && self.unify_types(&ret_type, &declared, stmt.span).is_err() {
                         let found = self.subst.apply(&ret_type);
                         let expected = self.subst.apply(&declared);
                         if !matches!(found, MonoType::Var(_) | MonoType::Any | MonoType::Never)
@@ -2176,9 +2334,43 @@ impl TypeChecker {
                             expr.span,
                         );
                     } else if !skip_type_check {
-                        // Check argument types
+                        // Read-only container/string builtins auto-deref `borrow x` (`Ref<T>` / `RefMut<T>`)
+                        let readonly_auto_deref = matches!(
+                            name.as_str(),
+                            "length_list" | "ep_len" | "ep_list_last" | "string_length"
+                            | "utf8_length" | "byte_length" | "substring" | "utf8_substring"
+                            | "utf8_char_at" | "utf8_codepoint_at" | "string_contains"
+                            | "string_index_of" | "string_upper" | "string_lower" | "string_trim"
+                            | "concat" | "ep_join_text" | "char_at" | "get_character"
+                        );
+                        // Check argument types (supporting borrow auto-deref, implicit auto-borrow, and TraitObj)
                         for (i, (arg_t, param_t)) in arg_types.iter().zip(param_types.iter()).enumerate() {
-                            if let Err(_) = unify(&mut self.subst, arg_t, param_t, expr.span) {
+                            let r_arg = self.subst.apply(arg_t);
+                            let r_param = self.subst.apply(param_t);
+                            let eff_arg = if readonly_auto_deref {
+                                match &r_arg {
+                                    MonoType::Ref(inner) | MonoType::RefMut(inner) => inner.as_ref().clone(),
+                                    _ => r_arg.clone(),
+                                }
+                            } else {
+                                r_arg.clone()
+                            };
+                            // Implicit auto-borrow when callee declares `borrow` or `mut borrow` param
+                            let eff_param = match (&eff_arg, &r_param) {
+                                (a, MonoType::Ref(inner)) if !matches!(a, MonoType::Ref(_) | MonoType::RefMut(_)) => {
+                                    inner.as_ref().clone()
+                                }
+                                (MonoType::RefMut(a_inner), MonoType::Ref(p_inner)) => {
+                                    // Mutable borrow coerces cleanly to shared immutable borrow
+                                    let _ = a_inner;
+                                    MonoType::RefMut(p_inner.clone())
+                                }
+                                (a, MonoType::RefMut(inner)) if !matches!(a, MonoType::Ref(_) | MonoType::RefMut(_)) => {
+                                    inner.as_ref().clone()
+                                }
+                                _ => r_param.clone(),
+                            };
+                            if let Err(_) = self.unify_types(&eff_arg, &eff_param, expr.span) {
                                 let resolved_arg = self.subst.apply(arg_t);
                                 let resolved_param = self.subst.apply(param_t);
                                 self.error_with_hint(
@@ -2191,8 +2383,21 @@ impl TypeChecker {
                         }
                     }
                     ret_type
-                } else if self.closure_names.contains(name) || self.lookup(name).is_some() {
-                    // It's a closure variable or in-scope variable — treat as valid call
+                } else if let Some(var_t) = self.lookup(name) {
+                    // Local closure / HOF variable — instantiate polymorphic `Fun` scheme!
+                    let resolved_fn = self.subst.apply(&var_t);
+                    if let MonoType::Fun(p_raw, r_raw) = resolved_fn {
+                        let (p_inst, r_inst) = self.instantiate(&p_raw, &r_raw);
+                        if arg_types.len() == p_inst.len() {
+                            for (arg_t, param_t) in arg_types.iter().zip(p_inst.iter()) {
+                                let _ = self.unify_types(arg_t, param_t, expr.span);
+                            }
+                        }
+                        self.subst.apply(&r_inst)
+                    } else {
+                        self.fresh_var()
+                    }
+                } else if self.closure_names.contains(name) {
                     self.fresh_var()
                 } else {
                     // Unknown function — emit error with suggestion
@@ -2246,10 +2451,18 @@ impl TypeChecker {
                 let inner_type = self.check_expr(inner);
                 MonoType::Ref(Box::new(inner_type))
             }
+            ExprNode::MutBorrow(inner) => {
+                let inner_type = self.check_expr(inner);
+                MonoType::RefMut(Box::new(inner_type))
+            }
 
             ExprNode::FieldAccess(obj, field_name) => {
                 let obj_type = self.check_expr(obj);
-                let resolved = self.subst.apply(&obj_type);
+                let resolved_raw = self.subst.apply(&obj_type);
+                let resolved = match resolved_raw {
+                    MonoType::Ref(inner) | MonoType::RefMut(inner) => self.subst.apply(&inner),
+                    other => other,
+                };
                 
                 if let MonoType::Struct(struct_name, struct_args) = &resolved {
                     if let Some(fields) = self.struct_defs.get(struct_name).cloned() {
@@ -2373,9 +2586,48 @@ impl TypeChecker {
 
             ExprNode::MethodCall(obj, method_name, args) => {
                 let obj_type = self.check_expr(obj);
-                let resolved = self.subst.apply(&obj_type);
+                let resolved_raw = self.subst.apply(&obj_type);
+                let resolved = match resolved_raw {
+                    MonoType::Ref(inner) | MonoType::RefMut(inner) => self.subst.apply(&inner),
+                    other => other,
+                };
                 
                 let arg_types: Vec<MonoType> = args.iter().map(|arg| self.check_expr(arg)).collect();
+
+                // Dynamic trait object method call (`any Printable`)
+                if let MonoType::TraitObj(trait_name) = &resolved {
+                    if let Some(methods) = self.trait_defs.get(trait_name).cloned() {
+                        if let Some((_, param_types_raw, ret_type_raw)) = methods.iter().find(|(m, _, _)| m == method_name) {
+                            let (param_types, ret_type) = self.instantiate(param_types_raw, ret_type_raw);
+                            if arg_types.len() != param_types.len() {
+                                self.error(
+                                    format!("Trait method '{}.{}' expects {} argument(s), got {}",
+                                        trait_name, method_name, param_types.len(), arg_types.len()),
+                                    expr.span,
+                                );
+                            } else {
+                                for (i, (arg_t, param_t)) in arg_types.iter().zip(param_types.iter()).enumerate() {
+                                    if self.unify_types(arg_t, param_t, expr.span).is_err() {
+                                        self.error(
+                                            format!("Argument {} of '{}.{}': expected {}, found {}",
+                                                i + 1, trait_name, method_name,
+                                                self.subst.apply(param_t).display_name(),
+                                                self.subst.apply(arg_t).display_name()),
+                                            expr.span,
+                                        );
+                                    }
+                                }
+                            }
+                            return ret_type;
+                        } else {
+                            self.error(
+                                format!("Trait '{}' has no method '{}'", trait_name, method_name),
+                                expr.span,
+                            );
+                        }
+                    }
+                    return self.fresh_var();
+                }
                 
                 let receiver_name = match &resolved {
                     MonoType::Struct(s, _) => Some(s.clone()),
@@ -2699,5 +2951,40 @@ mod tests {
             "define trait Printable:\n    define to_string returning Str\n\ndefine structure Point:\n    field x as Int\n\nimplement Printable for Point:\n    define to_string returning Str:\n        return \"Point\""
         );
         assert!(errors.is_empty(), "Expected no errors for valid trait impl, got: {:?}", errors);
+    }
+
+    #[test]
+    fn test_hm_let_polymorphism_traits_and_borrow_autoderef() {
+        // 1. HM let-polymorphism: unannotated `id` called at both Int and Str; Str + 1 rejected
+        let ok_poly = check_source(
+            "define id with x:\n    return x\n\ndefine main:\n    set a to id(42) plus 1\n    set b to id(\"hi\")\n    display a\n    display b\n    return 0"
+        );
+        assert!(ok_poly.is_empty(), "HM let-poly should accept id(42)+1 and id(\"hi\"), got: {:?}", ok_poly);
+
+        let bad_poly = check_source(
+            "define id with x:\n    return x\n\ndefine main:\n    set bad to id(\"hi\") plus 1\n    return bad"
+        );
+        assert!(!bad_poly.is_empty(), "HM let-poly must reject id(\"hi\") + 1");
+
+        // 2. Trait associated types + dynamic trait object `any Describable`
+        let ok_trait = check_source(
+            "define trait Container:\n    type Item\n    define first returning Item\n\ndefine structure IntBox:\n    field val as Int\n\nimplement Container for IntBox:\n    type Item is Int\n    define first returning Int:\n        return self.val\n\ndefine trait Describable:\n    define describe returning Str\n\nimplement Describable for IntBox:\n    define describe returning Str:\n        return \"box\"\n\ndefine show_any with item as any Describable:\n    display item.describe()\n    return 0\n\ndefine main:\n    set b to create IntBox:\n        val is 7\n    show_any(b)\n    return b.first()"
+        );
+        assert!(ok_trait.is_empty(), "Associated types + `any Trait` should pass, got: {:?}", ok_trait);
+
+        let missing_assoc = check_source(
+            "define trait Container:\n    type Item\n    define first returning Item\n\ndefine structure IntBox:\n    field val as Int\n\nimplement Container for IntBox:\n    define first returning Int:\n        return self.val"
+        );
+        assert!(
+            missing_assoc.iter().any(|e| e.message.contains("associated type 'Item'")),
+            "Missing associated type must error, got: {:?}",
+            missing_assoc
+        );
+
+        // 3. `borrow` auto-deref on container/string builtins & implicit auto-borrow on `borrow` params
+        let ok_borrow = check_source(
+            "define measure with borrow xs as List returning Int:\n    return length_list(xs)\n\ndefine main:\n    set nums to [1, 2, 3]\n    return measure(nums)"
+        );
+        assert!(ok_borrow.is_empty(), "borrow auto-deref & auto-borrow should pass, got: {:?}", ok_borrow);
     }
 }

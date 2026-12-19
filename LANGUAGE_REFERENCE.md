@@ -658,7 +658,7 @@ Three equivalent clause/block forms work uniformly across `To`, `If`, `Unless`, 
 
 ### Declarations & English Type Names
 
-English type aliases normalize automatically to Ernos core types (`Number`/`Whole`/`Integer` → `Int`, `Decimal`/`Real` → `Float`, `Text`/`String` → `Str`, `Flag`/`Boolean`/`Truth` → `Bool`, `List [of T]` → `List`, `Map`/`Table`/`Dictionary` → `Int`):
+English type aliases normalize automatically to Ernos core types (`Number`/`Whole`/`Integer` → `Int`, `Decimal`/`Real` → `Float`, `Text`/`String` → `Str`, `Flag`/`Boolean`/`Truth` → `Bool`, `List [of T]` → `List<T>`, `Map`/`Table`/`Dictionary` → `Map`, `any <Trait>`/`dyn <Trait>` → trait object):
 
 ```ernos
 A Pastry has a name as Text, a price as Number, and a stock as Number.
@@ -749,19 +749,24 @@ Total to first_ratio with xs as List of Int returning Int:
     Return 100 / h.                   # proven non-zero -> ep_div_nonzero
 ```
 
-### Verification Guarantees & Error Codes (`E0050`–`E0058`)
+### Verification Guarantees & Error Codes (`E0037`, `E0050`–`E0059`)
+- **`E0037`**: Exclusive `mut borrow` aliasing violation or attempt to mutate through an immutable `borrow` reference (enforced by NLL borrow checker in both `ernos` and `epc`).
 - **`E0050`**: Unresolved typed hole (reports inferred `expected_type`, in-scope `locals`, and active `contracts` in `--diag-format=json`).
 - **`E0051` / `E0052` / `E0053`**: Statically violated `requires`, `ensures`/`assert`, or inductive loop `invariant` (hard compile-time errors even without `--verify`).
 - **`E0054`**: Unproven obligation in strict `--verify` mode (without `--verify`, unproven checks fall back to runtime `ep_contract_fail`).
 - **`E0055`**: Missing or non-decreasing `decreases` measure on a loop or direct/mutually recursive Tarjan SCC cycle in a `total` function.
-- **`E0056`**: Totality or ghost-separation violation (hole, unproven `/`/`%` divisor, calling non-total fn, untrusted FFI, impure builtin, or calling a `ghost`/`lemma` function from runtime code).
-- **`E0058`**: Zero-GC linear/affine ownership violation (use-after-move under `--no-gc` / `Without GC.`).
+- **`E0056`**: Totality, ghost-separation, or `--no-axioms` violation (hole, unproven `/`/`%` divisor, calling non-total fn, untrusted FFI, impure builtin, calling a `ghost`/`lemma` function from runtime code, or body-less lemma / `trusted external` axiom under `--no-axioms`).
+- **`E0057`**: Signed 64-bit integer overflow (`--check-overflow`) statically refuted or unproven under `--verify --check-overflow` (falls back to `ep_checked_add`/`sub`/`mul` in C or `adds`/`subs`/`smulh`+`brk #3` / `jno`+`ud2` in native assembly when unproven).
+- **`E0058`**: Zero-GC linear/affine ownership violation (use-after-move, double-move, returning local borrow, or async/spawn/channel under `--no-gc` / `Without GC.`).
+- **`E0059`**: Zero-GC static leak-freedom violation (discarded fresh heap allocation or temporary heap allocation passed directly to a non-consuming builtin under `--no-gc` / `Without GC.`).
 
-### Proof Kernel, MIR Validation & Formal Machine-Code Validation
-- **`--check-proofs` / `--emit-proofs`**: Independently audits every emitted `ProofCertificate` through the small `ErnosTT` kernel (`src/proof_kernel.rs`, Fourier-Motzkin + Farkas multipliers + GCD cuts).
-- **`--emit-mir-opt`**: Runs proof-carrying MIR optimizations (ghost erasure, proven check elision, const folding, DCE) and validates every transformation.
-- **`--emit-smt` / `--smt=auto|z3|cvc5|off`**: Exports SMT-LIB2 verification conditions and optionally bridges to external solvers.
-- **`--native --verify --verify-native`**: Formally validates emitted ARM64 (AAPCS64) and x86-64 (System V) assembly via `MachineModel` (`src/machine_model.rs`).
+### Proof Kernel, MIR Validation, Overflow Auditing & Full-CFG Machine-Code Validation (Both `ernos` & `epc`)
+- **`--check-proofs` / `--emit-proofs`**: Independently audits every emitted `ProofCertificate` through the small `ErnosTT` kernel (`src/proof_kernel.rs` and `ep_proof_kernel.ep` — LIA Fourier-Motzkin + Farkas + GCD cuts, NIA squares/signs/monotonicity, exact `i128` overflow bounds, structural enum induction, mutable list framing, finite IEEE-754 float intervals).
+- **`--check-overflow` / `--no-axioms`**: Enforces signed 64-bit overflow safety (`E0057` + proven check elision) and zero-axiom proof auditing (`E0056`).
+- **`--emit-mir-opt`**: Runs proof-carrying MIR optimizations (ghost erasure, proven check elision, const folding, DCE) and validates every transformation in both `ernos` and `epc`.
+- **`--emit-smt` / `--smt=auto|z3|cvc5|off`**: Exports SMT-LIB2 verification conditions and optionally bridges to external solvers in both `ernos` and `epc`.
+- **`--native --verify --verify-native`**: Formally validates emitted ARM64 (AAPCS64) and x86-64 (System V) assembly (including structs, enums, floats, native bounds/overflow elision, and full-CFG multi-path stack balance) via `MachineModel` in both `ernos` and `epc`.
+- **`--lsp` / `lsp`**: Starts the zero-dependency JSON-RPC 2.0 Language Server in either `ernos lsp` or self-hosted `epc --lsp`.
 
 ---
 

@@ -775,6 +775,13 @@ impl<'a> ProseEmitter<'a> {
         self.out.push(' ');
         self.out.push_str(&td.name);
         self.out.push_str(":\n");
+        for at in &td.associated_types {
+            self.out.push_str("    ");
+            self.out.push_str(e.assoc_type);
+            self.out.push(' ');
+            self.out.push_str(at);
+            self.out.push('\n');
+        }
         for (mname, params, ret_type) in &td.method_signatures {
             self.out.push_str("    ");
             self.out.push_str(e.define);
@@ -813,6 +820,17 @@ impl<'a> ProseEmitter<'a> {
         self.out.push(' ');
         self.out.push_str(&ti.for_type);
         self.out.push_str(":\n");
+        for (at, ty) in &ti.associated_types {
+            self.out.push_str("    ");
+            self.out.push_str(e.assoc_type);
+            self.out.push(' ');
+            self.out.push_str(at);
+            self.out.push(' ');
+            self.out.push_str(e.is);
+            self.out.push(' ');
+            self.out.push_str(&self.fmt_type(ty));
+            self.out.push('\n');
+        }
         let prev_in_method = self.in_method;
         self.in_method = true;
         for m in &ti.methods {
@@ -829,7 +847,10 @@ impl<'a> ProseEmitter<'a> {
                     .iter()
                     .map(|(pname, is_borrow, pty)| {
                         let mut s = String::new();
-                        if *is_borrow {
+                        if m.mut_borrow_params.contains(pname) {
+                            s.push_str(e.mut_borrow);
+                            s.push(' ');
+                        } else if *is_borrow {
                             s.push_str(e.borrow);
                             s.push(' ');
                         }
@@ -883,7 +904,7 @@ impl<'a> ProseEmitter<'a> {
             self.out.push(' ');
         }
         self.out.push_str(&md.struct_name);
-        self.emit_prose_params(&md.params);
+        self.emit_prose_params_mut(&md.params, &md.mut_borrow_params);
         if let Some(rt) = &md.return_type {
             self.out.push(' ');
             self.out.push_str(e.returning);
@@ -946,7 +967,10 @@ impl<'a> ProseEmitter<'a> {
                     .iter()
                     .map(|(pname, is_borrow, pty)| {
                         let mut s = String::new();
-                        if *is_borrow {
+                        if f.mut_borrow_params.contains(pname) {
+                            s.push_str(e.mut_borrow);
+                            s.push(' ');
+                        } else if *is_borrow {
                             s.push_str(e.borrow);
                             s.push(' ');
                         }
@@ -1020,7 +1044,7 @@ impl<'a> ProseEmitter<'a> {
                 self.out.push('>');
             }
         }
-        self.emit_prose_params(&f.params);
+        self.emit_prose_params_mut(&f.params, &f.mut_borrow_params);
         if let Some(rt) = &f.return_type {
             self.out.push(' ');
             self.out.push_str(e.returning);
@@ -1034,7 +1058,7 @@ impl<'a> ProseEmitter<'a> {
         self.untyped_params = prev_untyped;
     }
 
-    fn emit_prose_params(&mut self, params: &[(String, bool, Option<TypeAnnotation>)]) {
+    fn emit_prose_params_mut(&mut self, params: &[(String, bool, Option<TypeAnnotation>)], mut_borrows: &[String]) {
         if params.is_empty() {
             return;
         }
@@ -1046,7 +1070,10 @@ impl<'a> ProseEmitter<'a> {
             .iter()
             .map(|(pname, is_borrow, ptype)| {
                 let mut s = String::new();
-                if *is_borrow {
+                if mut_borrows.iter().any(|m| m == pname) {
+                    s.push_str(e.mut_borrow);
+                    s.push(' ');
+                } else if *is_borrow {
                     s.push_str(e.borrow);
                     s.push(' ');
                 }
@@ -2041,6 +2068,10 @@ impl<'a> ProseEmitter<'a> {
                 let i = self.fmt_expr(inner, Prec::Call, ExprCtx::normal());
                 (format!("{} {}", e.borrow, i), Prec::Lowest)
             }
+            ExprNode::MutBorrow(inner) => {
+                let i = self.fmt_expr(inner, Prec::Call, ExprCtx::normal());
+                (format!("{} {}", e.mut_borrow, i), Prec::Lowest)
+            }
             ExprNode::Await(inner) => {
                 let i = self.fmt_expr(inner, Prec::Call, ExprCtx::normal());
                 (format!("{} {}", e.r#await, i), Prec::Lowest)
@@ -2505,6 +2536,7 @@ fn fmt_prose_type_lang(ty: &TypeAnnotation, e: &EmitProfile) -> String {
             let a: Vec<String> = args.iter().map(|t| fmt_prose_type_lang(t, e)).collect();
             format!("{} {} {}", name, e.of, a.join(&format!(" {} ", e.and)))
         }
+        TypeAnnotation::TraitObj(name) => format!("{} {}", e.any_trait, name),
     }
 }
 
@@ -2532,6 +2564,7 @@ fn fmt_classic_type(ty: &TypeAnnotation) -> String {
             let a: Vec<String> = args.iter().map(fmt_classic_type).collect();
             format!("{} of {}", name, a.join(" and "))
         }
+        TypeAnnotation::TraitObj(name) => format!("any {}", name),
     }
 }
 
@@ -2752,7 +2785,7 @@ fn expr_contains_and_or_comma(expr: &Expr) -> bool {
         | ExprNode::Closure(_, _) => true,
         ExprNode::Binary(l, _, r) => expr_contains_and_or_comma(l) || expr_contains_and_or_comma(r),
         ExprNode::Comparison(l, _, r) => expr_contains_and_or_comma(l) || expr_contains_and_or_comma(r),
-        ExprNode::UnaryNot(e) | ExprNode::UnaryNeg(e) | ExprNode::Borrow(e) | ExprNode::Await(e) | ExprNode::TryExpr(e) | ExprNode::Receive(e) => {
+        ExprNode::UnaryNot(e) | ExprNode::UnaryNeg(e) | ExprNode::Borrow(e) | ExprNode::MutBorrow(e) | ExprNode::Await(e) | ExprNode::TryExpr(e) | ExprNode::Receive(e) => {
             expr_contains_and_or_comma(e)
         }
         _ => false,
@@ -2785,6 +2818,7 @@ fn expr_contains_call(expr: &Expr, target: &str) -> bool {
         | ExprNode::UnaryNeg(e)
         | ExprNode::Receive(e)
         | ExprNode::Borrow(e)
+        | ExprNode::MutBorrow(e)
         | ExprNode::Await(e)
         | ExprNode::TryExpr(e)
         | ExprNode::FieldAccess(e, _) => expr_contains_call(e, target),

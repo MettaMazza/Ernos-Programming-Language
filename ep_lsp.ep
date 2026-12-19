@@ -1,0 +1,189 @@
+# ErnosPlain Self-Hosted Language Server Protocol (LSP) Module
+# Implements JSON-RPC 2.0 over stdio using exact Content-Length framing (`read_key` + `screen_write`).
+
+define lsp_send_json with payload:
+    set body to string_concat(payload and "")
+    set blen to byte_length(body)
+    set hdr to string_concat("Content-Length: " and string_concat(int_to_string(blen) and "\r\n\r\n"))
+    set ok1 to screen_write(hdr)
+    set ok2 to screen_write(body)
+    return 0
+
+define lsp_read_line_raw:
+    set bytes to create_list()
+    set loop to 1
+    set got_any to 0
+    repeat while loop == 1:
+        set ch to read_key()
+        if ch < 0:
+            set loop to 0
+        else:
+            set got_any to 1
+            if ch == 10: # '\n'
+                set loop to 0
+            else:
+                if ch != 13: # skip '\r'
+                    set ok to append_list(bytes and ch)
+    if got_any == 0:
+        return "__EOF__"
+    return string_from_list(bytes)
+
+define lsp_read_exact with n:
+    set bytes to create_list()
+    set i to 0
+    repeat while i < n:
+        set ch to read_key()
+        if ch < 0:
+            return ""
+        set ok to append_list(bytes and ch)
+        set i to i + 1
+    return string_from_list(bytes)
+
+define lsp_parse_content_length with line:
+    set s to string_concat(line and "")
+    set lw to string_lower(s)
+    if string_contains(lw and "content-length:") == 0:
+        return 0 - 1
+    set colon to string_index_of(s and ":")
+    if colon < 0:
+        return 0 - 1
+    set rest to string_trim(substring(s and colon + 1 and string_length(s) - colon - 1))
+    return string_to_int(rest)
+
+define lsp_read_message:
+    set clen to 0 - 1
+    set hloop to 1
+    repeat while hloop == 1:
+        set line to lsp_read_line_raw()
+        if line equals "__EOF__":
+            return "__EOF__"
+        if string_length(line) == 0:
+            if clen >= 0:
+                set hloop to 0
+        else:
+            set parsed to lsp_parse_content_length(line)
+            if parsed >= 0:
+                set clen to parsed
+    if clen <= 0:
+        return ""
+    return lsp_read_exact(clen)
+
+# Extract a JSON string field value for `"<key>"` (with basic JSON unescaping)
+define lsp_json_get_str with json and key:
+    set s to string_concat(json and "")
+    set pat to string_concat("\"" and string_concat(key and "\""))
+    set pos to string_index_of(s and pat)
+    if pos < 0:
+        return ""
+    set n to string_length(s)
+    set i to pos + string_length(pat)
+    # Skip whitespace and ':'
+    repeat while i < n && (get_character(s and i) == 32 || get_character(s and i) == 9 || get_character(s and i) == 58 || get_character(s and i) == 10 || get_character(s and i) == 13):
+        set i to i + 1
+    if i >= n || get_character(s and i) != 34: # '"'
+        return ""
+    set i to i + 1
+    set out to create_list()
+    set sloop to 1
+    repeat while i < n && sloop == 1:
+        set ch to get_character(s and i)
+        if ch == 92 && i + 1 < n: # '\\'
+            set nx to get_character(s and i + 1)
+            if nx == 110: # 'n'
+                set ok to append_list(out and 10)
+            else:
+                if nx == 114: # 'r'
+                    set ok to append_list(out and 13)
+                else:
+                    if nx == 116: # 't'
+                        set ok to append_list(out and 9)
+                    else:
+                        set ok to append_list(out and nx)
+            set i to i + 2
+        else:
+            if ch == 34:
+                set sloop to 0
+            else:
+                set ok to append_list(out and ch)
+                set i to i + 1
+    return string_from_list(out)
+
+# Extract raw JSON `id` token (integer or quoted string)
+define lsp_json_get_id with json:
+    set s to string_concat(json and "")
+    set pos to string_index_of(s and "\"id\"")
+    if pos < 0:
+        return "null"
+    set n to string_length(s)
+    set i to pos + 4
+    repeat while i < n && (get_character(s and i) == 32 || get_character(s and i) == 9 || get_character(s and i) == 58):
+        set i to i + 1
+    if i >= n:
+        return "null"
+    if get_character(s and i) == 34: # quoted id
+        set j to i + 1
+        repeat while j < n && get_character(s and j) != 34:
+            set j to j + 1
+        return substring(s and i and j - i + 1)
+    set start to i
+    repeat while i < n && get_character(s and i) >= 48 && get_character(s and i) <= 57:
+        set i to i + 1
+    if i > start:
+        return substring(s and start and i - start)
+    return "null"
+
+define lsp_publish_diagnostics with uri and text:
+    set norm to i18n_normalize_source(text and "")
+    set toks to tokenize_source(norm)
+    set diag_json to ""
+    if toks == 0:
+        set diag_json to "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"source\":\"epc\",\"message\":\"Lexing error (unterminated string or invalid token)\"}"
+    else:
+        set st to create_parser_state(toks)
+        set prog to parse_program(st)
+        if get_parser_error(st) == 1:
+            set diag_json to "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"source\":\"epc\",\"message\":\"Syntax/parse error in document\"}"
+    set msg to string_concat("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"" and string_concat(cv_json_escape(uri) and string_concat("\",\"diagnostics\":[" and string_concat(diag_json and "]}}"))))
+    return lsp_send_json(msg)
+
+define run_epc_lsp:
+    set docs to create_map()
+    set running to 1
+    repeat while running == 1:
+        set raw to lsp_read_message()
+        if raw equals "__EOF__":
+            set running to 0
+        else:
+            if string_length(raw) > 0:
+                set method to lsp_json_get_str(raw and "method")
+                set req_id to lsp_json_get_id(raw)
+                if method equals "initialize":
+                    set resp to string_concat("{\"jsonrpc\":\"2.0\",\"id\":" and string_concat(req_id and ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\" \",\".\"]}},\"serverInfo\":{\"name\":\"ernosplain-epc-lsp\",\"version\":\"2.0.0\"}}}"))
+                    set ok to lsp_send_json(resp)
+                else:
+                    if method equals "shutdown":
+                        set resp2 to string_concat("{\"jsonrpc\":\"2.0\",\"id\":" and string_concat(req_id and ",\"result\":null}"))
+                        set ok to lsp_send_json(resp2)
+                    else:
+                        if method equals "exit":
+                            set running to 0
+                        else:
+                            if method equals "textDocument/didOpen" || method equals "textDocument/didChange":
+                                set uri to lsp_json_get_str(raw and "uri")
+                                set text to lsp_json_get_str(raw and "text")
+                                if string_length(uri) > 0:
+                                    set okm to map_insert(docs and uri and text)
+                                    set okp to lsp_publish_diagnostics(uri and text)
+                            else:
+                                if method equals "textDocument/hover":
+                                    set hresp to string_concat("{\"jsonrpc\":\"2.0\",\"id\":" and string_concat(req_id and ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"**ErnosPlain (epc self-hosted LSP)**\\n\\nSupports contracts (`requires`, `ensures`, `invariant`, `decreases`), zero-GC ownership (`Without GC.`, `nogc`), exclusive borrows (`mut borrow`), dynamic trait objects (`any <Trait>`), and 10 natural languages.\"}}}"))
+                                    set ok to lsp_send_json(hresp)
+                                else:
+                                    if method equals "textDocument/completion":
+                                        set cresp to string_concat("{\"jsonrpc\":\"2.0\",\"id\":" and string_concat(req_id and ",\"result\":[{\"label\":\"mut borrow\",\"kind\":14},{\"label\":\"any \",\"kind\":14},{\"label\":\"type \",\"kind\":14},{\"label\":\"requires \",\"kind\":14},{\"label\":\"ensures \",\"kind\":14},{\"label\":\"invariant \",\"kind\":14},{\"label\":\"decreases \",\"kind\":14},{\"label\":\"Without GC.\",\"kind\":14}]}"))
+                                        set ok to lsp_send_json(cresp)
+                                    else:
+                                        if not (req_id equals "null") && string_length(method) > 0:
+                                            set nresp to string_concat("{\"jsonrpc\":\"2.0\",\"id\":" and string_concat(req_id and ",\"result\":null}"))
+                                            set ok to lsp_send_json(nresp)
+    return 0

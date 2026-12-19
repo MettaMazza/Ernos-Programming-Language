@@ -162,6 +162,7 @@ fn rewrite_expr_privates(
         ast::ExprNode::UnaryNot(e)
         | ast::ExprNode::UnaryNeg(e)
         | ast::ExprNode::Borrow(e)
+        | ast::ExprNode::MutBorrow(e)
         | ast::ExprNode::Receive(e)
         | ast::ExprNode::FieldAccess(e, _)
         | ast::ExprNode::TryExpr(e)
@@ -454,6 +455,7 @@ fn check_private_visibility_expr(
         ast::ExprNode::UnaryNot(e)
         | ast::ExprNode::UnaryNeg(e)
         | ast::ExprNode::Borrow(e)
+        | ast::ExprNode::MutBorrow(e)
         | ast::ExprNode::Receive(e)
         | ast::ExprNode::FieldAccess(e, _)
         | ast::ExprNode::TryExpr(e)
@@ -811,6 +813,7 @@ fn format_type_annotation(ta: &ast::TypeAnnotation) -> String {
                 format!("{} of {}", name, params_str.join(" and "))
             }
         }
+        ast::TypeAnnotation::TraitObj(name) => format!("any {}", name),
     }
 }
 
@@ -1593,12 +1596,16 @@ fn main() {
         let emit_proofs = args.iter().any(|a| a == "--emit-proofs");
         let check_proofs = args.iter().any(|a| a == "--check-proofs");
         let emit_smt = args.iter().any(|a| a == "--emit-smt");
+        let check_overflow = args.iter().any(|a| a == "--check-overflow");
+        let no_axioms = args.iter().any(|a| a == "--no-axioms");
         let smt_mode = parse_smt_mode(&args);
         let show_verify_report = args.iter().any(|a| a == "--verify-report");
         let no_verify_cache = args.iter().any(|a| a == "--no-verify-cache")
             || emit_proofs
             || check_proofs
-            || emit_smt;
+            || emit_smt
+            || check_overflow
+            || no_axioms;
         let json_diags = is_json_diag_mode(&args);
 
         let mut all_functions = Vec::new();
@@ -1669,7 +1676,8 @@ fn main() {
                     .filter(|p| !p.as_os_str().is_empty())
                     .unwrap_or_else(|| Path::new("."));
                 let verifier = verifier::ContractVerifier::new(&program, strict_verify, cache_base, !no_verify_cache)
-                    .with_options(smt_mode, emit_smt, emit_proofs || check_proofs);
+                    .with_options(smt_mode, emit_smt, emit_proofs || check_proofs)
+                    .with_strict_options(check_overflow, no_axioms);
                 let verify_res = verifier.verify_program(&program, &mir_mod);
 
                 let mut safety_codegen = codegen::Codegen::new();
@@ -1849,6 +1857,9 @@ fn main() {
                     let mut arm_cg = native_codegen::NativeCodegen::new(std::env::consts::OS == "macos");
                     arm_cg.proven_div_spans = verify_res.proven_div_spans.clone();
                     arm_cg.proven_contract_spans = verify_res.proven_contract_spans.clone();
+                    arm_cg.proven_bounds_spans = verify_res.proven_bounds_spans.clone();
+                    arm_cg.proven_overflow_spans = verify_res.proven_overflow_spans.clone();
+                    arm_cg.check_overflow = check_overflow;
                     let arm_asm = match arm_cg.generate(&program) {
                         Ok(a) => a,
                         Err(e) => {
@@ -1871,6 +1882,9 @@ fn main() {
                     let mut x86_cg = x86_64_codegen::X86_64Codegen::new(std::env::consts::OS == "macos");
                     x86_cg.proven_div_spans = verify_res.proven_div_spans.clone();
                     x86_cg.proven_contract_spans = verify_res.proven_contract_spans.clone();
+                    x86_cg.proven_bounds_spans = verify_res.proven_bounds_spans.clone();
+                    x86_cg.proven_overflow_spans = verify_res.proven_overflow_spans.clone();
+                    x86_cg.check_overflow = check_overflow;
                     let x86_asm = match x86_cg.generate(&program) {
                         Ok(a) => a,
                         Err(e) => {
@@ -1891,10 +1905,14 @@ fn main() {
                         std::process::exit(1);
                     }
                     println!(
-                        "\x1b[1;32m✓\x1b[0m MachineModel verified ARM64 ({} insts, {} equiv vectors) & x86-64 ({} insts, {} equiv vectors)",
+                        "\x1b[1;32m✓\x1b[0m MachineModel verified ARM64 ({} insts, {} CFG blocks, {} bounds/ovf elisions, {} equiv vectors) & x86-64 ({} insts, {} CFG blocks, {} bounds/ovf elisions, {} equiv vectors)",
                         arm_rep.instructions_checked,
+                        arm_rep.cfg_blocks_verified,
+                        arm_rep.proven_bounds_elisions_verified + arm_rep.proven_overflow_elisions_verified,
                         arm_rep.equivalence_vectors_passed,
                         x86_rep.instructions_checked,
+                        x86_rep.cfg_blocks_verified,
+                        x86_rep.proven_bounds_elisions_verified + x86_rep.proven_overflow_elisions_verified,
                         x86_rep.equivalence_vectors_passed,
                     );
                 }
@@ -1976,12 +1994,16 @@ fn main() {
     let emit_proofs = args.iter().any(|a| a == "--emit-proofs");
     let check_proofs = args.iter().any(|a| a == "--check-proofs");
     let emit_smt = args.iter().any(|a| a == "--emit-smt");
+    let check_overflow = args.iter().any(|a| a == "--check-overflow");
+    let no_axioms = args.iter().any(|a| a == "--no-axioms");
     let smt_mode = parse_smt_mode(&args);
     let show_verify_report = args.iter().any(|a| a == "--verify-report");
     let no_verify_cache = args.iter().any(|a| a == "--no-verify-cache")
         || emit_proofs
         || check_proofs
-        || emit_smt;
+        || emit_smt
+        || check_overflow
+        || no_axioms;
     let json_diags = is_json_diag_mode(&args);
 
     if !json_diags && !emit_mir && !emit_mir_opt {
@@ -2074,6 +2096,7 @@ fn main() {
         "--verify", "--emit-mir", "--emit-mir-opt", "--emit-proofs", "--check-proofs",
         "--emit-smt", "--smt", "--smt=off", "--smt=auto", "--smt=z3", "--smt=cvc5",
         "--verify-native", "--no-gc", "--verify-report", "--no-verify-cache",
+        "--check-overflow", "--no-axioms",
         "--diag-format", "--diag-format=json", "--diag-format=human",
     ];
     let start_idx = if is_test_mode { 3 } else { 2 }; // skip binary name + source/test arg
@@ -2119,7 +2142,8 @@ fn main() {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let verifier = verifier::ContractVerifier::new(&program, strict_verify, cache_base, !no_verify_cache)
-        .with_options(smt_mode, emit_smt, emit_proofs || check_proofs);
+        .with_options(smt_mode, emit_smt, emit_proofs || check_proofs)
+        .with_strict_options(check_overflow, no_axioms);
     let verify_res = verifier.verify_program(&program, &mir_mod);
 
     let mut safety_codegen = codegen::Codegen::new();
@@ -2308,12 +2332,18 @@ fn main() {
             let mut ncg = x86_64_codegen::X86_64Codegen::new(os == "macos");
             ncg.proven_div_spans = verify_res.proven_div_spans.clone();
             ncg.proven_contract_spans = verify_res.proven_contract_spans.clone();
+            ncg.proven_bounds_spans = verify_res.proven_bounds_spans.clone();
+            ncg.proven_overflow_spans = verify_res.proven_overflow_spans.clone();
+            ncg.check_overflow = check_overflow;
             (ncg.generate(&program), true)
         } else {
             println!("[2/3] Generating Native ARM64 Assembly...");
             let mut ncg = native_codegen::NativeCodegen::new(os == "macos");
             ncg.proven_div_spans = verify_res.proven_div_spans.clone();
             ncg.proven_contract_spans = verify_res.proven_contract_spans.clone();
+            ncg.proven_bounds_spans = verify_res.proven_bounds_spans.clone();
+            ncg.proven_overflow_spans = verify_res.proven_overflow_spans.clone();
+            ncg.check_overflow = check_overflow;
             (ncg.generate(&program), false)
         };
 
@@ -2340,12 +2370,15 @@ fn main() {
                 std::process::exit(1);
             }
             println!(
-                "  \x1b[1;32m✓\x1b[0m MachineModel verified {}: {} fn(s), {} insts, {} div guard(s), {} proven div elision(s), {} equiv vector(s)",
+                "  \x1b[1;32m✓\x1b[0m MachineModel verified {}: {} fn(s), {} insts, {} CFG block(s), {} div guard(s), {} proven div / {} bounds / {} ovf elision(s), {} equiv vector(s)",
                 rep.arch,
                 rep.functions_verified,
                 rep.instructions_checked,
+                rep.cfg_blocks_verified,
                 rep.div_guards_verified,
                 rep.proven_div_elisions_verified,
+                rep.proven_bounds_elisions_verified,
+                rep.proven_overflow_elisions_verified,
                 rep.equivalence_vectors_passed,
             );
         }
@@ -2552,6 +2585,8 @@ fn main() {
         codegen.proven_bounds_spans = verify_res.proven_bounds_spans.clone();
         codegen.proven_contract_spans = verify_res.proven_contract_spans.clone();
         codegen.proven_div_spans = verify_res.proven_div_spans.clone();
+        codegen.proven_overflow_spans = verify_res.proven_overflow_spans.clone();
+        codegen.check_overflow = check_overflow;
         codegen.nogc_mode = nogc_mode;
         codegen.check_nogc_leaks = nogc_mode;
         codegen.drop_plans = ownership_rep.plans.clone();
@@ -3049,7 +3084,7 @@ fn print_holes_human(file: &str, root_lines: &[&str], holes: &[type_check::HoleI
 
 fn print_verify_report(res: &verifier::VerificationResult) {
     eprintln!(
-        "\x1b[1;36m  verify:\x1b[0m {} fn(s) verified ({} cache hit(s)), {} obligation(s) proven statically ({} kernel-checked certs), {} runtime-checked, {} bounds check(s) elided, {} div check(s) elided",
+        "\x1b[1;36m  verify:\x1b[0m {} fn(s) verified ({} cache hit(s)), {} obligation(s) proven statically ({} kernel-checked certs), {} runtime-checked, {} bounds elided, {} div elided, {} overflow elided, {} axiom(s)",
         res.functions_verified,
         res.cache_hits,
         res.obligations_proven,
@@ -3057,6 +3092,8 @@ fn print_verify_report(res: &verifier::VerificationResult) {
         res.obligations_runtime_checked,
         res.proven_bounds_spans.len(),
         res.proven_div_spans.len(),
+        res.proven_overflow_spans.len(),
+        res.axioms_used.len(),
     );
 }
 
@@ -3765,6 +3802,7 @@ fn type_ann_eq(a: &ast::TypeAnnotation, b: &ast::TypeAnnotation) -> bool {
         (Int, Int) | (Float, Float) | (Bool, Bool) | (List, List) => true,
         (Str | DynStr, Str | DynStr) => true,
         (UserDefined(x), UserDefined(y)) => x == y,
+        (TraitObj(x), TraitObj(y)) => x == y,
         (Generic(n1, a1), Generic(n2, a2)) => {
             n1 == n2 && a1.len() == a2.len() && a1.iter().zip(a2.iter()).all(|(x, y)| type_ann_eq(x, y))
         }
@@ -4029,6 +4067,7 @@ fn check_expr_eq(ctx: &str, a: &ast::Expr, b: &ast::Expr) -> Result<(), String> 
         }
         (Receive(x), Receive(y))
         | (Borrow(x), Borrow(y))
+        | (MutBorrow(x), MutBorrow(y))
         | (UnaryNot(x), UnaryNot(y))
         | (UnaryNeg(x), UnaryNeg(y))
         | (TryExpr(x), TryExpr(y))

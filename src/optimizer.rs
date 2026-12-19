@@ -114,7 +114,7 @@ fn has_side_effects(expr: &ExprNode) -> bool {
         ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
             has_side_effects(&l.node) || has_side_effects(&r.node)
         }
-        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) => has_side_effects(&inner.node),
+        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) => has_side_effects(&inner.node),
         // FieldAccess reads mutable heap memory (can change across FieldSet or calls)
         ExprNode::FieldAccess(_, _) => true,
         // Channel allocates a new channel; calls/allocations/closures have side effects
@@ -136,7 +136,7 @@ fn count_var_uses_expr(expr: &ExprNode, var_name: &str) -> usize {
         ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
             count_var_uses_expr(&l.node, var_name) + count_var_uses_expr(&r.node, var_name)
         }
-        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner)
+        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner)
         | ExprNode::FieldAccess(inner, _) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
             count_var_uses_expr(&inner.node, var_name)
         }
@@ -165,7 +165,7 @@ fn expr_contains_closure(expr: &ExprNode) -> bool {
         ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
             expr_contains_closure(&l.node) || expr_contains_closure(&r.node)
         }
-        ExprNode::UnaryNot(i) | ExprNode::UnaryNeg(i) | ExprNode::Borrow(i)
+        ExprNode::UnaryNot(i) | ExprNode::UnaryNeg(i) | ExprNode::Borrow(i) | ExprNode::MutBorrow(i)
         | ExprNode::FieldAccess(i, _) | ExprNode::TryExpr(i) | ExprNode::Await(i) | ExprNode::Receive(i) => {
             expr_contains_closure(&i.node)
         }
@@ -228,7 +228,7 @@ fn reads_var(expr: &ExprNode, var_name: &str) -> bool {
         ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
             reads_var(&l.node, var_name) || reads_var(&r.node, var_name)
         }
-        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) 
+        ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) 
         | ExprNode::FieldAccess(inner, _) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
             reads_var(&inner.node, var_name)
         }
@@ -460,7 +460,7 @@ impl Optimizer {
             ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
                 self.expr_calls_func(name, l) || self.expr_calls_func(name, r)
             }
-            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) 
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) 
             | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
                 self.expr_calls_func(name, inner)
             }
@@ -693,7 +693,7 @@ impl Optimizer {
                 self.inline_in_expr(l);
                 self.inline_in_expr(r);
             }
-            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) 
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) 
             | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
                 self.inline_in_expr(inner);
             }
@@ -794,7 +794,7 @@ impl Optimizer {
                 self.substitute_expr(l, subst);
                 self.substitute_expr(r, subst);
             }
-            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) 
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) 
             | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
                 self.substitute_expr(inner, subst);
             }
@@ -1255,7 +1255,7 @@ impl Optimizer {
                 self.substitute_var_in_expr(l, var_name, value);
                 self.substitute_var_in_expr(r, var_name, value);
             }
-            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) 
+            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) 
             | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
                 self.substitute_var_in_expr(inner, var_name, value);
             }
@@ -1596,7 +1596,7 @@ impl Optimizer {
                     self.fold_expr(a);
                 }
             }
-            ExprNode::Borrow(inner) | ExprNode::Receive(inner) | 
+            ExprNode::Borrow(inner) | ExprNode::MutBorrow(inner) | ExprNode::Receive(inner) | 
             ExprNode::TryExpr(inner) | ExprNode::Await(inner) => {
                 self.fold_expr(inner);
             }

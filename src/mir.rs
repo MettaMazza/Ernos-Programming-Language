@@ -353,6 +353,7 @@ fn collect_vars_expr(expr: &Expr, out: &mut HashSet<String>) {
         | ExprNode::UnaryNot(o)
         | ExprNode::UnaryNeg(o)
         | ExprNode::Borrow(o)
+        | ExprNode::MutBorrow(o)
         | ExprNode::Receive(o)
         | ExprNode::TryExpr(o)
         | ExprNode::Await(o)
@@ -454,6 +455,7 @@ impl CfgBuilder {
             ExprNode::UnaryNot(i)
             | ExprNode::UnaryNeg(i)
             | ExprNode::Borrow(i)
+            | ExprNode::MutBorrow(i)
             | ExprNode::Receive(i)
             | ExprNode::FieldAccess(i, _)
             | ExprNode::TryExpr(i)
@@ -676,6 +678,7 @@ fn lower_method(md: &MethodDef) -> MirFunction {
         name: format!("{}_{}", md.struct_name, md.name),
         type_params: Vec::new(),
         params,
+        mut_borrow_params: md.mut_borrow_params.clone(),
         return_type: md.return_type.clone(),
         body: md.body.clone(),
         is_async: false,
@@ -726,6 +729,7 @@ pub fn fmt_expr(expr: &Expr) -> String {
         ExprNode::UnaryNot(i) => format!("!({})", fmt_expr(i)),
         ExprNode::UnaryNeg(i) => format!("-({})", fmt_expr(i)),
         ExprNode::Borrow(i) => format!("borrow {}", fmt_expr(i)),
+        ExprNode::MutBorrow(i) => format!("mut borrow {}", fmt_expr(i)),
         ExprNode::Receive(i) => format!("recv({})", fmt_expr(i)),
         ExprNode::Await(i) => format!("await({})", fmt_expr(i)),
         ExprNode::TryExpr(i) => format!("try({})", fmt_expr(i)),

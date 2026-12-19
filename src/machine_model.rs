@@ -1,22 +1,27 @@
-/// Formal Operational Semantics & Assembly Translation Validator for ARM64 & x86-64
+/// Formal Operational Semantics, Full-CFG Validator & Assembly Translation Validator for ARM64 & x86-64
 ///
 /// Mirrors Rattle's verified native machine backend (ARM64 + x86-64):
 ///   - Parses emitted assembly text directly from `NativeCodegen` (AArch64 / AAPCS64)
-///     and `X86_64Codegen` (System V x86-64 Intel syntax) into structured instructions.
+///     and `X86_64Codegen` (System V x86-64 Intel syntax) into structured instructions,
+///     covering integers, IEEE-754 floats, structs, enums, lists, maps, branches, loops,
+///     calls, proven bounds-check elision, and `--check-overflow` hardware traps.
 ///   - Independently audits EVERY emitted function without trusting the code generator:
 ///       1. **Ghost Erasure**: verifies no `ghost`/`lemma` function appears in emitted code.
-///       2. **Div-Zero Safety**: verifies every `sdiv` / `idiv` is either preceded by an
-///          explicit nonzero trap guard (`cbnz -> brk` / `cmp 0; jne -> ud2`) OR backed
-///          by a matching `verify_res.proven_div_spans` proof span.
-///       3. **ABI & Stack-Frame Safety**: executes the formal 64-bit machine operational
-///          semantics and asserts exact `sp`/`rsp` balance on `ret`, 16-byte stack
-///          alignment at every `bl`/`call`, callee-saved register preservation (`x29`/`x30`
-///          on ARM64, `rbp`/`rbx`/`r12..r15` on x86-64), and zero trap/UB states.
-///       4. **End-to-End Semantic Equivalence vs Verified MIR**: checks bit-for-bit equality
-///          between final return register (`x0`/`rax`) and `mir_opt::simulate_mir_int` across
-///          valid concrete input vectors satisfying each function's `requires` contracts!
+///       2. **Div-Zero Safety**: verifies every `sdiv`/`idiv` is either preceded by an
+///          explicit nonzero trap guard OR backed by `verify_res.proven_div_spans`.
+///       3. **Bounds-Elision Safety**: verifies every indexed list memory access
+///          (`[base, idx, lsl #3]` / `[base + idx*8]`) is backed by `verify_res.proven_bounds_spans`.
+///       4. **Overflow-Elision Safety**: verifies every `proven-no-overflow` claim is backed
+///          by `verify_res.proven_overflow_spans` and audits hardware overflow traps.
+///       5. **Full-CFG Structural & Stack-Height Fixpoint**: builds the basic-block CFG of every
+///          function and verifies ALL reachable paths (including untaken branches!) maintain
+///          consistent stack-pointer height, 16-byte ABI alignment at every `bl`/`call`,
+///          valid branch targets, and exact stack balance (`delta == 0`) at every `ret`.
+///       6. **Formal Execution & MIR Equivalence**: executes the 64-bit machine operational
+///          semantics (including IEEE-754 float registers and simulated runtime heap for
+///          structs/enums/lists/maps) and checks bit-for-bit equality against `simulate_mir_int`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::mir::MirModule;
 use crate::mir_opt::{simulate_mir_int, SimOutcome};
@@ -42,8 +47,12 @@ pub struct NativeVerifyReport {
     pub arch: TargetArch,
     pub functions_verified: usize,
     pub instructions_checked: usize,
+    pub cfg_blocks_verified: usize,
     pub div_guards_verified: usize,
     pub proven_div_elisions_verified: usize,
+    pub proven_bounds_elisions_verified: usize,
+    pub overflow_guards_verified: usize,
+    pub proven_overflow_elisions_verified: usize,
     pub equivalence_vectors_passed: usize,
     pub errors: Vec<String>,
 }
@@ -73,8 +82,8 @@ pub fn verify_native_assembly(
     }
 }
 
-fn parse_proven_div_comment(line: &str) -> Option<(usize, usize)> {
-    let idx = line.find("proven-nonzero")?;
+fn parse_span_tag(line: &str, marker: &str) -> Option<(usize, usize)> {
+    let idx = line.find(marker)?;
     let rest = &line[idx..];
     let at = rest.find('@')?;
     let coords = rest[at + 1..].trim();
@@ -84,11 +93,101 @@ fn parse_proven_div_comment(line: &str) -> Option<(usize, usize)> {
     Some((l, c))
 }
 
+/// Shared simulated runtime heap for formal native execution of structs, enums, lists, maps.
+struct SimHeap {
+    bump: i64,
+    lists: HashMap<i64, Vec<i64>>,
+    maps: HashMap<i64, HashMap<i64, i64>>,
+}
+
+impl SimHeap {
+    fn new() -> Self {
+        Self {
+            bump: 0x2000_0000,
+            lists: HashMap::new(),
+            maps: HashMap::new(),
+        }
+    }
+
+    fn alloc(&mut self, bytes: i64, mem: &mut BTreeMap<i64, i64>) -> i64 {
+        let aligned = ((bytes.max(8) + 15) / 16) * 16;
+        let ptr = self.bump;
+        self.bump += aligned;
+        let mut off = 0;
+        while off < aligned {
+            mem.insert(ptr + off, 0);
+            off += 8;
+        }
+        ptr
+    }
+
+    fn create_list(&mut self, mem: &mut BTreeMap<i64, i64>) -> i64 {
+        let hdr = self.alloc(24, mem);
+        let buf = self.alloc(64 * 8, mem);
+        mem.insert(hdr, buf); // EpList.data
+        mem.insert(hdr + 8, 0); // EpList.length
+        mem.insert(hdr + 16, 64); // EpList.capacity
+        self.lists.insert(hdr, Vec::new());
+        hdr
+    }
+
+    fn append_list(&mut self, list_ptr: i64, val: i64, mem: &mut BTreeMap<i64, i64>) -> i64 {
+        let data_ptr = mem.get(&list_ptr).copied().unwrap_or(0);
+        let len = mem.get(&(list_ptr + 8)).copied().unwrap_or(0);
+        if data_ptr != 0 && len < 64 {
+            mem.insert(data_ptr + len * 8, val);
+            mem.insert(list_ptr + 8, len + 1);
+            if let Some(v) = self.lists.get_mut(&list_ptr) {
+                v.push(val);
+            }
+        }
+        val
+    }
+
+    fn get_list(&self, list_ptr: i64, idx: i64, mem: &BTreeMap<i64, i64>) -> Option<i64> {
+        let data_ptr = mem.get(&list_ptr).copied()?;
+        let len = mem.get(&(list_ptr + 8)).copied()?;
+        if idx < 0 || idx >= len {
+            return None;
+        }
+        Some(mem.get(&(data_ptr + idx * 8)).copied().unwrap_or(0))
+    }
+
+    fn set_list(&mut self, list_ptr: i64, idx: i64, val: i64, mem: &mut BTreeMap<i64, i64>) -> Option<i64> {
+        let data_ptr = mem.get(&list_ptr).copied()?;
+        let len = mem.get(&(list_ptr + 8)).copied()?;
+        if idx < 0 || idx >= len {
+            return None;
+        }
+        mem.insert(data_ptr + idx * 8, val);
+        Some(val)
+    }
+
+    fn length_list(&self, list_ptr: i64, mem: &BTreeMap<i64, i64>) -> i64 {
+        mem.get(&(list_ptr + 8)).copied().unwrap_or(0)
+    }
+
+    fn create_map(&mut self, mem: &mut BTreeMap<i64, i64>) -> i64 {
+        let ptr = self.alloc(16, mem);
+        self.maps.insert(ptr, HashMap::new());
+        ptr
+    }
+
+    fn map_insert(&mut self, map_ptr: i64, k: i64, v: i64) -> i64 {
+        self.maps.entry(map_ptr).or_default().insert(k, v);
+        v
+    }
+
+    fn map_get(&self, map_ptr: i64, k: i64) -> i64 {
+        self.maps.get(&map_ptr).and_then(|m| m.get(&k).copied()).unwrap_or(0)
+    }
+}
+
 // ============================================================================
 // ARM64 (AArch64 / AAPCS64) FORMAL MACHINE MODEL
 // ============================================================================
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Arm64Cond {
     Eq,
     Ne,
@@ -96,43 +195,92 @@ enum Arm64Cond {
     Le,
     Gt,
     Ge,
+    Mi, // float < (N == 1)
+    Ls, // float <=
+    Vc, // no signed overflow (V == 0)
+    Vs, // signed overflow (V == 1)
 }
 
 #[derive(Debug, Clone)]
 enum Arm64Inst {
     SubSpImm(i64),
     AddSpImm(i64),
-    StpFpLrOffset(i64),       // stp x29, x30, [sp, #off]
-    StpFpLrPre(i64),          // stp x29, x30, [sp, #-16]!
-    LdpFpLrOffset(i64),       // ldp x29, x30, [sp, #off]
-    LdpFpLrPost(i64),         // ldp x29, x30, [sp], #16
-    AddFpSpImm(i64),          // add x29, sp, #off
-    MovFpSp,                  // mov x29, sp
-    MovReg(usize, usize),     // mov xd, xs
-    MovImm(usize, i64),       // mov xd, #imm
-    Movz(usize, u64),         // movz xd, #imm16
-    Movk(usize, u64, u32),    // movk xd, #imm16, lsl #shift
-    StrFp(usize, i64),        // str xs, [x29, #off] (xs=31 => xzr)
-    LdrFp(usize, i64),        // ldr xd, [x29, #off]
-    StrPreSp(usize, i64),     // str xs, [sp, #-16]!
-    LdrPostSp(usize, i64),    // ldr xd, [sp], #16
-    StrSp(usize),             // str xs, [sp]
-    LdrSp(usize),             // ldr xd, [sp]
-    AddReg(usize, usize, usize),
+    StpFpLrOffset(i64),
+    StpFpLrPre(i64),
+    LdpFpLrOffset(i64),
+    LdpFpLrPost(i64),
+    AddFpSpImm(i64),
+    MovFpSp,
+    MovReg(usize, usize),
+    MovImm(usize, i64),
+    Movz(usize, u64),
+    Movk(usize, u64, u32),
+    StrFp(usize, i64),
+    LdrFp(usize, i64),
+    StrPreSp(usize, i64),
+    LdrPostSp(usize, i64),
+    StrSp(usize),
+    LdrSp(usize),
+    /// General base-register load/store: `ldr/str reg, [base, #off]`
+    LdrBaseOff(usize, usize, i64),
+    StrBaseOff(usize, usize, i64),
+    /// Indexed scaled load/store: `ldr/str reg, [base, idx, lsl #3]` (proven bounds-elided list access)
+    LdrIndexed {
+        dst: usize,
+        base: usize,
+        idx: usize,
+        proven_bounds: Option<(usize, usize)>,
+    },
+    StrIndexed {
+        src: usize,
+        base: usize,
+        idx: usize,
+        proven_bounds: Option<(usize, usize)>,
+    },
+    AddReg {
+        dst: usize,
+        lhs: usize,
+        rhs: usize,
+        set_flags: bool,
+        proven_ovf: Option<(usize, usize)>,
+    },
     AddImm(usize, usize, i64),
-    SubReg(usize, usize, usize),
-    MulReg(usize, usize, usize),
+    SubReg {
+        dst: usize,
+        lhs: usize,
+        rhs: usize,
+        set_flags: bool,
+        proven_ovf: Option<(usize, usize)>,
+    },
+    MulReg {
+        dst: usize,
+        lhs: usize,
+        rhs: usize,
+        proven_ovf: Option<(usize, usize)>,
+    },
+    Smulh(usize, usize, usize),
     Sdiv {
         dst: usize,
         lhs: usize,
         rhs: usize,
         proven_span: Option<(usize, usize)>,
     },
-    Msub(usize, usize, usize, usize), // msub xd, xn, xm, xa => xd = xa - xn * xm
+    Msub(usize, usize, usize, usize),
     Neg(usize, usize),
     CmpReg(usize, usize),
+    CmpRegAsr(usize, usize, u32),
     CmpImm(usize, i64),
     Cset(usize, Arm64Cond),
+    // IEEE-754 floating-point instructions
+    FmovFromGp(usize, usize), // fmov dN, xM
+    FmovToGp(usize, usize),   // fmov xM, dN
+    Scvtf(usize, usize),      // scvtf dN, xM
+    Fadd(usize, usize, usize),
+    Fsub(usize, usize, usize),
+    Fmul(usize, usize, usize),
+    Fdiv(usize, usize, usize),
+    Fneg(usize, usize),
+    Fcmp(usize, usize),
     B(String),
     BCond(Arm64Cond, String),
     Cbz(usize, String),
@@ -168,6 +316,13 @@ fn parse_arm64_reg(s: &str) -> Option<usize> {
     if n <= 30 { Some(n) } else { None }
 }
 
+fn parse_arm64_freg(s: &str) -> Option<usize> {
+    let t = s.trim().trim_end_matches(',');
+    let rest = t.strip_prefix('d')?;
+    let n = rest.parse::<usize>().ok()?;
+    if n <= 31 { Some(n) } else { None }
+}
+
 fn parse_imm(s: &str) -> Option<i64> {
     let t = s
         .trim()
@@ -186,6 +341,10 @@ fn parse_arm64_cond(s: &str) -> Option<Arm64Cond> {
         "le" => Some(Arm64Cond::Le),
         "gt" => Some(Arm64Cond::Gt),
         "ge" => Some(Arm64Cond::Ge),
+        "mi" => Some(Arm64Cond::Mi),
+        "ls" => Some(Arm64Cond::Ls),
+        "vc" => Some(Arm64Cond::Vc),
+        "vs" => Some(Arm64Cond::Vs),
         _ => None,
     }
 }
@@ -195,6 +354,8 @@ fn parse_arm64_asm(asm: &str) -> Result<Vec<Arm64Func>, String> {
     let mut cur: Option<Arm64Func> = None;
     let mut in_text = true;
     let mut pending_proven_div: Option<(usize, usize)> = None;
+    let mut pending_proven_bounds: Option<(usize, usize)> = None;
+    let mut pending_proven_ovf: Option<(usize, usize)> = None;
 
     for (line_no, raw_line) in asm.lines().enumerate() {
         let trimmed = raw_line.trim();
@@ -202,8 +363,14 @@ fn parse_arm64_asm(asm: &str) -> Result<Vec<Arm64Func>, String> {
             continue;
         }
         if trimmed.starts_with("//") || trimmed.starts_with(';') {
-            if let Some(sp) = parse_proven_div_comment(trimmed) {
+            if let Some(sp) = parse_span_tag(trimmed, "proven-nonzero") {
                 pending_proven_div = Some(sp);
+            }
+            if let Some(sp) = parse_span_tag(trimmed, "proven-inbounds") {
+                pending_proven_bounds = Some(sp);
+            }
+            if let Some(sp) = parse_span_tag(trimmed, "proven-no-overflow") {
+                pending_proven_ovf = Some(sp);
             }
             continue;
         }
@@ -221,7 +388,7 @@ fn parse_arm64_asm(asm: &str) -> Result<Vec<Arm64Func>, String> {
             continue;
         }
         if trimmed.starts_with('.') && !trimmed.starts_with(".L") {
-            continue; // .globl, .p2align, .build_version
+            continue;
         }
         if !in_text {
             continue;
@@ -249,9 +416,13 @@ fn parse_arm64_asm(asm: &str) -> Result<Vec<Arm64Func>, String> {
         }
 
         let Some(ref mut f) = cur else { continue; };
-        let inst = parse_arm64_inst(trimmed, pending_proven_div.take()).map_err(|e| {
-            format!("ARM64 parse error on line {}: '{}' ({})", line_no + 1, trimmed, e)
-        })?;
+        let inst = parse_arm64_inst(
+            trimmed,
+            &mut pending_proven_div,
+            &mut pending_proven_bounds,
+            &mut pending_proven_ovf,
+        )
+        .map_err(|e| format!("ARM64 parse error on line {}: '{}' ({})", line_no + 1, trimmed, e))?;
         f.insts.push(inst);
     }
     if let Some(f) = cur.take() {
@@ -260,8 +431,12 @@ fn parse_arm64_asm(asm: &str) -> Result<Vec<Arm64Func>, String> {
     Ok(funcs)
 }
 
-fn parse_arm64_inst(line: &str, proven_div: Option<(usize, usize)>) -> Result<Arm64Inst, String> {
-    // Strip inline comments
+fn parse_arm64_inst(
+    line: &str,
+    proven_div: &mut Option<(usize, usize)>,
+    proven_bounds: &mut Option<(usize, usize)>,
+    proven_ovf: &mut Option<(usize, usize)>,
+) -> Result<Arm64Inst, String> {
     let code = line.split("//").next().unwrap_or(line).trim();
     let mut split = code.splitn(2, char::is_whitespace);
     let op = split.next().unwrap_or("").trim();
@@ -316,6 +491,24 @@ fn parse_arm64_inst(line: &str, proven_div: Option<(usize, usize)>) -> Result<Ar
             } else if mem.starts_with("[x29,") {
                 let off_s = mem.split('#').nth(1).ok_or("bad str fp")?;
                 Ok(Arm64Inst::StrFp(reg, parse_imm(off_s).ok_or("bad str fp imm")?))
+            } else if let Some(inner) = mem.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                let mparts: Vec<&str> = inner.split(',').map(|s| s.trim()).collect();
+                let base = parse_arm64_reg(mparts[0]).ok_or("bad str base")?;
+                if mparts.len() == 1 {
+                    Ok(Arm64Inst::StrBaseOff(reg, base, 0))
+                } else if mparts.len() == 2 && mparts[1].starts_with('#') {
+                    Ok(Arm64Inst::StrBaseOff(reg, base, parse_imm(mparts[1]).ok_or("bad str off")?))
+                } else if mparts.len() == 3 && mparts[2].starts_with("lsl") {
+                    let idx = parse_arm64_reg(mparts[1]).ok_or("bad str idx")?;
+                    Ok(Arm64Inst::StrIndexed {
+                        src: reg,
+                        base,
+                        idx,
+                        proven_bounds: proven_bounds.take(),
+                    })
+                } else {
+                    Err(format!("unsupported str addressing: {}", mem))
+                }
             } else {
                 Err(format!("unsupported str addressing: {}", mem))
             }
@@ -332,6 +525,24 @@ fn parse_arm64_inst(line: &str, proven_div: Option<(usize, usize)>) -> Result<Ar
             } else if mem.starts_with("[x29,") {
                 let off_s = mem.split('#').nth(1).ok_or("bad ldr fp")?;
                 Ok(Arm64Inst::LdrFp(reg, parse_imm(off_s).ok_or("bad ldr fp imm")?))
+            } else if let Some(inner) = mem.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                let mparts: Vec<&str> = inner.split(',').map(|s| s.trim()).collect();
+                let base = parse_arm64_reg(mparts[0]).ok_or("bad ldr base")?;
+                if mparts.len() == 1 {
+                    Ok(Arm64Inst::LdrBaseOff(reg, base, 0))
+                } else if mparts.len() == 2 && mparts[1].starts_with('#') {
+                    Ok(Arm64Inst::LdrBaseOff(reg, base, parse_imm(mparts[1]).ok_or("bad ldr off")?))
+                } else if mparts.len() == 3 && mparts[2].starts_with("lsl") {
+                    let idx = parse_arm64_reg(mparts[1]).ok_or("bad ldr idx")?;
+                    Ok(Arm64Inst::LdrIndexed {
+                        dst: reg,
+                        base,
+                        idx,
+                        proven_bounds: proven_bounds.take(),
+                    })
+                } else {
+                    Err(format!("unsupported ldr addressing: {}", mem))
+                }
             } else {
                 Err(format!("unsupported ldr addressing: {}", mem))
             }
@@ -366,22 +577,28 @@ fn parse_arm64_inst(line: &str, proven_div: Option<(usize, usize)>) -> Result<Ar
             };
             Ok(Arm64Inst::Movk(d, v, shift))
         }
-        "sub" => {
+        "sub" | "subs" => {
             let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
-            if parts[0] == "sp" && parts[1] == "sp" {
+            if op == "sub" && parts[0] == "sp" && parts[1] == "sp" {
                 return Ok(Arm64Inst::SubSpImm(parse_imm(parts[2]).ok_or("bad sub sp imm")?));
             }
             let d = parse_arm64_reg(parts[0]).ok_or("bad sub d")?;
             let a = parse_arm64_reg(parts[1]).ok_or("bad sub a")?;
             let b = parse_arm64_reg(parts[2]).ok_or("bad sub b")?;
-            Ok(Arm64Inst::SubReg(d, a, b))
+            Ok(Arm64Inst::SubReg {
+                dst: d,
+                lhs: a,
+                rhs: b,
+                set_flags: op == "subs",
+                proven_ovf: proven_ovf.take(),
+            })
         }
-        "add" => {
+        "add" | "adds" => {
             let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
-            if parts[0] == "sp" && parts[1] == "sp" {
+            if op == "add" && parts[0] == "sp" && parts[1] == "sp" {
                 return Ok(Arm64Inst::AddSpImm(parse_imm(parts[2]).ok_or("bad add sp imm")?));
             }
-            if parts[0] == "x29" && parts[1] == "sp" {
+            if op == "add" && parts[0] == "x29" && parts[1] == "sp" {
                 return Ok(Arm64Inst::AddFpSpImm(parse_imm(parts[2]).ok_or("bad add fp sp")?));
             }
             let d = parse_arm64_reg(parts[0]).ok_or("bad add d")?;
@@ -392,15 +609,30 @@ fn parse_arm64_inst(line: &str, proven_div: Option<(usize, usize)>) -> Result<Ar
                 Ok(Arm64Inst::AddImm(d, a, parse_imm(parts[2]).ok_or("bad add imm")?))
             } else {
                 let b = parse_arm64_reg(parts[2]).ok_or("bad add b")?;
-                Ok(Arm64Inst::AddReg(d, a, b))
+                Ok(Arm64Inst::AddReg {
+                    dst: d,
+                    lhs: a,
+                    rhs: b,
+                    set_flags: op == "adds",
+                    proven_ovf: proven_ovf.take(),
+                })
             }
         }
         "mul" => {
             let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
-            Ok(Arm64Inst::MulReg(
-                parse_arm64_reg(parts[0]).ok_or("bad mul d")?,
-                parse_arm64_reg(parts[1]).ok_or("bad mul a")?,
-                parse_arm64_reg(parts[2]).ok_or("bad mul b")?,
+            Ok(Arm64Inst::MulReg {
+                dst: parse_arm64_reg(parts[0]).ok_or("bad mul d")?,
+                lhs: parse_arm64_reg(parts[1]).ok_or("bad mul a")?,
+                rhs: parse_arm64_reg(parts[2]).ok_or("bad mul b")?,
+                proven_ovf: proven_ovf.take(),
+            })
+        }
+        "smulh" => {
+            let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
+            Ok(Arm64Inst::Smulh(
+                parse_arm64_reg(parts[0]).ok_or("bad smulh d")?,
+                parse_arm64_reg(parts[1]).ok_or("bad smulh a")?,
+                parse_arm64_reg(parts[2]).ok_or("bad smulh b")?,
             ))
         }
         "sdiv" => {
@@ -409,7 +641,7 @@ fn parse_arm64_inst(line: &str, proven_div: Option<(usize, usize)>) -> Result<Ar
                 dst: parse_arm64_reg(parts[0]).ok_or("bad sdiv d")?,
                 lhs: parse_arm64_reg(parts[1]).ok_or("bad sdiv a")?,
                 rhs: parse_arm64_reg(parts[2]).ok_or("bad sdiv b")?,
-                proven_span: proven_div,
+                proven_span: proven_div.take(),
             })
         }
         "msub" => {
@@ -431,7 +663,11 @@ fn parse_arm64_inst(line: &str, proven_div: Option<(usize, usize)>) -> Result<Ar
         "cmp" => {
             let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
             let a = parse_arm64_reg(parts[0]).ok_or("bad cmp a")?;
-            if parts[1].starts_with('#') {
+            if parts.len() == 3 && parts[2].starts_with("asr") {
+                let b = parse_arm64_reg(parts[1]).ok_or("bad cmp b")?;
+                let sh = parts[2].split('#').nth(1).and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(63);
+                Ok(Arm64Inst::CmpRegAsr(a, b, sh))
+            } else if parts[1].starts_with('#') {
                 Ok(Arm64Inst::CmpImm(a, parse_imm(parts[1]).ok_or("bad cmp imm")?))
             } else {
                 Ok(Arm64Inst::CmpReg(a, parse_arm64_reg(parts[1]).ok_or("bad cmp b")?))
@@ -443,18 +679,185 @@ fn parse_arm64_inst(line: &str, proven_div: Option<(usize, usize)>) -> Result<Ar
             let c = parse_arm64_cond(parts[1]).ok_or("bad cset cond")?;
             Ok(Arm64Inst::Cset(d, c))
         }
+        "fmov" => {
+            let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
+            if let (Some(fd), Some(gx)) = (parse_arm64_freg(parts[0]), parse_arm64_reg(parts[1])) {
+                Ok(Arm64Inst::FmovFromGp(fd, gx))
+            } else if let (Some(gx), Some(fd)) = (parse_arm64_reg(parts[0]), parse_arm64_freg(parts[1])) {
+                Ok(Arm64Inst::FmovToGp(gx, fd))
+            } else {
+                Err(format!("bad fmov operands: {}", rest))
+            }
+        }
+        "scvtf" => {
+            let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
+            Ok(Arm64Inst::Scvtf(
+                parse_arm64_freg(parts[0]).ok_or("bad scvtf d")?,
+                parse_arm64_reg(parts[1]).ok_or("bad scvtf s")?,
+            ))
+        }
+        "fadd" | "fsub" | "fmul" | "fdiv" => {
+            let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
+            let d = parse_arm64_freg(parts[0]).ok_or("bad fop d")?;
+            let a = parse_arm64_freg(parts[1]).ok_or("bad fop a")?;
+            let b = parse_arm64_freg(parts[2]).ok_or("bad fop b")?;
+            match op {
+                "fadd" => Ok(Arm64Inst::Fadd(d, a, b)),
+                "fsub" => Ok(Arm64Inst::Fsub(d, a, b)),
+                "fmul" => Ok(Arm64Inst::Fmul(d, a, b)),
+                _ => Ok(Arm64Inst::Fdiv(d, a, b)),
+            }
+        }
+        "fneg" => {
+            let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
+            Ok(Arm64Inst::Fneg(
+                parse_arm64_freg(parts[0]).ok_or("bad fneg d")?,
+                parse_arm64_freg(parts[1]).ok_or("bad fneg s")?,
+            ))
+        }
+        "fcmp" => {
+            let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
+            Ok(Arm64Inst::Fcmp(
+                parse_arm64_freg(parts[0]).ok_or("bad fcmp a")?,
+                parse_arm64_freg(parts[1]).ok_or("bad fcmp b")?,
+            ))
+        }
         "adrp" => Ok(Arm64Inst::Adrp),
         _ => Err(format!("unsupported ARM64 instruction '{}'", op)),
     }
 }
 
+/// Full-CFG structural & stack-height fixpoint verifier for ARM64.
+/// Checks ALL reachable paths (even untaken branches) for label validity, consistent stack height,
+/// 16-byte ABI alignment before every `bl`, and exact `sp_delta == 0` at every `ret`.
+fn verify_arm64_cfg(func: &Arm64Func, errors: &mut Vec<String>) -> usize {
+    if func.insts.is_empty() {
+        return 0;
+    }
+    let mut leaders: HashSet<usize> = HashSet::new();
+    leaders.insert(0);
+    for (i, ins) in func.insts.iter().enumerate() {
+        match ins {
+            Arm64Inst::B(lbl)
+            | Arm64Inst::BCond(_, lbl)
+            | Arm64Inst::Cbz(_, lbl)
+            | Arm64Inst::Cbnz(_, lbl) => {
+                if let Some(&t) = func.labels.get(lbl) {
+                    leaders.insert(t);
+                } else {
+                    errors.push(format!("ARM64 CFG error in '{}': unknown branch target '{}'", func.canonical, lbl));
+                }
+                if i + 1 < func.insts.len() {
+                    leaders.insert(i + 1);
+                }
+            }
+            Arm64Inst::Ret | Arm64Inst::Brk(_) => {
+                if i + 1 < func.insts.len() {
+                    leaders.insert(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut sp_at: HashMap<usize, i64> = HashMap::new();
+    let mut worklist: VecDeque<(usize, i64)> = VecDeque::new();
+    worklist.push_back((0, 0));
+    let mut blocks_visited: HashSet<usize> = HashSet::new();
+
+    while let Some((start_pc, mut delta)) = worklist.pop_front() {
+        if let Some(&prev) = sp_at.get(&start_pc) {
+            if prev != delta {
+                errors.push(format!(
+                    "ARM64 CFG stack imbalance in '{}' at pc #{}: incoming sp deltas {} vs {}",
+                    func.canonical, start_pc, prev, delta
+                ));
+            }
+            continue;
+        }
+        sp_at.insert(start_pc, delta);
+        if leaders.contains(&start_pc) {
+            blocks_visited.insert(start_pc);
+        }
+
+        let mut pc = start_pc;
+        while pc < func.insts.len() {
+            if pc != start_pc && leaders.contains(&pc) {
+                worklist.push_back((pc, delta));
+                break;
+            }
+            match &func.insts[pc] {
+                Arm64Inst::SubSpImm(n) => {
+                    delta -= *n;
+                    pc += 1;
+                }
+                Arm64Inst::AddSpImm(n) => {
+                    delta += *n;
+                    pc += 1;
+                }
+                Arm64Inst::StpFpLrPre(off) | Arm64Inst::StrPreSp(_, off) => {
+                    delta += *off;
+                    pc += 1;
+                }
+                Arm64Inst::LdpFpLrPost(off) | Arm64Inst::LdrPostSp(_, off) => {
+                    delta += *off;
+                    pc += 1;
+                }
+                Arm64Inst::Bl(target) => {
+                    if delta % 16 != 0 {
+                        errors.push(format!(
+                            "ARM64 CFG ABI violation in '{}': sp delta {} not 16-byte aligned at `bl {}` (pc #{})",
+                            func.canonical, delta, target, pc
+                        ));
+                    }
+                    pc += 1;
+                }
+                Arm64Inst::B(lbl) => {
+                    if let Some(&t) = func.labels.get(lbl) {
+                        worklist.push_back((t, delta));
+                    }
+                    break;
+                }
+                Arm64Inst::BCond(_, lbl) | Arm64Inst::Cbz(_, lbl) | Arm64Inst::Cbnz(_, lbl) => {
+                    if let Some(&t) = func.labels.get(lbl) {
+                        worklist.push_back((t, delta));
+                    }
+                    if pc + 1 < func.insts.len() {
+                        worklist.push_back((pc + 1, delta));
+                    }
+                    break;
+                }
+                Arm64Inst::Ret => {
+                    if delta != 0 {
+                        errors.push(format!(
+                            "ARM64 CFG stack imbalance in '{}' at `ret` (pc #{}): sp delta={}",
+                            func.canonical, pc, delta
+                        ));
+                    }
+                    break;
+                }
+                Arm64Inst::Brk(_) => {
+                    break;
+                }
+                _ => {
+                    pc += 1;
+                }
+            }
+        }
+    }
+    blocks_visited.len().max(1)
+}
+
 struct Arm64Machine {
-    regs: [i64; 32], // regs[31] == 0 (xzr)
+    regs: [i64; 32],
+    fregs: [f64; 32],
     sp: i64,
     flag_eq: bool,
     flag_lt: bool,
     flag_gt: bool,
+    flag_ovf: bool,
     mem: BTreeMap<i64, i64>,
+    heap: SimHeap,
     steps: usize,
 }
 
@@ -464,15 +867,18 @@ impl Arm64Machine {
         for (i, &v) in args.iter().take(8).enumerate() {
             regs[i] = v;
         }
-        regs[29] = 0x0FFF_FFE0; // initial caller FP sentinel
-        regs[30] = 0x00DE_ADBE; // initial caller LR sentinel
+        regs[29] = 0x0FFF_FFE0;
+        regs[30] = 0x00DE_ADBE;
         Self {
             regs,
-            sp: 0x1000_0000, // 16-byte aligned stack pointer
+            fregs: [0.0; 32],
+            sp: 0x1000_0000,
             flag_eq: false,
             flag_lt: false,
             flag_gt: false,
+            flag_ovf: false,
             mem: BTreeMap::new(),
+            heap: SimHeap::new(),
             steps: 0,
         }
     }
@@ -491,10 +897,12 @@ impl Arm64Machine {
         match c {
             Arm64Cond::Eq => self.flag_eq,
             Arm64Cond::Ne => !self.flag_eq,
-            Arm64Cond::Lt => self.flag_lt,
-            Arm64Cond::Le => self.flag_lt || self.flag_eq,
+            Arm64Cond::Lt | Arm64Cond::Mi => self.flag_lt,
+            Arm64Cond::Le | Arm64Cond::Ls => self.flag_lt || self.flag_eq,
             Arm64Cond::Gt => self.flag_gt,
             Arm64Cond::Ge => self.flag_gt || self.flag_eq,
+            Arm64Cond::Vc => !self.flag_ovf,
+            Arm64Cond::Vs => self.flag_ovf,
         }
     }
 
@@ -515,7 +923,7 @@ impl Arm64Machine {
         while pc < func.insts.len() {
             self.steps += 1;
             if self.steps > 50_000 {
-                return Ok(None); // Step budget exceeded (inconclusive, not an error)
+                return Ok(None);
             }
             match &func.insts[pc] {
                 Arm64Inst::SubSpImm(n) => {
@@ -611,20 +1019,61 @@ impl Arm64Machine {
                     self.write_reg(*d, v);
                     pc += 1;
                 }
-                Arm64Inst::AddReg(d, a, b) => {
-                    self.write_reg(*d, self.read_reg(*a).wrapping_add(self.read_reg(*b)));
+                Arm64Inst::LdrBaseOff(d, base, off) => {
+                    let addr = self.read_reg(*base).wrapping_add(*off);
+                    let v = self.mem.get(&addr).copied().unwrap_or(0);
+                    self.write_reg(*d, v);
+                    pc += 1;
+                }
+                Arm64Inst::StrBaseOff(s, base, off) => {
+                    let addr = self.read_reg(*base).wrapping_add(*off);
+                    self.mem.insert(addr, self.read_reg(*s));
+                    pc += 1;
+                }
+                Arm64Inst::LdrIndexed { dst, base, idx, .. } => {
+                    let addr = self.read_reg(*base).wrapping_add(self.read_reg(*idx).wrapping_mul(8));
+                    let v = self.mem.get(&addr).copied().unwrap_or(0);
+                    self.write_reg(*dst, v);
+                    pc += 1;
+                }
+                Arm64Inst::StrIndexed { src, base, idx, .. } => {
+                    let addr = self.read_reg(*base).wrapping_add(self.read_reg(*idx).wrapping_mul(8));
+                    self.mem.insert(addr, self.read_reg(*src));
+                    pc += 1;
+                }
+                Arm64Inst::AddReg { dst, lhs, rhs, set_flags, .. } => {
+                    let (r, ovf) = self.read_reg(*lhs).overflowing_add(self.read_reg(*rhs));
+                    self.write_reg(*dst, r);
+                    if *set_flags {
+                        self.flag_ovf = ovf;
+                        self.flag_eq = r == 0;
+                        self.flag_lt = r < 0;
+                        self.flag_gt = r > 0;
+                    }
                     pc += 1;
                 }
                 Arm64Inst::AddImm(d, a, k) => {
                     self.write_reg(*d, self.read_reg(*a).wrapping_add(*k));
                     pc += 1;
                 }
-                Arm64Inst::SubReg(d, a, b) => {
-                    self.write_reg(*d, self.read_reg(*a).wrapping_sub(self.read_reg(*b)));
+                Arm64Inst::SubReg { dst, lhs, rhs, set_flags, .. } => {
+                    let (r, ovf) = self.read_reg(*lhs).overflowing_sub(self.read_reg(*rhs));
+                    self.write_reg(*dst, r);
+                    if *set_flags {
+                        self.flag_ovf = ovf;
+                        self.flag_eq = r == 0;
+                        self.flag_lt = r < 0;
+                        self.flag_gt = r > 0;
+                    }
                     pc += 1;
                 }
-                Arm64Inst::MulReg(d, a, b) => {
-                    self.write_reg(*d, self.read_reg(*a).wrapping_mul(self.read_reg(*b)));
+                Arm64Inst::MulReg { dst, lhs, rhs, .. } => {
+                    self.write_reg(*dst, self.read_reg(*lhs).wrapping_mul(self.read_reg(*rhs)));
+                    pc += 1;
+                }
+                Arm64Inst::Smulh(d, a, b) => {
+                    let prod = (self.read_reg(*a) as i128) * (self.read_reg(*b) as i128);
+                    self.write_reg(*d, (prod >> 64) as i64);
                     pc += 1;
                 }
                 Arm64Inst::Sdiv { dst, lhs, rhs, .. } => {
@@ -653,6 +1102,14 @@ impl Arm64Machine {
                     self.flag_gt = va > vb;
                     pc += 1;
                 }
+                Arm64Inst::CmpRegAsr(a, b, sh) => {
+                    let va = self.read_reg(*a);
+                    let vb = self.read_reg(*b) >> (*sh).min(63);
+                    self.flag_eq = va == vb;
+                    self.flag_lt = va < vb;
+                    self.flag_gt = va > vb;
+                    pc += 1;
+                }
                 Arm64Inst::CmpImm(a, k) => {
                     let va = self.read_reg(*a);
                     self.flag_eq = va == *k;
@@ -662,6 +1119,46 @@ impl Arm64Machine {
                 }
                 Arm64Inst::Cset(d, cond) => {
                     self.write_reg(*d, if self.cond_holds(cond) { 1 } else { 0 });
+                    pc += 1;
+                }
+                Arm64Inst::FmovFromGp(fd, gx) => {
+                    self.fregs[*fd] = f64::from_bits(self.read_reg(*gx) as u64);
+                    pc += 1;
+                }
+                Arm64Inst::FmovToGp(gx, fd) => {
+                    self.write_reg(*gx, self.fregs[*fd].to_bits() as i64);
+                    pc += 1;
+                }
+                Arm64Inst::Scvtf(fd, gx) => {
+                    self.fregs[*fd] = self.read_reg(*gx) as f64;
+                    pc += 1;
+                }
+                Arm64Inst::Fadd(d, a, b) => {
+                    self.fregs[*d] = self.fregs[*a] + self.fregs[*b];
+                    pc += 1;
+                }
+                Arm64Inst::Fsub(d, a, b) => {
+                    self.fregs[*d] = self.fregs[*a] - self.fregs[*b];
+                    pc += 1;
+                }
+                Arm64Inst::Fmul(d, a, b) => {
+                    self.fregs[*d] = self.fregs[*a] * self.fregs[*b];
+                    pc += 1;
+                }
+                Arm64Inst::Fdiv(d, a, b) => {
+                    self.fregs[*d] = self.fregs[*a] / self.fregs[*b];
+                    pc += 1;
+                }
+                Arm64Inst::Fneg(d, s) => {
+                    self.fregs[*d] = -self.fregs[*s];
+                    pc += 1;
+                }
+                Arm64Inst::Fcmp(a, b) => {
+                    let va = self.fregs[*a];
+                    let vb = self.fregs[*b];
+                    self.flag_eq = va == vb;
+                    self.flag_lt = va < vb;
+                    self.flag_gt = va > vb;
                     pc += 1;
                 }
                 Arm64Inst::B(lbl) => {
@@ -695,6 +1192,7 @@ impl Arm64Machine {
                             func.canonical, self.sp, target
                         ));
                     }
+                    let bare = target.strip_prefix('_').unwrap_or(target);
                     if let Some(callee) = by_sym.get(target) {
                         let saved_lr = self.regs[30];
                         self.regs[30] = (pc as i64) + 1;
@@ -704,11 +1202,59 @@ impl Arm64Machine {
                             return Ok(None);
                         }
                         pc += 1;
-                    } else if target == "_ep_abs" || target == "ep_abs" {
-                        self.regs[0] = self.regs[0].wrapping_abs();
-                        pc += 1;
                     } else {
-                        return Ok(None); // External C runtime call (e.g. printf/create_list)
+                        match bare {
+                            "ep_abs" => {
+                                self.regs[0] = self.regs[0].wrapping_abs();
+                                pc += 1;
+                            }
+                            "calloc" => {
+                                let total = self.regs[0].saturating_mul(self.regs[1]);
+                                self.regs[0] = self.heap.alloc(total, &mut self.mem);
+                                pc += 1;
+                            }
+                            "create_list" => {
+                                self.regs[0] = self.heap.create_list(&mut self.mem);
+                                pc += 1;
+                            }
+                            "append_list" => {
+                                self.regs[0] = self.heap.append_list(self.regs[0], self.regs[1], &mut self.mem);
+                                pc += 1;
+                            }
+                            "get_list" => {
+                                if let Some(v) = self.heap.get_list(self.regs[0], self.regs[1], &self.mem) {
+                                    self.regs[0] = v;
+                                    pc += 1;
+                                } else {
+                                    return Ok(None);
+                                }
+                            }
+                            "set_list" => {
+                                if let Some(v) = self.heap.set_list(self.regs[0], self.regs[1], self.regs[2], &mut self.mem) {
+                                    self.regs[0] = v;
+                                    pc += 1;
+                                } else {
+                                    return Ok(None);
+                                }
+                            }
+                            "length_list" => {
+                                self.regs[0] = self.heap.length_list(self.regs[0], &self.mem);
+                                pc += 1;
+                            }
+                            "create_map" => {
+                                self.regs[0] = self.heap.create_map(&mut self.mem);
+                                pc += 1;
+                            }
+                            "map_insert" => {
+                                self.regs[0] = self.heap.map_insert(self.regs[0], self.regs[1], self.regs[2]);
+                                pc += 1;
+                            }
+                            "map_get_val" => {
+                                self.regs[0] = self.heap.map_get(self.regs[0], self.regs[1]);
+                                pc += 1;
+                            }
+                            _ => return Ok(None),
+                        }
                     }
                 }
                 Arm64Inst::Ret => {
@@ -736,7 +1282,7 @@ impl Arm64Machine {
                     return Err(format!("ARM64 hardware trap `brk #{}` triggered in '{}'", code, func.canonical));
                 }
                 Arm64Inst::Adrp | Arm64Inst::AddPageOff => {
-                    return Ok(None); // String/rodata address load -> skip pure-int equivalence
+                    return Ok(None);
                 }
             }
         }
@@ -753,8 +1299,12 @@ fn verify_arm64(
         arch: TargetArch::Arm64,
         functions_verified: 0,
         instructions_checked: 0,
+        cfg_blocks_verified: 0,
         div_guards_verified: 0,
         proven_div_elisions_verified: 0,
+        proven_bounds_elisions_verified: 0,
+        overflow_guards_verified: 0,
+        proven_overflow_elisions_verified: 0,
         equivalence_vectors_passed: 0,
         errors: Vec::new(),
     };
@@ -784,32 +1334,91 @@ fn verify_arm64(
         }
     }
 
-    // 2. Audit every emitted function
+    // 2. Audit every emitted function: CFG, div-zero, bounds elision, overflow elision
     for func in &funcs {
         report.instructions_checked += func.insts.len();
-        // Audit sdiv instructions: MUST either be preceded by `cbnz rhs; brk` guard OR authorized by proven_div_spans
+        report.cfg_blocks_verified += verify_arm64_cfg(func, &mut report.errors);
+
         for (idx, ins) in func.insts.iter().enumerate() {
-            if let Arm64Inst::Sdiv { rhs, proven_span, .. } = ins {
-                let has_guard = idx >= 2
-                    && matches!(func.insts[idx - 2], Arm64Inst::Cbnz(r, _) if r == *rhs)
-                    && matches!(func.insts[idx - 1], Arm64Inst::Brk(_));
-                if has_guard {
-                    report.div_guards_verified += 1;
-                } else if let Some(sp) = proven_span {
-                    if verify_res.proven_div_spans.contains(sp) {
-                        report.proven_div_elisions_verified += 1;
+            match ins {
+                Arm64Inst::Sdiv { rhs, proven_span, .. } => {
+                    let has_guard = idx >= 2
+                        && matches!(func.insts[idx - 2], Arm64Inst::Cbnz(r, _) if r == *rhs)
+                        && matches!(func.insts[idx - 1], Arm64Inst::Brk(_));
+                    if has_guard {
+                        report.div_guards_verified += 1;
+                    } else if let Some(sp) = proven_span {
+                        if verify_res.proven_div_spans.contains(sp) {
+                            report.proven_div_elisions_verified += 1;
+                        } else {
+                            report.errors.push(format!(
+                                "ARM64 unverified div elision in '{}': claimed proven @{}:{} not in VerificationResult",
+                                func.canonical, sp.0, sp.1
+                            ));
+                        }
                     } else {
                         report.errors.push(format!(
-                            "ARM64 unverified div elision in '{}': claimed proven @{}:{} not in VerificationResult",
-                            func.canonical, sp.0, sp.1
+                            "ARM64 unguarded `sdiv` at instruction #{} in '{}' without static proof span",
+                            idx, func.canonical
                         ));
                     }
-                } else {
-                    report.errors.push(format!(
-                        "ARM64 unguarded `sdiv` at instruction #{} in '{}' without static proof span",
-                        idx, func.canonical
-                    ));
                 }
+                Arm64Inst::LdrIndexed { proven_bounds, .. } | Arm64Inst::StrIndexed { proven_bounds, .. } => {
+                    if let Some(sp) = proven_bounds {
+                        if verify_res.proven_bounds_spans.contains(sp) {
+                            report.proven_bounds_elisions_verified += 1;
+                        } else {
+                            report.errors.push(format!(
+                                "ARM64 forged bounds elision in '{}': claimed proven-inbounds @{}:{} not in VerificationResult",
+                                func.canonical, sp.0, sp.1
+                            ));
+                        }
+                    } else {
+                        report.errors.push(format!(
+                            "ARM64 unverified indexed list memory access at instruction #{} in '{}' without proven-inbounds proof",
+                            idx, func.canonical
+                        ));
+                    }
+                }
+                Arm64Inst::AddReg { set_flags, proven_ovf, .. }
+                | Arm64Inst::SubReg { set_flags, proven_ovf, .. } => {
+                    if *set_flags
+                        && idx + 2 < func.insts.len()
+                        && matches!(func.insts[idx + 1], Arm64Inst::BCond(Arm64Cond::Vc, _))
+                        && matches!(func.insts[idx + 2], Arm64Inst::Brk(3))
+                    {
+                        report.overflow_guards_verified += 1;
+                    } else if let Some(sp) = proven_ovf {
+                        if verify_res.proven_overflow_spans.contains(sp) {
+                            report.proven_overflow_elisions_verified += 1;
+                        } else {
+                            report.errors.push(format!(
+                                "ARM64 forged overflow elision in '{}': claimed proven-no-overflow @{}:{} not in VerificationResult",
+                                func.canonical, sp.0, sp.1
+                            ));
+                        }
+                    }
+                }
+                Arm64Inst::MulReg { proven_ovf, .. } => {
+                    if idx + 4 < func.insts.len()
+                        && matches!(func.insts[idx + 1], Arm64Inst::Smulh(_, _, _))
+                        && matches!(func.insts[idx + 2], Arm64Inst::CmpRegAsr(_, _, 63))
+                        && matches!(func.insts[idx + 3], Arm64Inst::BCond(Arm64Cond::Eq, _))
+                        && matches!(func.insts[idx + 4], Arm64Inst::Brk(3))
+                    {
+                        report.overflow_guards_verified += 1;
+                    } else if let Some(sp) = proven_ovf {
+                        if verify_res.proven_overflow_spans.contains(sp) {
+                            report.proven_overflow_elisions_verified += 1;
+                        } else {
+                            report.errors.push(format!(
+                                "ARM64 forged overflow elision in '{}': claimed proven-no-overflow @{}:{} not in VerificationResult",
+                                func.canonical, sp.0, sp.1
+                            ));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         report.functions_verified += 1;
@@ -866,7 +1475,7 @@ fn verify_arm64(
 // x86-64 (System V Intel Syntax) FORMAL MACHINE MODEL
 // ============================================================================
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum X86Cond {
     E,
     Ne,
@@ -874,12 +1483,18 @@ enum X86Cond {
     Le,
     G,
     Ge,
+    B,
+    Be,
+    A,
+    Ae,
+    No,
+    O,
 }
 
 #[derive(Debug, Clone)]
 enum X86Mem {
-    RbpOff(i64),
-    Rsp,
+    BaseOff(usize, i64),
+    BaseIdxScale(usize, usize, i64),
 }
 
 #[derive(Debug, Clone)]
@@ -888,14 +1503,34 @@ enum X86Inst {
     Pop(usize),
     MovRegReg(usize, usize),
     MovRegImm(usize, i64),
-    MovRegMem(usize, X86Mem),
-    MovMemReg(X86Mem, usize),
+    MovRegMem {
+        dst: usize,
+        mem: X86Mem,
+        proven_bounds: Option<(usize, usize)>,
+    },
+    MovMemReg {
+        mem: X86Mem,
+        src: usize,
+        proven_bounds: Option<(usize, usize)>,
+    },
     MovMemImm(X86Mem, i64),
     LeaRip,
-    AddReg(usize, usize),
-    SubReg(usize, usize),
+    AddReg {
+        dst: usize,
+        src: usize,
+        proven_ovf: Option<(usize, usize)>,
+    },
+    SubReg {
+        dst: usize,
+        src: usize,
+        proven_ovf: Option<(usize, usize)>,
+    },
     SubRegImm(usize, i64),
-    ImulReg(usize, usize),
+    ImulReg {
+        dst: usize,
+        src: usize,
+        proven_ovf: Option<(usize, usize)>,
+    },
     Cqo,
     Idiv {
         rhs: usize,
@@ -909,6 +1544,15 @@ enum X86Inst {
     CmpRegMem(usize, X86Mem),
     Setcc(X86Cond),
     MovzxRaxAl,
+    // IEEE-754 SSE2 instructions
+    MovqXmmFromReg(usize, usize),
+    MovqRegFromXmm(usize, usize),
+    Cvtsi2sd(usize, usize),
+    Addsd(usize, usize),
+    Subsd(usize, usize),
+    Mulsd(usize, usize),
+    Divsd(usize, usize),
+    Ucomisd(usize, usize),
     Jmp(String),
     Jcc(X86Cond, String),
     Call(String),
@@ -924,7 +1568,6 @@ struct X86Func {
     labels: HashMap<String, usize>,
 }
 
-// Register numbering: 0=rax, 1=rcx, 2=rdx, 3=rbx, 4=rsp, 5=rbp, 6=rsi, 7=rdi, 8..15=r8..r15
 const RAX: usize = 0;
 const RCX: usize = 1;
 const RDX: usize = 2;
@@ -956,26 +1599,38 @@ fn parse_x86_reg(s: &str) -> Option<usize> {
     }
 }
 
+fn parse_xmm_reg(s: &str) -> Option<usize> {
+    let rest = s.trim().strip_prefix("xmm")?;
+    let n = rest.parse::<usize>().ok()?;
+    if n < 16 { Some(n) } else { None }
+}
+
 fn parse_x86_mem(s: &str) -> Option<X86Mem> {
     let t = s.trim();
     let t = t.strip_prefix("QWORD PTR").map(|x| x.trim()).unwrap_or(t);
     let inner = t.strip_prefix('[')?.strip_suffix(']')?.trim();
-    if inner == "rsp" {
-        return Some(X86Mem::Rsp);
+    // [base + idx*scale]
+    if let Some(plus) = inner.find('+') {
+        let left = inner[..plus].trim();
+        let right = inner[plus + 1..].trim();
+        let base = parse_x86_reg(left)?;
+        if let Some(star) = right.find('*') {
+            let idx = parse_x86_reg(right[..star].trim())?;
+            let scale = right[star + 1..].trim().parse::<i64>().ok()?;
+            return Some(X86Mem::BaseIdxScale(base, idx, scale));
+        }
+        let off = right.parse::<i64>().ok()?;
+        return Some(X86Mem::BaseOff(base, off));
     }
-    if let Some(rest) = inner.strip_prefix("rbp") {
-        let r = rest.trim();
-        if r.is_empty() {
-            return Some(X86Mem::RbpOff(0));
-        }
-        if let Some(after_plus) = r.strip_prefix('+') {
-            return Some(X86Mem::RbpOff(after_plus.trim().parse::<i64>().ok()?));
-        }
-        if let Some(after_minus) = r.strip_prefix('-') {
-            return Some(X86Mem::RbpOff(-(after_minus.trim().parse::<i64>().ok()?)));
-        }
+    if let Some(minus) = inner.find('-') {
+        let left = inner[..minus].trim();
+        let right = inner[minus + 1..].trim();
+        let base = parse_x86_reg(left)?;
+        let off = right.parse::<i64>().ok()?;
+        return Some(X86Mem::BaseOff(base, -off));
     }
-    None
+    let base = parse_x86_reg(inner)?;
+    Some(X86Mem::BaseOff(base, 0))
 }
 
 fn parse_x86_cond(s: &str) -> Option<X86Cond> {
@@ -986,6 +1641,12 @@ fn parse_x86_cond(s: &str) -> Option<X86Cond> {
         "le" => Some(X86Cond::Le),
         "g" => Some(X86Cond::G),
         "ge" => Some(X86Cond::Ge),
+        "b" => Some(X86Cond::B),
+        "be" => Some(X86Cond::Be),
+        "a" => Some(X86Cond::A),
+        "ae" => Some(X86Cond::Ae),
+        "no" => Some(X86Cond::No),
+        "o" => Some(X86Cond::O),
         _ => None,
     }
 }
@@ -995,6 +1656,8 @@ fn parse_x86_64_asm(asm: &str) -> Result<Vec<X86Func>, String> {
     let mut cur: Option<X86Func> = None;
     let mut in_text = true;
     let mut pending_proven_div: Option<(usize, usize)> = None;
+    let mut pending_proven_bounds: Option<(usize, usize)> = None;
+    let mut pending_proven_ovf: Option<(usize, usize)> = None;
 
     for (line_no, raw_line) in asm.lines().enumerate() {
         let trimmed = raw_line.trim();
@@ -1002,8 +1665,14 @@ fn parse_x86_64_asm(asm: &str) -> Result<Vec<X86Func>, String> {
             continue;
         }
         if trimmed.starts_with('#') || trimmed.starts_with(';') || trimmed.starts_with("//") {
-            if let Some(sp) = parse_proven_div_comment(trimmed) {
+            if let Some(sp) = parse_span_tag(trimmed, "proven-nonzero") {
                 pending_proven_div = Some(sp);
+            }
+            if let Some(sp) = parse_span_tag(trimmed, "proven-inbounds") {
+                pending_proven_bounds = Some(sp);
+            }
+            if let Some(sp) = parse_span_tag(trimmed, "proven-no-overflow") {
+                pending_proven_ovf = Some(sp);
             }
             continue;
         }
@@ -1049,9 +1718,13 @@ fn parse_x86_64_asm(asm: &str) -> Result<Vec<X86Func>, String> {
         }
 
         let Some(ref mut f) = cur else { continue; };
-        let inst = parse_x86_inst(trimmed, &mut pending_proven_div).map_err(|e| {
-            format!("x86-64 parse error on line {}: '{}' ({})", line_no + 1, trimmed, e)
-        })?;
+        let inst = parse_x86_inst(
+            trimmed,
+            &mut pending_proven_div,
+            &mut pending_proven_bounds,
+            &mut pending_proven_ovf,
+        )
+        .map_err(|e| format!("x86-64 parse error on line {}: '{}' ({})", line_no + 1, trimmed, e))?;
         f.insts.push(inst);
     }
     if let Some(f) = cur.take() {
@@ -1060,7 +1733,12 @@ fn parse_x86_64_asm(asm: &str) -> Result<Vec<X86Func>, String> {
     Ok(funcs)
 }
 
-fn parse_x86_inst(line: &str, pending_proven_div: &mut Option<(usize, usize)>) -> Result<X86Inst, String> {
+fn parse_x86_inst(
+    line: &str,
+    pending_proven_div: &mut Option<(usize, usize)>,
+    pending_proven_bounds: &mut Option<(usize, usize)>,
+    pending_proven_ovf: &mut Option<(usize, usize)>,
+) -> Result<X86Inst, String> {
     let code = line.split('#').next().unwrap_or(line).trim();
     let mut split = code.splitn(2, char::is_whitespace);
     let op = split.next().unwrap_or("").trim();
@@ -1095,7 +1773,12 @@ fn parse_x86_inst(line: &str, pending_proven_div: &mut Option<(usize, usize)>) -
                 if let Some(s) = parse_x86_reg(parts[1]) {
                     Ok(X86Inst::MovRegReg(d, s))
                 } else if let Some(m) = parse_x86_mem(parts[1]) {
-                    Ok(X86Inst::MovRegMem(d, m))
+                    let pb = if matches!(m, X86Mem::BaseIdxScale(_, _, _)) {
+                        pending_proven_bounds.take()
+                    } else {
+                        None
+                    };
+                    Ok(X86Inst::MovRegMem { dst: d, mem: m, proven_bounds: pb })
                 } else if let Ok(imm) = parts[1].parse::<i64>() {
                     Ok(X86Inst::MovRegImm(d, imm))
                 } else {
@@ -1103,7 +1786,12 @@ fn parse_x86_inst(line: &str, pending_proven_div: &mut Option<(usize, usize)>) -
                 }
             } else if let Some(m) = parse_x86_mem(parts[0]) {
                 if let Some(s) = parse_x86_reg(parts[1]) {
-                    Ok(X86Inst::MovMemReg(m, s))
+                    let pb = if matches!(m, X86Mem::BaseIdxScale(_, _, _)) {
+                        pending_proven_bounds.take()
+                    } else {
+                        None
+                    };
+                    Ok(X86Inst::MovMemReg { mem: m, src: s, proven_bounds: pb })
                 } else if let Ok(imm) = parts[1].parse::<i64>() {
                     Ok(X86Inst::MovMemImm(m, imm))
                 } else {
@@ -1113,29 +1801,64 @@ fn parse_x86_inst(line: &str, pending_proven_div: &mut Option<(usize, usize)>) -
                 Err(format!("unsupported mov lhs: {}", parts[0]))
             }
         }
+        "movq" => {
+            let parts: Vec<&str> = rest.splitn(2, ',').map(|s| s.trim()).collect();
+            if let (Some(x), Some(r)) = (parse_xmm_reg(parts[0]), parse_x86_reg(parts[1])) {
+                Ok(X86Inst::MovqXmmFromReg(x, r))
+            } else if let (Some(r), Some(x)) = (parse_x86_reg(parts[0]), parse_xmm_reg(parts[1])) {
+                Ok(X86Inst::MovqRegFromXmm(r, x))
+            } else {
+                Err(format!("unsupported movq operands: {}", rest))
+            }
+        }
+        "cvtsi2sd" => {
+            let parts: Vec<&str> = rest.splitn(2, ',').map(|s| s.trim()).collect();
+            Ok(X86Inst::Cvtsi2sd(
+                parse_xmm_reg(parts[0]).ok_or("bad cvtsi2sd xmm")?,
+                parse_x86_reg(parts[1]).ok_or("bad cvtsi2sd reg")?,
+            ))
+        }
+        "addsd" | "subsd" | "mulsd" | "divsd" | "ucomisd" => {
+            let parts: Vec<&str> = rest.splitn(2, ',').map(|s| s.trim()).collect();
+            let a = parse_xmm_reg(parts[0]).ok_or("bad sse a")?;
+            let b = parse_xmm_reg(parts[1]).ok_or("bad sse b")?;
+            match op {
+                "addsd" => Ok(X86Inst::Addsd(a, b)),
+                "subsd" => Ok(X86Inst::Subsd(a, b)),
+                "mulsd" => Ok(X86Inst::Mulsd(a, b)),
+                "divsd" => Ok(X86Inst::Divsd(a, b)),
+                _ => Ok(X86Inst::Ucomisd(a, b)),
+            }
+        }
         "lea" => Ok(X86Inst::LeaRip),
         "add" => {
             let parts: Vec<&str> = rest.splitn(2, ',').map(|s| s.trim()).collect();
-            Ok(X86Inst::AddReg(
-                parse_x86_reg(parts[0]).ok_or("bad add d")?,
-                parse_x86_reg(parts[1]).ok_or("bad add s")?,
-            ))
+            Ok(X86Inst::AddReg {
+                dst: parse_x86_reg(parts[0]).ok_or("bad add d")?,
+                src: parse_x86_reg(parts[1]).ok_or("bad add s")?,
+                proven_ovf: pending_proven_ovf.take(),
+            })
         }
         "sub" => {
             let parts: Vec<&str> = rest.splitn(2, ',').map(|s| s.trim()).collect();
             let d = parse_x86_reg(parts[0]).ok_or("bad sub d")?;
             if let Some(s) = parse_x86_reg(parts[1]) {
-                Ok(X86Inst::SubReg(d, s))
+                Ok(X86Inst::SubReg {
+                    dst: d,
+                    src: s,
+                    proven_ovf: pending_proven_ovf.take(),
+                })
             } else {
                 Ok(X86Inst::SubRegImm(d, parts[1].parse::<i64>().map_err(|_| "bad sub imm")?))
             }
         }
         "imul" => {
             let parts: Vec<&str> = rest.splitn(2, ',').map(|s| s.trim()).collect();
-            Ok(X86Inst::ImulReg(
-                parse_x86_reg(parts[0]).ok_or("bad imul d")?,
-                parse_x86_reg(parts[1]).ok_or("bad imul s")?,
-            ))
+            Ok(X86Inst::ImulReg {
+                dst: parse_x86_reg(parts[0]).ok_or("bad imul d")?,
+                src: parse_x86_reg(parts[1]).ok_or("bad imul s")?,
+                proven_ovf: pending_proven_ovf.take(),
+            })
         }
         "xor" => {
             let parts: Vec<&str> = rest.splitn(2, ',').map(|s| s.trim()).collect();
@@ -1159,12 +1882,131 @@ fn parse_x86_inst(line: &str, pending_proven_div: &mut Option<(usize, usize)>) -
     }
 }
 
+/// Full-CFG structural & stack-height fixpoint verifier for x86-64.
+fn verify_x86_cfg(func: &X86Func, errors: &mut Vec<String>) -> usize {
+    if func.insts.is_empty() {
+        return 0;
+    }
+    let mut leaders: HashSet<usize> = HashSet::new();
+    leaders.insert(0);
+    for (i, ins) in func.insts.iter().enumerate() {
+        match ins {
+            X86Inst::Jmp(lbl) | X86Inst::Jcc(_, lbl) => {
+                if let Some(&t) = func.labels.get(lbl) {
+                    leaders.insert(t);
+                } else {
+                    errors.push(format!("x86-64 CFG error in '{}': unknown jump target '{}'", func.canonical, lbl));
+                }
+                if i + 1 < func.insts.len() {
+                    leaders.insert(i + 1);
+                }
+            }
+            X86Inst::Ret | X86Inst::Ud2 => {
+                if i + 1 < func.insts.len() {
+                    leaders.insert(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Track (rsp_delta_from_entry, rbp_saved_delta) across all reachable CFG blocks.
+    // On entry to a System V function, rsp == 16k - 8; `push rbp; mov rbp, rsp` sets rsp_delta = -8, rbp_delta = -8.
+    let mut state_at: HashMap<usize, i64> = HashMap::new();
+    let mut worklist: VecDeque<(usize, i64)> = VecDeque::new();
+    worklist.push_back((0, 0));
+    let mut blocks_visited: HashSet<usize> = HashSet::new();
+    let mut rbp_delta: Option<i64> = None;
+
+    while let Some((start_pc, mut delta)) = worklist.pop_front() {
+        if let Some(&prev) = state_at.get(&start_pc) {
+            if prev != delta {
+                errors.push(format!(
+                    "x86-64 CFG stack imbalance in '{}' at pc #{}: incoming rsp deltas {} vs {}",
+                    func.canonical, start_pc, prev, delta
+                ));
+            }
+            continue;
+        }
+        state_at.insert(start_pc, delta);
+        if leaders.contains(&start_pc) {
+            blocks_visited.insert(start_pc);
+        }
+
+        let mut pc = start_pc;
+        while pc < func.insts.len() {
+            if pc != start_pc && leaders.contains(&pc) {
+                worklist.push_back((pc, delta));
+                break;
+            }
+            match &func.insts[pc] {
+                X86Inst::Push(_) => {
+                    delta -= 8;
+                    pc += 1;
+                }
+                X86Inst::Pop(_) => {
+                    delta += 8;
+                    pc += 1;
+                }
+                X86Inst::SubRegImm(RSP, n) => {
+                    delta -= *n;
+                    pc += 1;
+                }
+                X86Inst::MovRegReg(RBP, RSP) => {
+                    rbp_delta = Some(delta);
+                    pc += 1;
+                }
+                X86Inst::MovRegReg(RSP, RBP) => {
+                    if let Some(rd) = rbp_delta {
+                        delta = rd;
+                    }
+                    pc += 1;
+                }
+                X86Inst::Jmp(lbl) => {
+                    if let Some(&t) = func.labels.get(lbl) {
+                        worklist.push_back((t, delta));
+                    }
+                    break;
+                }
+                X86Inst::Jcc(_, lbl) => {
+                    if let Some(&t) = func.labels.get(lbl) {
+                        worklist.push_back((t, delta));
+                    }
+                    if pc + 1 < func.insts.len() {
+                        worklist.push_back((pc + 1, delta));
+                    }
+                    break;
+                }
+                X86Inst::Ret => {
+                    if delta != 0 {
+                        errors.push(format!(
+                            "x86-64 CFG stack imbalance in '{}' at `ret` (pc #{}): rsp delta={}",
+                            func.canonical, pc, delta
+                        ));
+                    }
+                    break;
+                }
+                X86Inst::Ud2 => {
+                    break;
+                }
+                _ => {
+                    pc += 1;
+                }
+            }
+        }
+    }
+    blocks_visited.len().max(1)
+}
+
 struct X86Machine {
     regs: [i64; 16],
+    xmm: [f64; 16],
     flag_eq: bool,
     flag_lt: bool,
     flag_gt: bool,
+    flag_ovf: bool,
     mem: BTreeMap<i64, i64>,
+    heap: SimHeap,
     steps: usize,
 }
 
@@ -1175,29 +2017,34 @@ impl X86Machine {
         for (i, &v) in args.iter().take(6).enumerate() {
             regs[param_regs[i]] = v;
         }
-        regs[RSP] = 0x0FFF_FFF8; // System V ABI on function entry: RSP == 16k - 8 (return addr pushed)
-        regs[RBP] = 0x0FFF_FFE0; // Caller RBP sentinel
+        regs[RSP] = 0x0FFF_FFF8;
+        regs[RBP] = 0x0FFF_FFE0;
         regs[RBX] = 0x1111_2222;
         regs[12] = 0x1212_1212;
         regs[13] = 0x1313_1313;
         regs[14] = 0x1414_1414;
         regs[15] = 0x1515_1515;
         let mut mem = BTreeMap::new();
-        mem.insert(regs[RSP], 0x00DE_ADBE); // return address sentinel
+        mem.insert(regs[RSP], 0x00DE_ADBE);
         Self {
             regs,
+            xmm: [0.0; 16],
             flag_eq: false,
             flag_lt: false,
             flag_gt: false,
+            flag_ovf: false,
             mem,
+            heap: SimHeap::new(),
             steps: 0,
         }
     }
 
     fn mem_addr(&self, m: &X86Mem) -> i64 {
         match m {
-            X86Mem::RbpOff(off) => self.regs[RBP].wrapping_add(*off),
-            X86Mem::Rsp => self.regs[RSP],
+            X86Mem::BaseOff(base, off) => self.regs[*base].wrapping_add(*off),
+            X86Mem::BaseIdxScale(base, idx, scale) => {
+                self.regs[*base].wrapping_add(self.regs[*idx].wrapping_mul(*scale))
+            }
         }
     }
 
@@ -1205,10 +2052,12 @@ impl X86Machine {
         match c {
             X86Cond::E => self.flag_eq,
             X86Cond::Ne => !self.flag_eq,
-            X86Cond::L => self.flag_lt,
-            X86Cond::Le => self.flag_lt || self.flag_eq,
-            X86Cond::G => self.flag_gt,
-            X86Cond::Ge => self.flag_gt || self.flag_eq,
+            X86Cond::L | X86Cond::B => self.flag_lt,
+            X86Cond::Le | X86Cond::Be => self.flag_lt || self.flag_eq,
+            X86Cond::G | X86Cond::A => self.flag_gt,
+            X86Cond::Ge | X86Cond::Ae => self.flag_gt || self.flag_eq,
+            X86Cond::No => !self.flag_ovf,
+            X86Cond::O => self.flag_ovf,
         }
     }
 
@@ -1257,14 +2106,14 @@ impl X86Machine {
                     self.regs[*d] = *v;
                     pc += 1;
                 }
-                X86Inst::MovRegMem(d, m) => {
-                    let addr = self.mem_addr(m);
-                    self.regs[*d] = self.mem.get(&addr).copied().unwrap_or(0);
+                X86Inst::MovRegMem { dst, mem, .. } => {
+                    let addr = self.mem_addr(mem);
+                    self.regs[*dst] = self.mem.get(&addr).copied().unwrap_or(0);
                     pc += 1;
                 }
-                X86Inst::MovMemReg(m, s) => {
-                    let addr = self.mem_addr(m);
-                    self.mem.insert(addr, self.regs[*s]);
+                X86Inst::MovMemReg { mem, src, .. } => {
+                    let addr = self.mem_addr(mem);
+                    self.mem.insert(addr, self.regs[*src]);
                     pc += 1;
                 }
                 X86Inst::MovMemImm(m, v) => {
@@ -1273,22 +2122,28 @@ impl X86Machine {
                     pc += 1;
                 }
                 X86Inst::LeaRip => {
-                    return Ok(None); // String literal / rodata -> skip pure-int equivalence
+                    return Ok(None);
                 }
-                X86Inst::AddReg(d, s) => {
-                    self.regs[*d] = self.regs[*d].wrapping_add(self.regs[*s]);
+                X86Inst::AddReg { dst, src, .. } => {
+                    let (r, ovf) = self.regs[*dst].overflowing_add(self.regs[*src]);
+                    self.regs[*dst] = r;
+                    self.flag_ovf = ovf;
                     pc += 1;
                 }
-                X86Inst::SubReg(d, s) => {
-                    self.regs[*d] = self.regs[*d].wrapping_sub(self.regs[*s]);
+                X86Inst::SubReg { dst, src, .. } => {
+                    let (r, ovf) = self.regs[*dst].overflowing_sub(self.regs[*src]);
+                    self.regs[*dst] = r;
+                    self.flag_ovf = ovf;
                     pc += 1;
                 }
                 X86Inst::SubRegImm(d, k) => {
                     self.regs[*d] = self.regs[*d].wrapping_sub(*k);
                     pc += 1;
                 }
-                X86Inst::ImulReg(d, s) => {
-                    self.regs[*d] = self.regs[*d].wrapping_mul(self.regs[*s]);
+                X86Inst::ImulReg { dst, src, .. } => {
+                    let (r, ovf) = self.regs[*dst].overflowing_mul(self.regs[*src]);
+                    self.regs[*dst] = r;
+                    self.flag_ovf = ovf;
                     pc += 1;
                 }
                 X86Inst::Cqo => {
@@ -1350,6 +2205,42 @@ impl X86Machine {
                     self.regs[RAX] &= 0xFF;
                     pc += 1;
                 }
+                X86Inst::MovqXmmFromReg(x, r) => {
+                    self.xmm[*x] = f64::from_bits(self.regs[*r] as u64);
+                    pc += 1;
+                }
+                X86Inst::MovqRegFromXmm(r, x) => {
+                    self.regs[*r] = self.xmm[*x].to_bits() as i64;
+                    pc += 1;
+                }
+                X86Inst::Cvtsi2sd(x, r) => {
+                    self.xmm[*x] = self.regs[*r] as f64;
+                    pc += 1;
+                }
+                X86Inst::Addsd(a, b) => {
+                    self.xmm[*a] += self.xmm[*b];
+                    pc += 1;
+                }
+                X86Inst::Subsd(a, b) => {
+                    self.xmm[*a] -= self.xmm[*b];
+                    pc += 1;
+                }
+                X86Inst::Mulsd(a, b) => {
+                    self.xmm[*a] *= self.xmm[*b];
+                    pc += 1;
+                }
+                X86Inst::Divsd(a, b) => {
+                    self.xmm[*a] /= self.xmm[*b];
+                    pc += 1;
+                }
+                X86Inst::Ucomisd(a, b) => {
+                    let va = self.xmm[*a];
+                    let vb = self.xmm[*b];
+                    self.flag_eq = va == vb;
+                    self.flag_lt = va < vb;
+                    self.flag_gt = va > vb;
+                    pc += 1;
+                }
                 X86Inst::Jmp(lbl) => {
                     pc = *func.labels.get(lbl).ok_or_else(|| format!("unknown x86 label '{}'", lbl))?;
                 }
@@ -1361,13 +2252,14 @@ impl X86Machine {
                     }
                 }
                 X86Inst::Call(target) => {
-                    if self.regs[RSP] % 16 != 0 {
-                        return Err(format!(
-                            "System V x86-64 ABI violation in '{}': rsp=0x{:x} not 16-byte aligned before `call {}`",
-                            func.canonical, self.regs[RSP], target
-                        ));
-                    }
+                    let bare = target.strip_prefix('_').unwrap_or(target);
                     if let Some(callee) = by_sym.get(target) {
+                        if self.regs[RSP] % 16 != 0 {
+                            return Err(format!(
+                                "System V x86-64 ABI violation in '{}': rsp=0x{:x} not 16-byte aligned before `call {}`",
+                                func.canonical, self.regs[RSP], target
+                            ));
+                        }
                         self.regs[RSP] = self.regs[RSP].wrapping_sub(8);
                         self.mem.insert(self.regs[RSP], (pc as i64) + 1);
                         let ret = self.exec_fn(callee, by_sym, depth + 1)?;
@@ -1375,11 +2267,59 @@ impl X86Machine {
                             return Ok(None);
                         }
                         pc += 1;
-                    } else if target == "_ep_abs" || target == "ep_abs" {
-                        self.regs[RAX] = self.regs[RDI].wrapping_abs();
-                        pc += 1;
                     } else {
-                        return Ok(None);
+                        match bare {
+                            "ep_abs" => {
+                                self.regs[RAX] = self.regs[RDI].wrapping_abs();
+                                pc += 1;
+                            }
+                            "calloc" => {
+                                let total = self.regs[RDI].saturating_mul(self.regs[RSI]);
+                                self.regs[RAX] = self.heap.alloc(total, &mut self.mem);
+                                pc += 1;
+                            }
+                            "create_list" => {
+                                self.regs[RAX] = self.heap.create_list(&mut self.mem);
+                                pc += 1;
+                            }
+                            "append_list" => {
+                                self.regs[RAX] = self.heap.append_list(self.regs[RDI], self.regs[RSI], &mut self.mem);
+                                pc += 1;
+                            }
+                            "get_list" => {
+                                if let Some(v) = self.heap.get_list(self.regs[RDI], self.regs[RSI], &self.mem) {
+                                    self.regs[RAX] = v;
+                                    pc += 1;
+                                } else {
+                                    return Ok(None);
+                                }
+                            }
+                            "set_list" => {
+                                if let Some(v) = self.heap.set_list(self.regs[RDI], self.regs[RSI], self.regs[RDX], &mut self.mem) {
+                                    self.regs[RAX] = v;
+                                    pc += 1;
+                                } else {
+                                    return Ok(None);
+                                }
+                            }
+                            "length_list" => {
+                                self.regs[RAX] = self.heap.length_list(self.regs[RDI], &self.mem);
+                                pc += 1;
+                            }
+                            "create_map" => {
+                                self.regs[RAX] = self.heap.create_map(&mut self.mem);
+                                pc += 1;
+                            }
+                            "map_insert" => {
+                                self.regs[RAX] = self.heap.map_insert(self.regs[RDI], self.regs[RSI], self.regs[RDX]);
+                                pc += 1;
+                            }
+                            "map_get_val" => {
+                                self.regs[RAX] = self.heap.map_get(self.regs[RDI], self.regs[RSI]);
+                                pc += 1;
+                            }
+                            _ => return Ok(None),
+                        }
                     }
                 }
                 X86Inst::Ret => {
@@ -1403,7 +2343,6 @@ impl X86Machine {
                             func.canonical
                         ));
                     }
-                    // Pop return address just like hardware `ret`
                     self.regs[RSP] = self.regs[RSP].wrapping_add(8);
                     return Ok(Some(self.regs[RAX]));
                 }
@@ -1425,8 +2364,12 @@ fn verify_x86_64(
         arch: TargetArch::X86_64,
         functions_verified: 0,
         instructions_checked: 0,
+        cfg_blocks_verified: 0,
         div_guards_verified: 0,
         proven_div_elisions_verified: 0,
+        proven_bounds_elisions_verified: 0,
+        overflow_guards_verified: 0,
+        proven_overflow_elisions_verified: 0,
         equivalence_vectors_passed: 0,
         errors: Vec::new(),
     };
@@ -1456,34 +2399,75 @@ fn verify_x86_64(
         }
     }
 
-    // 2. Audit every emitted function
+    // 2. Audit every emitted function: CFG, div-zero, bounds elision, overflow elision
     for func in &funcs {
         report.instructions_checked += func.insts.len();
+        report.cfg_blocks_verified += verify_x86_cfg(func, &mut report.errors);
+
         for (idx, ins) in func.insts.iter().enumerate() {
-            if let X86Inst::Idiv { rhs, proven_span } = ins {
-                // Preceded by `cmp rhs, 0; jne ok; ud2; cqo; idiv rhs`
-                let has_guard = idx >= 4
-                    && matches!(func.insts[idx - 4], X86Inst::CmpRegImm(r, 0) if r == *rhs)
-                    && matches!(func.insts[idx - 3], X86Inst::Jcc(X86Cond::Ne, _))
-                    && matches!(func.insts[idx - 2], X86Inst::Ud2)
-                    && matches!(func.insts[idx - 1], X86Inst::Cqo);
-                if has_guard {
-                    report.div_guards_verified += 1;
-                } else if let Some(sp) = proven_span {
-                    if verify_res.proven_div_spans.contains(sp) {
-                        report.proven_div_elisions_verified += 1;
+            match ins {
+                X86Inst::Idiv { rhs, proven_span } => {
+                    let has_guard = idx >= 4
+                        && matches!(func.insts[idx - 4], X86Inst::CmpRegImm(r, 0) if r == *rhs)
+                        && matches!(func.insts[idx - 3], X86Inst::Jcc(X86Cond::Ne, _))
+                        && matches!(func.insts[idx - 2], X86Inst::Ud2)
+                        && matches!(func.insts[idx - 1], X86Inst::Cqo);
+                    if has_guard {
+                        report.div_guards_verified += 1;
+                    } else if let Some(sp) = proven_span {
+                        if verify_res.proven_div_spans.contains(sp) {
+                            report.proven_div_elisions_verified += 1;
+                        } else {
+                            report.errors.push(format!(
+                                "x86-64 unverified div elision in '{}': claimed proven @{}:{} not in VerificationResult",
+                                func.canonical, sp.0, sp.1
+                            ));
+                        }
                     } else {
                         report.errors.push(format!(
-                            "x86-64 unverified div elision in '{}': claimed proven @{}:{} not in VerificationResult",
-                            func.canonical, sp.0, sp.1
+                            "x86-64 unguarded `idiv` at instruction #{} in '{}' without static proof span",
+                            idx, func.canonical
                         ));
                     }
-                } else {
-                    report.errors.push(format!(
-                        "x86-64 unguarded `idiv` at instruction #{} in '{}' without static proof span",
-                        idx, func.canonical
-                    ));
                 }
+                X86Inst::MovRegMem { mem: X86Mem::BaseIdxScale(_, _, _), proven_bounds, .. }
+                | X86Inst::MovMemReg { mem: X86Mem::BaseIdxScale(_, _, _), proven_bounds, .. } => {
+                    if let Some(sp) = proven_bounds {
+                        if verify_res.proven_bounds_spans.contains(sp) {
+                            report.proven_bounds_elisions_verified += 1;
+                        } else {
+                            report.errors.push(format!(
+                                "x86-64 forged bounds elision in '{}': claimed proven-inbounds @{}:{} not in VerificationResult",
+                                func.canonical, sp.0, sp.1
+                            ));
+                        }
+                    } else {
+                        report.errors.push(format!(
+                            "x86-64 unverified indexed list memory access at instruction #{} in '{}' without proven-inbounds proof",
+                            idx, func.canonical
+                        ));
+                    }
+                }
+                X86Inst::AddReg { proven_ovf, .. }
+                | X86Inst::SubReg { proven_ovf, .. }
+                | X86Inst::ImulReg { proven_ovf, .. } => {
+                    if idx + 2 < func.insts.len()
+                        && matches!(func.insts[idx + 1], X86Inst::Jcc(X86Cond::No, _))
+                        && matches!(func.insts[idx + 2], X86Inst::Ud2)
+                    {
+                        report.overflow_guards_verified += 1;
+                    } else if let Some(sp) = proven_ovf {
+                        if verify_res.proven_overflow_spans.contains(sp) {
+                            report.proven_overflow_elisions_verified += 1;
+                        } else {
+                            report.errors.push(format!(
+                                "x86-64 forged overflow elision in '{}': claimed proven-no-overflow @{}:{} not in VerificationResult",
+                                func.canonical, sp.0, sp.1
+                            ));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         report.functions_verified += 1;
@@ -1656,21 +2640,193 @@ To main returning Int:
         let mir_mod = MirModule::lower_program(&prog);
         let vr = VerificationResult::default(); // NO proven_div_spans!
 
-        // Manually craft ARM64 assembly that omitted the div-by-zero guard
         let mut arm_cg = NativeCodegen::new(true);
         let arm_asm = arm_cg.generate(&prog).expect("gen");
-        // Verify unpatched guarded assembly passes div guard check
         let rep_ok = verify_native_assembly(TargetArch::Arm64, &arm_asm, &mir_mod, &vr);
         assert!(rep_ok.errors.is_empty(), "guarded asm should pass: {:?}", rep_ok.errors);
         assert!(rep_ok.div_guards_verified >= 1);
 
-        // Strip `brk #1` from the guard -> machine model MUST reject unguarded sdiv!
         let bad_asm = arm_asm.replace("    brk #1\n", "");
         let rep_bad = verify_native_assembly(TargetArch::Arm64, &bad_asm, &mir_mod, &vr);
         assert!(
             rep_bad.errors.iter().any(|e| e.contains("unguarded `sdiv`")),
             "expected unguarded sdiv rejection, got {:?}",
             rep_bad.errors
+        );
+    }
+
+    #[test]
+    fn test_machine_model_verifies_structs_enums_floats_bounds_and_overflow_elision() {
+        let src = r#"
+define structure Pair:
+    field a as Int
+    field b as Int
+
+define sum on Pair returning Int:
+    return self.a + self.b
+
+define choice Opt:
+    variant None
+    variant Some with v as Int
+
+define unwrap_or with o as Opt and d as Int returning Int:
+    check o:
+        if None:
+            return d
+        if Some with v:
+            return v
+    return d
+
+define safe_head with xs as List returning Int:
+    requires length_list(xs) > 0
+    return get_list(xs and 0)
+
+define safe_add with a as Int and b as Int returning Int:
+    requires a >= 0 and a <= 100
+    requires b >= 0 and b <= 100
+    return a + b
+
+define scale_f with x as Float returning Float:
+    return (x * 2.0) + 1.5
+
+define main:
+    set p to create Pair:
+        a is 10
+        b is 32
+    set o to Some with p.sum()
+    set xs to [7, 8, 9]
+    set h to safe_head(xs)
+    set s to safe_add(h and unwrap_or(o and 0))
+    set f to scale_f(3.0)
+    if f > 7.0:
+        return s
+    return 0
+"#;
+        let mut lex = Lexer::new(src);
+        let toks = lex.tokenize().expect("lex");
+        let mut par = Parser::new(toks);
+        let prog = par.parse_program().expect("parse");
+        let mir_mod = MirModule::lower_program(&prog);
+        let v = ContractVerifier::new(&prog, false, Path::new("."), false).with_strict_options(true, false);
+        let vr = v.verify_program(&prog, &mir_mod);
+        assert!(vr.errors.is_empty(), "verifier errors: {:?}", vr.errors);
+        assert!(!vr.proven_bounds_spans.is_empty(), "expected proven bounds span");
+        assert!(!vr.proven_overflow_spans.is_empty(), "expected proven overflow span");
+
+        // ARM64 full-CFG + bounds + overflow + float + struct/enum verification
+        let mut arm_cg = NativeCodegen::new(true);
+        arm_cg.proven_div_spans = vr.proven_div_spans.clone();
+        arm_cg.proven_contract_spans = vr.proven_contract_spans.clone();
+        arm_cg.proven_bounds_spans = vr.proven_bounds_spans.clone();
+        arm_cg.proven_overflow_spans = vr.proven_overflow_spans.clone();
+        arm_cg.check_overflow = true;
+        let arm_asm = arm_cg.generate(&prog).expect("arm64 gen");
+        let arm_rep = verify_native_assembly(TargetArch::Arm64, &arm_asm, &mir_mod, &vr);
+        assert!(arm_rep.errors.is_empty(), "ARM64 errors: {:?}", arm_rep.errors);
+        assert!(arm_rep.proven_bounds_elisions_verified >= 1, "expected proven bounds elision on ARM64");
+        assert!(arm_rep.proven_overflow_elisions_verified >= 1, "expected proven overflow elision on ARM64");
+        assert!(arm_rep.cfg_blocks_verified >= 6, "expected multi-block CFG verification on ARM64");
+
+        // x86-64 full-CFG + bounds + overflow + float + struct/enum verification
+        let mut x86_cg = X86_64Codegen::new(false);
+        x86_cg.proven_div_spans = vr.proven_div_spans.clone();
+        x86_cg.proven_contract_spans = vr.proven_contract_spans.clone();
+        x86_cg.proven_bounds_spans = vr.proven_bounds_spans.clone();
+        x86_cg.proven_overflow_spans = vr.proven_overflow_spans.clone();
+        x86_cg.check_overflow = true;
+        let x86_asm = x86_cg.generate(&prog).expect("x86_64 gen");
+        let x86_rep = verify_native_assembly(TargetArch::X86_64, &x86_asm, &mir_mod, &vr);
+        assert!(x86_rep.errors.is_empty(), "x86-64 errors: {:?}", x86_rep.errors);
+        assert!(x86_rep.proven_bounds_elisions_verified >= 1, "expected proven bounds elision on x86-64");
+        assert!(x86_rep.proven_overflow_elisions_verified >= 1, "expected proven overflow elision on x86-64");
+        assert!(x86_rep.cfg_blocks_verified >= 6, "expected multi-block CFG verification on x86-64");
+    }
+
+    #[test]
+    fn test_machine_model_rejects_forged_bounds_overflow_and_untaken_branch_imbalance() {
+        let src = "To main returning Int:\n    Return 0.\n";
+        let mut lex = Lexer::new(src);
+        let toks = lex.tokenize().expect("lex");
+        let mut par = Parser::new(toks);
+        let prog = par.parse_program().expect("parse");
+        let mir_mod = MirModule::lower_program(&prog);
+        let empty_vr = VerificationResult::default();
+
+        // 1. Forged bounds elision + forged overflow elision + untaken branch stack leak on ARM64
+        let forged_arm = r#"
+.text
+.globl _ep_bad
+_ep_bad:
+    sub sp, sp, #16
+    stp x29, x30, [sp, #0]
+    add x29, sp, #0
+    // proven-inbounds get_list @999:999
+    ldr x0, [x11, x10, lsl #3]
+    // proven-no-overflow add @999:998
+    add x0, x9, x10
+    cmp x0, #0
+    b.eq L_untaken
+    b L_done
+L_untaken:
+    sub sp, sp, #16
+L_done:
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #16
+    ret
+"#;
+        let arm_rep = verify_native_assembly(TargetArch::Arm64, forged_arm, &mir_mod, &empty_vr);
+        assert!(
+            arm_rep.errors.iter().any(|e| e.contains("forged bounds elision")),
+            "expected forged bounds rejection, got {:?}",
+            arm_rep.errors
+        );
+        assert!(
+            arm_rep.errors.iter().any(|e| e.contains("forged overflow elision")),
+            "expected forged overflow rejection, got {:?}",
+            arm_rep.errors
+        );
+        assert!(
+            arm_rep.errors.iter().any(|e| e.contains("CFG stack imbalance")),
+            "expected CFG untaken-branch stack imbalance rejection, got {:?}",
+            arm_rep.errors
+        );
+
+        // 2. Same checks on x86-64
+        let forged_x86 = r#"
+.text
+.intel_syntax noprefix
+.globl _ep_bad
+_ep_bad:
+    push rbp
+    mov rbp, rsp
+    # proven-inbounds get_list @999:999
+    mov rax, [r11 + rcx*8]
+    # proven-no-overflow add @999:998
+    add rax, rcx
+    cmp rax, 0
+    je L_untaken
+    jmp L_done
+L_untaken:
+    push rax
+L_done:
+    pop rbp
+    ret
+"#;
+        let x86_rep = verify_native_assembly(TargetArch::X86_64, forged_x86, &mir_mod, &empty_vr);
+        assert!(
+            x86_rep.errors.iter().any(|e| e.contains("forged bounds elision")),
+            "expected x86-64 forged bounds rejection, got {:?}",
+            x86_rep.errors
+        );
+        assert!(
+            x86_rep.errors.iter().any(|e| e.contains("forged overflow elision")),
+            "expected x86-64 forged overflow rejection, got {:?}",
+            x86_rep.errors
+        );
+        assert!(
+            x86_rep.errors.iter().any(|e| e.contains("CFG stack imbalance")),
+            "expected x86-64 CFG stack imbalance rejection, got {:?}",
+            x86_rep.errors
         );
     }
 }

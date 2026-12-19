@@ -1,0 +1,162 @@
+# ErnosPlain Self-Hosted SMT-LIB2 Emitter & External Z3/CVC5 Solver Hook (`--emit-smt`, `--smt=...`)
+
+define ep_smt_collect_vars with expr and vars:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 3:
+        set nm to string_concat(get_list(expr and 1) and "")
+        if ck_list_has(vars and nm) == 0:
+            set ok to append_list(vars and nm)
+        return 0
+    if t == 4 || t == 5 || t == 14:
+        set ok1 to ep_smt_collect_vars(get_list(expr and 1) and vars)
+        set ok2 to ep_smt_collect_vars(get_list(expr and 3) and vars)
+        return 0
+    if t == 6:
+        set cargs to get_list(expr and 2)
+        set i to 0
+        repeat while i < length_list(cargs):
+            set oka to ep_smt_collect_vars(get_list(cargs and i) and vars)
+            set i to i + 1
+        return 0
+    if t == 20 || t == 32 || t == 43 || t == 50 || t == 58:
+        return ep_smt_collect_vars(get_list(expr and 1) and vars)
+    return 0
+
+define ep_smt_expr_to_sexp with expr:
+    if expr == 0:
+        return "0"
+    set t to get_list(expr and 0)
+    if t == 1:
+        set v to get_list(expr and 1)
+        if v < 0:
+            return string_concat("(- " and string_concat(int_to_string(0 - v) and ")"))
+        return int_to_string(v)
+    if t == 31:
+        if get_list(expr and 1) == 1:
+            return "true"
+        return "false"
+    if t == 3:
+        return string_concat(get_list(expr and 1) and "")
+    if t == 43: # UNARY_NEG
+        return string_concat("(- " and string_concat(ep_smt_expr_to_sexp(get_list(expr and 1)) and ")"))
+    if t == 32: # UNARY_NOT
+        return string_concat("(not " and string_concat(ep_smt_expr_to_sexp(get_list(expr and 1)) and ")"))
+    if t == 4: # BINARY
+        set l to ep_smt_expr_to_sexp(get_list(expr and 1))
+        set op to get_list(expr and 2)
+        set r to ep_smt_expr_to_sexp(get_list(expr and 3))
+        set os to "+"
+        if op == 2:
+            set os to "-"
+        if op == 3:
+            set os to "*"
+        if op == 4:
+            set os to "div"
+        if op == 5:
+            set os to "mod"
+        return string_concat("(" and string_concat(os and string_concat(" " and string_concat(l and string_concat(" " and string_concat(r and ")"))))))
+    if t == 5: # COMP
+        set l to ep_smt_expr_to_sexp(get_list(expr and 1))
+        set op to get_list(expr and 2)
+        set r to ep_smt_expr_to_sexp(get_list(expr and 3))
+        set os to "="
+        if op == 1:
+            set os to "<"
+        if op == 2:
+            set os to ">"
+        if op == 3:
+            set os to "="
+        if op == 4:
+            set os to "distinct"
+        if op == 5:
+            set os to "<="
+        if op == 6:
+            set os to ">="
+        return string_concat("(" and string_concat(os and string_concat(" " and string_concat(l and string_concat(" " and string_concat(r and ")"))))))
+    if t == 14: # LOGICAL
+        set l to ep_smt_expr_to_sexp(get_list(expr and 1))
+        set op to get_list(expr and 2)
+        set r to ep_smt_expr_to_sexp(get_list(expr and 3))
+        if op == 1:
+            return string_concat("(and " and string_concat(l and string_concat(" " and string_concat(r and ")"))))
+        return string_concat("(or " and string_concat(l and string_concat(" " and string_concat(r and ")"))))
+    if t == 6: # CALL
+        set cn to string_concat(get_list(expr and 1) and "")
+        set cargs to get_list(expr and 2)
+        if ("length_list" equals cn || "ep_len" equals cn) && length_list(cargs) >= 1:
+            return string_concat("(ep_len " and string_concat(ep_smt_expr_to_sexp(get_list(cargs and 0)) and ")"))
+        if "get_list" equals cn && length_list(cargs) >= 2:
+            return string_concat("(ep_get " and string_concat(ep_smt_expr_to_sexp(get_list(cargs and 0)) and string_concat(" " and string_concat(ep_smt_expr_to_sexp(get_list(cargs and 1)) and ")"))))
+        return "0"
+    if t == 56 || t == 57: # FORALL / EXISTS
+        set qv to string_concat(get_list(expr and 1) and "")
+        set qbody to ep_smt_expr_to_sexp(get_list(expr and 5))
+        if t == 56:
+            return string_concat("(forall ((" and string_concat(qv and string_concat(" Int)) " and string_concat(qbody and ")"))))
+        return string_concat("(exists ((" and string_concat(qv and string_concat(" Int)) " and string_concat(qbody and ")"))))
+    if t == 20 || t == 50 || t == 58:
+        return ep_smt_expr_to_sexp(get_list(expr and 1))
+    return "0"
+
+define ep_smt_build_query with fn_name and assumptions and goal_expr:
+    set sb to create_list()
+    set vars to create_list()
+    set ai to 0
+    repeat while ai < length_list(assumptions):
+        set okc to ep_smt_collect_vars(get_list(assumptions and ai) and vars)
+        set ai to ai + 1
+    set okcg to ep_smt_collect_vars(goal_expr and vars)
+    set d to append_list(sb and "; ErnosPlain SMT-LIB2 VC for ")
+    set d to append_list(sb and fn_name)
+    set d to append_list(sb and "\n(set-logic AUFNIA)\n(declare-fun ep_len (Int) Int)\n(declare-fun ep_get (Int Int) Int)\n")
+    set vi to 0
+    repeat while vi < length_list(vars):
+        set d to append_list(sb and "(declare-const ")
+        set d to append_list(sb and string_concat(get_list(vars and vi) and ""))
+        set d to append_list(sb and " Int)\n")
+        set vi to vi + 1
+    set ai2 to 0
+    repeat while ai2 < length_list(assumptions):
+        set d to append_list(sb and "(assert ")
+        set d to append_list(sb and ep_smt_expr_to_sexp(get_list(assumptions and ai2)))
+        set d to append_list(sb and ")\n")
+        set ai2 to ai2 + 1
+    set d to append_list(sb and "(assert (not ")
+    set d to append_list(sb and ep_smt_expr_to_sexp(goal_expr))
+    set d to append_list(sb and "))\n(check-sat)\n")
+    return cv_join_chunks(sb)
+
+# Invoke external Z3 or CVC5 solver if requested/available.
+# Returns: 1 = unsat (proven), 2 = sat (counterexample), 0 = unknown/unavailable
+define ep_smt_run_solver with smt_text and smt_mode:
+    if "off" equals smt_mode || string_length(smt_mode) == 0:
+        return 0
+    set bin to ""
+    if "z3" equals smt_mode:
+        if ep_system("command -v z3 >/dev/null 2>&1") == 0:
+            set bin to "z3"
+    else:
+        if "cvc5" equals smt_mode:
+            if ep_system("command -v cvc5 >/dev/null 2>&1") == 0:
+                set bin to "cvc5"
+        else:
+            if ep_system("command -v z3 >/dev/null 2>&1") == 0:
+                set bin to "z3"
+            else:
+                if ep_system("command -v cvc5 >/dev/null 2>&1") == 0:
+                    set bin to "cvc5"
+    if string_length(bin) == 0:
+        return 0
+    set qpath to "/tmp/epc_smt_query.smt2"
+    set opath to "/tmp/epc_smt_out.txt"
+    set okw to write_file_content(qpath and smt_text)
+    set cmd to string_concat(bin and string_concat(" " and string_concat(qpath and string_concat(" > " and string_concat(opath and " 2>/dev/null")))))
+    set rc to ep_system(cmd)
+    set out to read_file_content(opath)
+    if string_contains(out and "unsat") == 1:
+        return 1
+    if string_contains(out and "sat") == 1:
+        return 2
+    return 0
