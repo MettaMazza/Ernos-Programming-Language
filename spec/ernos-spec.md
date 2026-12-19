@@ -10,12 +10,12 @@ ErnosPlain source files are encoded in UTF-8. The language is case-sensitive.
 define, set, to, display, return, if, else, repeat, while,
 and, or, not, is, as, returning, plus, minus, times, divided by,
 modulo, is less than, is greater than, equals, not equals,
-true, false, import, external, borrow, structure, field, create,
-choice, variant, check, for, each, in, range, spawn, send,
-receive, from, await, async, try, on, trait, implement, break,
-continue, channel, given, of, with, and also, or else, private,
-requires, ensures, invariant, decreases, assert, prove, old,
-total, ghost, lemma, by, nogc, trusted, forall, exists, todo
+true, false, import, external, borrow, mut, mutable, structure,
+field, create, choice, variant, check, for, each, in, range, spawn,
+send, receive, from, await, async, try, on, trait, implement, type,
+any, dyn, break, continue, channel, given, of, with, and also,
+or else, private, requires, ensures, invariant, decreases, assert,
+prove, old, total, ghost, lemma, by, nogc, trusted, forall, exists, todo
 ```
 
 ### 1.3 Operators
@@ -59,10 +59,12 @@ ErnosPlain uses indentation (4 spaces) to delimit blocks, similar to Python.
 ### 2.2 Compound Types
 | Type | Description |
 |------|-------------|
-| `List of T` | Dynamic array (backed by `EpList` struct) |
-| `Structure` | Named record with typed fields |
-| `Choice` (enum) | Tagged union with variants |
-| `Fun(params, ret)` | Function type (for closures/HOF) |
+| `List of T` / `List<T>` | Dynamic array (backed by `EpList` struct) |
+| `Map<K, V>` | Hash map (backed by `EpMap` struct) |
+| `Structure` | Named record with typed fields (generic `<T>` supported) |
+| `Choice` (enum) | Tagged union with variants (generic `<T>` supported) |
+| `any <Trait>` / `dyn <Trait>` | Dynamic trait object fat pointer (`EpTraitObj` + `EpVTable_<Trait>`) |
+| `Fun(params, ret)` | Function type (for closures/HOF; mutable captures boxed via `EpCell`) |
 
 ### 2.3 Type Annotations
 ```
@@ -74,8 +76,12 @@ set name as Str to "Alice"
 
 ### 2.4 Type Inference
 When type annotations are omitted, the compiler infers types using
-unification-based inference (HM-style, without let-generalization). Declared
-return types, list-element types, and undefined names are enforced at compile time.
+Hindley-Milner unification with **let-polymorphism** (generalization and
+per-call-site instantiation for unannotated helpers and local closures),
+trait associated type resolution, and `borrow` auto-deref / implicit
+auto-borrow. Declared return types, container element/value types, associated
+type bindings, and undefined names are enforced at compile time in both `ernos`
+and `epc`.
 
 ---
 
@@ -127,20 +133,30 @@ define greet on User:
     return 0
 ```
 
-### 3.8 Traits
+### 3.8 Traits, Associated Types & Dynamic Trait Objects
 ```
 define trait Printable:
+    type Output
     define to_string with self returning Str
 
 implement Printable for User:
+    type Output is Str
     define to_string:
         return self.name
+
+define show with x as any Printable returning Str:
+    return x.to_string()
 ```
 
-### 3.9 Closures
+### 3.9 Closures (Value & Mutable `EpCell` Captures)
 ```
 set doubler to given x:
     return x * 2
+
+set count to 0
+set inc to given step:
+    set count to count + step
+    return count
 ```
 
 ---
@@ -289,27 +305,28 @@ display f"Hello {name}, age {age + 1}"
 Every value has exactly one owner. When the owner goes out of scope,
 the value is freed (stack values) or becomes GC-eligible (heap values).
 
-### 6.2 Borrowing
-Values can be borrowed with the `borrow` keyword:
-- Immutable borrows: multiple readers allowed
-- The borrower cannot outlive the owner
+### 6.2 Borrowing & Exclusive `mut borrow`
+Values can be borrowed with `borrow` (shared immutable) or `mut borrow` (exclusive mutable), tracked by Non-Lexical Lifetimes (NLL) in both `ernos` and `epc`:
+- **Shared `borrow`**: multiple simultaneous readers allowed; auto-derefs cleanly; mutating through a shared borrow is rejected (`E0037`).
+- **Exclusive `mut borrow`**: at most one mutable borrow may be active at a time with no overlapping shared or mutable aliases (`E0037`).
+- The borrower cannot outlive the owner or escape across thread boundaries (`E0036`).
 
 ### 6.3 Move Semantics
-Passing a heap-allocated value to a function without `borrow` transfers
-ownership. Using the value after the move is a compile-time error.
+Passing a heap-allocated value to a function without `borrow` / `mut borrow` transfers
+ownership. Using the value after the move is a compile-time error (`E0058`).
 
 ### 6.4 Garbage Collection
-Heap-allocated values (lists, maps, structs, enums, closures, dynamic strings) are managed by default by a generational mark-and-sweep garbage collector:
-- Thread-local GC root stacks (`__thread` storage)
+Heap-allocated values (lists, maps, structs, enums, closures, cells, trait objects, dynamic strings) are managed by default by a generational mark-and-sweep garbage collector:
+- Thread-local GC root stacks (`__thread` storage) registered in a dynamic growable thread registry (no fixed 256-thread cap)
 - `ep_gc_push_root` / `ep_gc_pop_roots` for scope tracking
 - O(1) write-barrier remembered set for minor collections
 - Stop-the-world major collection across all registered threads
 
 ### 6.5 Deterministic Zero-GC Ownership Mode (`--no-gc` / `nogc` / `Without GC.`)
 Functions annotated with `nogc` / `Without GC.` (or whole programs compiled with `--no-gc`) bypass the garbage collector completely:
-- Linear/affine ownership is enforced statically (`E0058` on use-after-move).
+- Exclusive `mut borrow` (`E0037`), linear/affine ownership (`E0058`), and static leak-freedom (`E0059` — rejecting discarded fresh allocations) are enforced statically in both `ernos` and `epc`.
 - Emitted functions contain **zero** `ep_gc_push_root` calls and **zero** GC safepoints.
-- NLL-guided deterministic RAII drops (`ep_nogc_drop_list`, `ep_nogc_drop_map`, `ep_nogc_drop_obj`) reclaim owned values at scope exit or reassignment, with move null-out preventing double-free.
+- NLL-guided deep recursive RAII destructors (`ep_nogc_drop_struct_*`, `ep_nogc_drop_enum_*`, `ep_nogc_drop_list_deep`, `ep_nogc_drop_map_deep`, `ep_nogc_drop_str`, `ep_nogc_drop_closure`, `ep_nogc_drop_cell`) reclaim nested owned graphs at scope exit or reassignment, with move null-out preventing double-free.
 - `main` asserts zero leaked allocations via `ep_nogc_assert_zero_leaks()` on exit.
 
 ---

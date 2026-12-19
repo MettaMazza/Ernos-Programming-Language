@@ -177,7 +177,7 @@ Every translation preserves comments, identifiers, string literals, and semantic
   - `epc` emits localized compilation failure banners for non-English sources.
 - **VS Code Grammar & Unicode LSP**:
   - [`ernosplain-syntax/ernosplain.tmLanguage.json`](../ernosplain-syntax/ernosplain.tmLanguage.json) is auto-generated from `i18n/languages.json` to highlight Classic, Fluid Prose, and all 10 world languages (headers, Unicode keywords, localized digits & punctuation).
-  - The built-in LSP (`ernos lsp`) supports Unicode identifiers, language-aware completions & hover, and localized diagnostics.
+  - Built-in JSON-RPC 2.0 Language Servers in **both** `ernos lsp` and self-hosted `epc --lsp` support Unicode identifiers, language-aware completions & hover, and localized diagnostics.
 
 ---
 

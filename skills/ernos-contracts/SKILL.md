@@ -5,7 +5,7 @@ description: Author statically verified ErnosPlain code with contracts (`require
 
 # ErnosPlain Contracts, Proof Kernel, Ownership & Verification Skill
 
-Use this skill whenever writing, auditing, or repairing verified ErnosPlain programs (`--verify`, `--check-proofs`, `--verify-native`, `--no-gc`) or diagnosing `E0050`–`E0058` errors.
+Use this skill whenever writing, auditing, or repairing verified ErnosPlain programs (`--verify`, `--check-proofs`, `--check-overflow`, `--no-axioms`, `--verify-native`, `--no-gc`) or diagnosing `E0037`, `E0050`–`E0059` errors.
 
 ## 1. Verification, Proof & Ownership Syntax (Classic & Fluid Prose)
 
@@ -136,14 +136,15 @@ To sum_deterministic returning Int:
     Return get_list(xs and 0) + map_get_val(m and "k").
     # 0 GC roots; xs and m are deterministically freed via ep_nogc_drop_*!
 ```
-- Compile with `ernos --no-gc --verify --asan file.ep` (or `epc --no-gc --verify --asan file.ep`) to verify zero GC roots, zero `E0058` use-after-move violations, and exit-time `ep_nogc_assert_zero_leaks()`.
+- Compile with `ernos --no-gc --verify --asan file.ep` (or `epc --no-gc --verify --asan file.ep`) to verify zero GC roots, exclusive `mut borrow` (`E0037`), linear/affine ownership (`E0058`), static leak-freedom (`E0059`), deep recursive RAII destructors (`ep_nogc_drop_struct_*`, `ep_nogc_drop_enum_*`, `ep_nogc_drop_list_deep`, `ep_nogc_drop_map_deep`, `ep_nogc_drop_str`, `ep_nogc_drop_closure`, `ep_nogc_drop_cell`), and exit-time `ep_nogc_assert_zero_leaks()`.
 
-### Proof Kernel, MIR Validation & Formal Native Verification
+### Proof Kernel, MIR Validation, Overflow Auditing & Formal Native Verification (Both `ernos` & `epc`)
 ```bash
-ernos --verify --check-proofs --emit-proofs app.ep        # audit ErnosTT certificates
-ernos --verify --emit-mir-opt app.ep                      # validate proof-carrying MIR opts
-ernos --verify --emit-smt --smt=auto app.ep               # SMT-LIB2 export + optional z3/cvc5
-ernos --native --verify --verify-native app.ep            # ARM64/x86-64 MachineModel validation
+ernos --verify --check-proofs --emit-proofs --check-overflow --no-axioms app.ep
+epc   --verify --check-proofs --emit-proofs --check-overflow --no-axioms app.ep
+ernos --verify --emit-mir-opt app.ep                      # validate proof-carrying MIR opts (also epc)
+ernos --verify --emit-smt --smt=auto app.ep               # SMT-LIB2 export + optional z3/cvc5 (also epc)
+ernos --native --verify --verify-native --check-overflow app.ep  # ARM64/x86-64 MachineModel (also epc)
 ```
 
 ### Trusted FFI Boundary

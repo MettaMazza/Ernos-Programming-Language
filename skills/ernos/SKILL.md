@@ -115,18 +115,20 @@ epc   to-prose app.ep --lang ja -o app_ja.ep --verify
    epc   --lsp
    ```
 
-5. **Inspect Typed CFG MIR + Polonius-style Liveness**:
+6. **Inspect Typed CFG MIR + Polonius-style Liveness (Both Compilers)**:
    ```bash
    ernos --emit-mir app.ep
+   epc   --emit-mir app.ep
    ```
 
-6. **Compile & run unit tests**:
+7. **Compile & run unit tests**:
    ```bash
    ernos test app.ep
+   epc   test app.ep
    ```
 
-7. **Use typed holes for incremental synthesis**:
-   Place `?`, `???`, `todo`, `todo("describe what goes here")`, or `to be decided` in any expression position and run `ernos --check --diag-format=json file.ep` to inspect the inferred `expected_type`, in-scope `locals`, and active `contracts` at each hole (`E0050`).
+8. **Use typed holes for incremental synthesis**:
+   Place `?`, `???`, `todo`, `todo("describe what goes here")`, or `to be decided` in any expression position and run `ernos --check --diag-format=json file.ep` (or `epc --check --diag-format=json file.ep`) to inspect the inferred `expected_type`, in-scope `locals`, and active `contracts` at each hole (`E0050`).
 
 ## 4. Key Built-ins & Types
 

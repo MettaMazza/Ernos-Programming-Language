@@ -167,7 +167,7 @@ Every language construct should read like a sentence a non-programmer could unde
 Symbol shortcuts (`+`, `<`, `==`, `&&`) are allowed as opt-in shorthands for experienced programmers. The plain English form is always the primary syntax.
 
 ### Self-Hosting is Non-Negotiable
-The self-hosted compiler (`epc.ep` + modules) must always compile itself using the Rust bootstrap compiler. This is the ultimate integration test. If the type checker rejects the self-hosted compiler, the type checker is too strict — not the self-hosted compiler is wrong. The self-hosted compiler is ~19,175 source lines of real, working ErnosPlain plus its generated runtime module. It is the language's own dogfood, and it bootstraps from a frozen C snapshot with no Rust in the loop.
+The self-hosted compiler (`epc.ep` + 14 `ep_*.ep` modules) must always compile itself using the Rust bootstrap compiler. This is the ultimate integration test. If the type checker rejects the self-hosted compiler, the type checker is too strict — not the self-hosted compiler is wrong. The self-hosted compiler is `23,240` source lines of real, working ErnosPlain plus its `6,954`-line generated runtime module. It is the language's own dogfood, and it bootstraps from a frozen C snapshot with no Rust in the loop.
 
 ### Cross-Platform by Default
 Ernos must work on:
@@ -204,17 +204,17 @@ Parser (parser.rs) → AST
     ↓
 Type Checker (type_check.rs) → Type-annotated AST + typed holes E0050 (errors = hard stop)
     ↓
-Borrow & Zero-GC Ownership Checker (borrow_check.rs, ownership.rs) → NLL borrows + linear/affine E0058
+Borrow & Zero-GC Ownership Checker (borrow_check.rs, ownership.rs) → NLL borrows + exclusive mut borrow E0037 + linear/affine E0058 + static leak-freedom E0059
     ↓
 Typed CFG MIR (mir.rs) → Static Verifier (verifier.rs, verify_cache.rs) → ProofKernel (proof_kernel.rs) + optional SMT (smt.rs)
     ↓
 Proof-Carrying MIR Optimizer & Validator (mir_opt.rs) + AST Optimizer (optimizer.rs)
     ↓
-Codegen (codegen.rs) → C source (generational GC or zero-GC RAII `ep_nogc_*`) → Clang/GCC → Native binary
+Codegen (codegen.rs) → C source (generational GC or deep recursive zero-GC RAII `ep_nogc_*`) → Clang/GCC → Native binary
 
-Alternative: --native [--verify --verify-native] flag (supported AST subset)
-    Codegen (native_codegen.rs / x86_64_codegen.rs) → ARM64 or x86_64 assembly
-    → MachineModel Validator (machine_model.rs) + shared C runtime → assembler/linker → native binary
+Alternative: --native [--verify --verify-native --check-overflow] flag (both `ernos` and `epc`)
+    Codegen (native_codegen.rs / x86_64_codegen.rs / ep_native.ep) → ARM64 or x86_64 assembly
+    → Full-CFG MachineModel Validator (machine_model.rs / ep_native.ep) + shared C runtime → assembler/linker → native binary
 ```
 
 ---
@@ -231,9 +231,11 @@ Everything is `long long` at the C level. The type system is a compile-time over
 | `DynStr` | Pointer to `malloc'd char*` cast to `long long` | Same, but freed at scope exit |
 | `Any` | Raw `long long` | Could be int, string, list, etc. — determined by context |
 | `List` | Pointer to `EpList*` cast to `long long` | Cast back for list ops |
+| `Map` | Pointer to `EpMap*` cast to `long long` | Cast back for map ops |
 | `Struct(Name)` | Pointer to `EpStruct_Name*` cast to `long long` | Cast back for field access |
 | `Enum(Name)` | Pointer to `EpEnum_Name*` cast to `long long` | Cast back, check tag for variant |
-| `Closure` | Pointer to `EpClosure*` cast to `long long` | Magic number distinguishes from raw function ptr |
+| `TraitObj(Trait)` | Pointer to `EpTraitObj*` (data + `EpVTable_Trait*`) | Dynamic vtable dispatch (`any <Trait>`) |
+| `Closure` | Pointer to `EpClosure*` cast to `long long` | Magic number distinguishes from raw function ptr; mutable captures use `EpCell*` |
 
 This means `get_list(list and 0)` returns a `long long` that could be an int, a string pointer, or a list pointer. The type checker tracks what it is at compile time, but at runtime it's just bits.
 
@@ -360,13 +362,23 @@ set result to try risky_operation()
 # External functions (FFI with C)
 external define c_function with param1 and param2 returning Int:
 
-# Traits
+# Traits, Associated Types & Dynamic Trait Objects
 define trait Printable:
+    type Output
     define to_string with self returning Str
 
 implement Printable for User:
+    type Output is Str
     define to_string:
         return self.name
+
+define show_any with item as any Printable returning Str:
+    return item.to_string()
+
+# Exclusive Mutable Borrows
+define push_one with mut borrow xs as List:
+    append_list(xs and 1)
+    return 0
 
 # Comments
 # This is a comment
@@ -441,14 +453,15 @@ All FFI functions work with `long long` arguments. Pointers and integers are pas
 ### CLI Subcommands
 
 ```bash
-# Compile, verify, and run
+# Compile, verify, and run (full dual-compiler parity in both `ernos` and `epc`)
 ernos program.ep                                       # Compile to ./program, then run
-ernos program.ep --verify --check-proofs               # Strict static verification + ErnosTT ProofKernel audit
+ernos program.ep --verify --check-proofs --check-overflow --no-axioms  # Strict verification + ErnosTT audit + overflow (E0057) + zero-axiom (E0056)
 ernos program.ep --verify --emit-proofs --emit-smt     # Dump proof certificates & SMT-LIB2 VCs (--smt=auto|z3|cvc5|off)
 ernos program.ep --verify --emit-mir-opt               # Proof-carrying MIR optimizer + translation validation
-ernos program.ep --native --verify --verify-native     # ARM64/x86-64 native assembly + MachineModel validation
-ernos program.ep --no-gc --verify --asan               # Deterministic zero-GC ownership (0 GC roots, E0058, 0 leaks)
+ernos program.ep --native --verify --verify-native --check-overflow    # ARM64/x86-64 native assembly + full-CFG MachineModel validation
+ernos program.ep --no-gc --verify --asan               # Deterministic zero-GC ownership (0 GC roots, E0037/E0058/E0059, deep RAII, 0 leaks)
 ernos --check --diag-format=json program.ep            # Machine-readable diagnostics, holes (E0050), verification stats
+ernos lsp                                              # JSON-RPC 2.0 LSP server (self-hosted equivalent: `epc --lsp`)
 
 # C header binding generation
 ernos bind header.h [-o bindings.ep] # Parse C header → ErnosPlain bindings
@@ -480,7 +493,8 @@ cargo build --release 2>&1 | tail -3
 # 3. Self-hosting gate (MANDATORY when type checker/codegen/parser changed)
 cargo run -- epc.ep && ./epc tests/test_basic_math.ep && ./test_basic_math
 
-# 4. Formal verification, native, and check-only safety gates
+# 4. Formal verification, full parity, native, and check-only safety gates
+bash tests/run_full_parity_gate.sh
 bash tests/run_rattle_parity_gate.sh
 bash tests/run_contracts_gate.sh
 bash tests/run_native_gate.sh
@@ -491,21 +505,21 @@ If ANY step fails, the change is not ready. Fix it before committing. Do not com
 
 ---
 
-## Known Constraints
+## Architecture Notes & Boundaries
 
-1. **All values are `long long`** — Float is supported via `int_to_float`, `float_to_int`, `float_to_string` conversions and `ep_dlcall_f0`–`ep_dlcall_f6` for calling C functions that take/return doubles
-2. **Single-file compilation** — the import system flattens everything into one C file
-3. **MonoType::Any for containers** — `get_list`, `pop_list`, `map_get_val`, `map_get_str` return `Any` to support heterogeneous data
-4. **No closures over mutable state** — closures capture by value at creation time
-5. **Default GC vs. Zero-GC Ownership (`--no-gc` / `Without GC.`)** — Default mode uses generational stop-the-world mark-and-sweep (`ep_gc_mutex`); `--no-gc` / `Without GC.` compiles with 0 GC roots, linear/affine move checking (`E0058`), deterministic RAII drops (`ep_nogc_drop_*`), and exit-time `ep_nogc_assert_zero_leaks()`
-6. **Thread limit** — maximum 256 concurrent threads (`EP_MAX_THREADS`)
-7. **No Windows support** — partial `#ifdef _WIN32` polyfills exist but are untested
-8. **Namespace imports** — `import "module" as alias` adds `alias_` prefixed function names
-9. **HOF with named functions** — passing named functions as arguments requires closure wrapping in some cases
-10. **Concurrency scale** — channel operations are safe up to ~500-1000 operations before GC pressure
-11. **Send/Sync checking** — spawn arguments and channel values must be Send. `Ref(T)` (borrowed references) are NOT Send (E0036). `Struct`/`Enum`/`List` are Send (owned values). All primitives are Send+Sync.
-12. **NLL borrow checker** — borrows expire at their last use point (non-lexical lifetimes), not at scope end. The checker pre-collects variable uses via `UseCollector` and tracks `LiveBorrow` lifetimes.
-13. **Verification & proof scope** — Built-in `ErnosTT` covers LIA (Fourier-Motzkin + Farkas multipliers + GCD cuts), intervals, symbolic deltas, midpoint divisions, quantifiers, and Tarjan SCC termination; non-linear arithmetic can be routed to `--smt=auto|z3|cvc5`. See `THREAT_MODEL.md`.
+1. **All values are `long long`** — Float is supported via bit-preserving IEEE-754 `double` operations, `int_to_float`/`float_to_int`/`float_to_string` conversions, and `ep_dlcall_f0`–`ep_dlcall_f6` for C FFI functions taking/returning doubles
+2. **Single-file compilation** — the import system flattens everything into one C file with canonical `realpath` resolution and per-module `private` visibility mangling
+3. **MonoType::Any for untyped containers** — typed `List<T>` and `Map<K, V>` propagate element/value types, while bare untyped `List`/`Map` fall back to `Any` to support heterogeneous containers
+4. **Mutable closure captures (`EpCell`)** — closures capturing outer variables that are mutated automatically box those bindings into shared `EpCell` cells (in both `ernos` and `epc`, with `ep_nogc_drop_cell` in zero-GC mode)
+5. **Default GC vs. Zero-GC Ownership (`--no-gc` / `Without GC.`)** — Default mode uses generational stop-the-world mark-and-sweep (`ep_gc_mutex`); `--no-gc` / `Without GC.` compiles with 0 GC roots, exclusive `mut borrow` checking (`E0037`), linear/affine move checking (`E0058`), static leak-freedom (`E0059`), deep recursive RAII destructors (`ep_nogc_drop_struct_*`, `ep_nogc_drop_enum_*`, `ep_nogc_drop_list_deep`, `ep_nogc_drop_map_deep`, `ep_nogc_drop_str`, `ep_nogc_drop_closure`, `ep_nogc_drop_cell`), and exit-time `ep_nogc_assert_zero_leaks()`
+6. **Dynamic thread registry** — concurrent threads grow dynamically (no fixed 256-thread cap; verified with 270+ concurrent threads in `tests/run_full_parity_gate.sh`)
+7. **Platform & environmental boundaries** — macOS ARM64/x86-64 and Linux (`x86_64`/`aarch64`) are live-verified end-to-end. Win32 `#ifdef _WIN32` runtime paths (`runtime/ep_runtime.c`) are statically audited and hardened, but live Windows binary execution requires a Windows host/runner (cannot run natively on macOS). See `THREAT_MODEL.md` for external TCB boundaries (host OS kernel, external `clang`/linker, CPU silicon).
+8. **Namespace imports** — `import "module" as alias` adds `alias_` prefixed function names while enforcing `private` visibility encapsulation
+9. **HOF with named functions** — named functions and `EpClosure*` values share unified indirect-call dispatch via `EP_CLOSURE_MAGIC`
+10. **Concurrency scale** — channels, task groups, and multi-worker spawns synchronize with the generational GC's dynamic thread registry and remembered set
+11. **Send/Sync checking** — spawn arguments and channel values must be Send. `Ref(T)` (borrowed references) are NOT Send (`E0036`). `Struct`/`Enum`/`List` are Send (owned values). All primitives are Send+Sync.
+12. **NLL borrow checker & exclusive `mut borrow`** — borrows expire at their last use statement position (non-lexical lifetimes), not at scope end. Shared `borrow` supports auto-deref / implicit auto-borrow, and exclusive `mut borrow` enforces aliasing & immutability (`E0037`) in both `ernos` and `epc`.
+13. **Verification & proof scope** — Built-in `ErnosTT` (in both `src/proof_kernel.rs` and self-hosted `ep_proof_kernel.ep`) covers LIA (Fourier-Motzkin + Farkas multipliers + GCD cuts), NIA (squares, signs, monotonicity), exact `i128` 64-bit signed overflow checking (`--check-overflow`, `E0057`), structural enum induction, mutable list framing, IEEE-754 float intervals, `--no-axioms` (`E0056`), midpoint divisions, quantifiers, and Tarjan SCC termination (`E0055`); arbitrary higher-degree polynomials can be routed to `--smt=auto|z3|cvc5`. See `THREAT_MODEL.md`.
 
 ---
 
@@ -544,7 +558,7 @@ Usage: `import "stdlib/bridge/sqlite"` — all functions use `ep_dlopen`/`ep_dls
 - Source files: `snake_case.ep`
 - Test files: `tests/test_feature_name.ep` with optional `tests/test_feature_name.expected`
 - Stdlib modules: `stdlib/module_name.ep`
-- Self-hosted compiler: `epc.ep`, `ep_lexer.ep`, `ep_parser.ep`, `ep_check.ep`, `ep_optimizer.ep`, `ep_codegen.ep` (+ generated `ep_runtime_gen.ep`)
+- Self-hosted compiler (15 modules): `epc.ep`, `ep_i18n.ep`, `ep_i18n_tables.ep`, `ep_lexer.ep`, `ep_parser.ep`, `ep_proof_kernel.ep`, `ep_mir.ep`, `ep_smt.ep`, `ep_check.ep`, `ep_optimizer.ep`, `ep_codegen.ep`, `ep_native.ep`, `ep_lsp.ep`, `ep_emit_prose.ep`, and generated `ep_runtime_gen.ep`
 - Generated C: `filename_compiled.c` (temporary, cleaned up by compiler)
 - Generated binary: `./dirname/filename` (next to source file, same stem)
 
@@ -574,8 +588,8 @@ Usage: `import "stdlib/bridge/sqlite"` — all functions use `ep_dlopen`/`ep_dls
 10. Run ALL verification gates including self-hosting
 
 ### Modifying the type checker
-- The type checker uses unification-based inference (HM-style, without let-generalization) in `type_check.rs`
-- `MonoType` is the core type enum (`Int`, `Float`, `Bool`, `Str`, `DynStr`, `Any`, `List`, `Struct`, `Enum`, `Fun`, `Var`, `Unit`, `Ref`, `Future`)
+- The type checker uses Hindley-Milner unification with let-polymorphism (generalization + instantiation), explicit generics (`<T>`), trait associated types (`type Item`), dynamic trait objects (`any <Trait>` / `dyn <Trait>`), and `borrow` auto-deref / implicit auto-borrow in `src/type_check.rs` (mirrored in `ep_check.ep`)
+- `MonoType` is the core type enum (`Int`, `Float`, `Bool`, `Str`, `DynStr`, `Any`, `List`, `Map`, `Struct`, `Enum`, `TraitObj`, `Fun`, `Var`, `Unit`, `Ref`, `Future`)
 - `MonoType::is_send()` — returns true if the type can be safely transferred across thread boundaries
 - `MonoType::is_sync()` — returns true if the type can be safely shared between threads
 - `Ref(T)` is NOT Send — borrowed references cannot cross thread boundaries

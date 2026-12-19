@@ -2,7 +2,7 @@
 
 **Version 1.0.0**
 
-Ernos is a statically-typed, compiled programming language with plain English syntax, unification-based type inference, garbage-collected memory with ownership safety checks, and native code generation via C.
+Ernos is a statically-typed, compiled programming language with plain-prose syntax in 10 world languages, Hindley-Milner let-polymorphic type inference, formal static verification (`ErnosTT` proof kernel, MIR & ARM64/x86-64 machine-code validation), deterministic zero-GC ownership (`--no-gc`) alongside generational GC, and native code generation via C or direct ARM64/x86-64 assembly — implemented identically in both `ernos` (Rust) and self-hosted `epc`.
 
 ---
 
@@ -16,8 +16,8 @@ Ernos is a statically-typed, compiled programming language with plain English sy
 6. [Structs & Methods](#6-structs--methods)
 7. [Enums & Pattern Matching](#7-enums--pattern-matching)
 8. [Concurrency](#8-concurrency)
-9. [Ownership & Borrowing](#9-ownership--borrowing)
-10. [Closures & Higher-Order Functions](#10-closures--higher-order-functions)
+9. [Ownership, Borrowing & Exclusive `mut borrow`](#9-ownership-borrowing--exclusive-mut-borrow)
+10. [Closures, Mutable Captures (`EpCell`) & Higher-Order Functions](#10-closures-mutable-captures-epcell--higher-order-functions)
 11. [Error Handling](#11-error-handling)
 12. [Imports & Modules](#12-imports--modules)
 13. [Standard Library](#13-standard-library)
@@ -65,7 +65,7 @@ set name as Str to "Alice"
 set ratio as Float to 3.14
 ```
 
-Type annotations are optional — the unification-based inference engine determines types automatically.
+Type annotations are optional — Hindley-Milner let-polymorphic inference determines types automatically, including generalizing unannotated helper functions and local closures across multiple call-site types.
 
 ---
 
@@ -338,32 +338,43 @@ define main:
 
 ---
 
-## 9. Ownership & Borrowing
+## 9. Ownership, Borrowing & Exclusive `mut borrow`
 
-Ernos enforces memory safety at compile time:
+Ernos enforces memory safety at compile time across both `ernos` and `epc` using Non-Lexical Lifetimes (NLL), shared immutable `borrow` (with auto-deref and implicit auto-borrow), exclusive `mut borrow` (`E0037`), and optional deterministic zero-GC ownership (`--no-gc` / `Without GC.`, `E0058`/`E0059`):
 
 ```ernos
-# ✓ Valid: pass ownership
+# ✓ Valid: exclusive mutable borrow
+define push_one with mut borrow xs as List:
+    append_list(xs and 99)
+    return 0
+
+# ✗ REJECTED (E0037): cannot mutate through shared immutable borrow
+define bad_push with borrow xs as List:
+    append_list(xs and 1)      # Compilation error E0037!
+    return 0
+
+# ✗ REJECTED (E0036): cannot send borrowed reference to thread
 define consume with data:
     display data
     return 0
 
-# ✗ REJECTED: cannot send borrowed reference to thread
 define main:
     set x to create_list()
-    spawn consume(borrow x)    # Compilation error!
+    spawn consume(borrow x)    # Compilation error E0036!
     return 0
 ```
 
 Rules:
-- Each value has exactly one owner
-- Borrowing creates a reference without transferring ownership
-- Borrowed references cannot be sent to spawned threads
-- The compiler rejects violations before generating code
+- Each value has exactly one owner.
+- Shared `borrow` permits multiple simultaneous readers and auto-derefs cleanly, but forbids mutation (`E0037`).
+- Exclusive `mut borrow` permits in-place mutation while forbidding simultaneous aliases (`mut borrow` + `mut borrow` or `borrow` + `mut borrow` of the same owner, `E0037`).
+- Borrows expire at their last use statement position (NLL).
+- Borrowed references cannot be sent to spawned threads or channels (`E0036`).
+- Under `--no-gc` / `Without GC.`, linear/affine moves (`E0058`) and static leak-freedom (`E0059`) are enforced statically with deep recursive RAII destructors and exit-time `ep_nogc_assert_zero_leaks()`.
 
 ---
 
-## 10. Closures & Higher-Order Functions
+## 10. Closures, Mutable Captures (`EpCell`) & Higher-Order Functions
 
 ```ernos
 define apply with f and x as Int returning Int:
@@ -373,6 +384,14 @@ define main:
     set doubler to given x:
         return x * 2
     display apply(doubler and 21)    # 42
+
+    # Mutable outer-variable capture (automatically boxed into EpCell)
+    set count to 0
+    set inc to given step:
+        set count to count + step
+        return count
+    display inc(3)                   # 3
+    display inc(4)                   # 7
     return 0
 ```
 
@@ -521,25 +540,24 @@ Supported extensions: `.py`, `.c`, `.h`, `.js`, `.mjs`, `.go`, `.rs`, `.rb`, `.j
 ./program                            # Run the native binary
 ```
 
-### Build Modes
+### Build Modes (Full Parity in Both `ernos` and Self-Hosted `epc`)
 ```bash
 ernos program.ep --release                      # Compile with -O3 + LTO
 ernos program.ep --debug                        # Compile with -O0 + debug symbols
 ernos --check [--diag-format=json] program.ep   # Full static validation & typed holes (E0050)
-ernos --verify --check-proofs program.ep        # Strict verification + ErnosTT ProofKernel audit
+ernos --verify --check-proofs --check-overflow --no-axioms program.ep  # Strict proof audit + overflow (E0057) + zero-axiom (E0056)
 ernos --verify --emit-mir-opt program.ep        # Proof-carrying MIR optimizer & translation validation
 ernos --verify --emit-smt [--smt=auto] file.ep  # SMT-LIB2 export + optional z3/cvc5 solver bridge
-ernos --native --verify --verify-native file.ep # ARM64/x86-64 native codegen + MachineModel validation
-ernos --no-gc --verify [--asan] program.ep      # Deterministic zero-GC ownership (0 GC roots, E0058)
+ernos --native --verify --verify-native --check-overflow file.ep  # ARM64/x86-64 native codegen + full-CFG MachineModel
+ernos --no-gc --verify [--asan] program.ep      # Deterministic zero-GC ownership (0 GC roots, E0037/E0058/E0059, deep RAII)
+ernos lsp / epc --lsp                           # JSON-RPC 2.0 Language Server Protocol
 ernos format program.ep                         # Auto-format Classic or 10-language Fluid Prose
-ernos to-prose program.ep --lang es --verify    # Lossless 10-language prose translation
+ernos to-prose program.ep --lang es --verify    # Lossless 10-language prose translation (also `epc to-prose`)
 ernos --repl                                    # Interactive REPL
-ernos program.ep --asan                         # AddressSanitizer
+ernos program.ep --asan                         # AddressSanitizer (also `epc --asan`)
 ```
 
-The `--native` backend emits architecture-specific assembly for the supported
-language subset, then compiles and links the shared C runtime. It therefore
-requires the system assembler/linker and a C compiler (Clang or GCC).
+The `--native` backend (in both `ernos` and self-hosted `epc`) emits ARM64/x86-64 assembly for functions, arithmetic, comparisons, loops, structs/fields/methods, enums/`check`, lists (with proven bounds-check elision), `--check-overflow` traps/elisions, maps, and IEEE-754 floats, then links the shared C runtime using the system assembler/linker and Clang or GCC. Async coroutines, closures, threads/channels, and HTTP/TLS compile via the portable C backend.
 
 ### Cross-Platform
 The generated C code compiles on any platform with a C compiler:
@@ -558,14 +576,17 @@ gcc program_compiled.c -O2 -o program -lpthread
 | Type | Description | Example |
 |------|-------------|---------|
 | `Int` | 64-bit signed integer | `42` |
-| `Float` | 64-bit double | `3.14` |
+| `Float` | 64-bit IEEE-754 double | `3.14` |
 | `Bool` | Boolean | `true`, `false` |
 | `Str` | String literal (immutable) | `"hello"` |
 | `DynStr` | Heap-allocated string | `concat("a" and "b")` |
-| `Any` | Top type (from container returns) | `get_list(l and 0)` |
-| `List of T` | Dynamic array | `create_list()` |
-| `StructName` | Named struct | `create Point: ...` |
-| `EnumName` | Tagged union | `Ok with 42` |
+| `Any` | Top type (untyped container returns) | `get_list(l and 0)` |
+| `List of T` / `List<T>` | Dynamic array | `[1, 2, 3]`, `create_list()` |
+| `Map<K, V>` | Hash map | `{"a": 1}`, `create_map()` |
+| `StructName` | Named struct (generic `<T>` supported) | `create Point: ...` |
+| `EnumName` | Tagged union (generic `<T>` supported) | `Ok with 42` |
+| `any <Trait>` / `dyn <Trait>` | Dynamic trait object (fat pointer `EpTraitObj`) | `with item as any Printable` |
+| Trait `type <Assoc>` | Trait associated type (`type Item` / `type Item is Int`) | `define trait Container:` |
 
 ---
 

@@ -274,32 +274,29 @@ Pre-built bindings for C libraries via `ep_dlopen`/`ep_dlsym`/`ep_dlcall`:
 | **REPL** | `ernos --repl` | Interactive evaluation with session state |
 | **Formatter** | `ernos format file.ep` | Auto-format source code |
 | **Checker** | `ernos --check [--diag-format=json] file.ep` | Full static validation (types, borrows, contracts, typed holes) without code generation |
-| **Strict Verifier** | `ernos --verify --check-proofs [--verify-report] file.ep` | Strict static contract/inductive-loop/SCC proof + independent `ErnosTT` `ProofKernel` audit |
-| **Proofs & SMT** | `ernos --verify --emit-proofs --emit-smt [--smt=auto] file.ep` | Dump audited `ErnosTT` proof certificates and SMT-LIB2 VCs (optional `z3`/`cvc5` bridge) |
-| **MIR & Opt Validator** | `ernos --emit-mir` / `ernos --verify --emit-mir-opt file.ep` | Inspect typed CFG MIR, Polonius liveness, and validated proof-carrying MIR optimizations |
-| **Zero-GC Mode** | `ernos --no-gc --verify [--asan] file.ep` | Deterministic linear/affine ownership (`E0058`), 0 GC roots, RAII drops, leak assertion (also `epc --no-gc`) |
-| **Test Runner** | `ernos test file.ep` | Run tests |
+| **Strict Verifier** | `ernos --verify --check-proofs [--check-overflow] [--no-axioms] [--verify-report] file.ep` | Strict static contract/NIA/overflow (`E0057`)/enum-induction/framing/SCC proof + independent `ErnosTT` `ProofKernel` audit (also `epc`) |
+| **Proofs & SMT** | `ernos --verify --emit-proofs --emit-smt [--smt=auto] file.ep` | Dump audited `ErnosTT` proof certificates and SMT-LIB2 VCs (optional `z3`/`cvc5` bridge; also `epc`) |
+| **MIR & Opt Validator** | `ernos --emit-mir` / `ernos --verify --emit-mir-opt file.ep` | Inspect typed CFG MIR, Polonius liveness, and validated proof-carrying MIR optimizations (also `epc`) |
+| **Zero-GC Mode** | `ernos --no-gc --verify [--asan] file.ep` | Deterministic exclusive `mut borrow` (`E0037`), linear/affine ownership (`E0058`), static leak-freedom (`E0059`), 0 GC roots, deep recursive RAII drops, exit leak assertion (also `epc --no-gc`) |
+| **Test Runner** | `ernos test file.ep` | Run tests (also `epc test`) |
 | **Builtins** | `ernos --list-builtins` | Show all built-in functions |
 | **Debug** | `ernos file.ep --debug` | Compile with `-O0 -g` |
 | **Release** | `ernos file.ep --release` | Compile with `-O3 -flto` |
-| **ASAN** | `ernos file.ep --asan` | Compile with AddressSanitizer |
+| **ASAN** | `ernos file.ep --asan` | Compile with AddressSanitizer (also `epc --asan`) |
 | **WASM** | `ernos file.ep --wasm` | Compile to WebAssembly |
-| **Native + Verify** | `ernos file.ep --native [--verify --verify-native]` | Direct ARM64/x86-64 assembly + formal `MachineModel` translation validation |
-| **LSP** | `ernos --lsp` | Language Server Protocol for editor support |
+| **Native + Verify** | `ernos file.ep --native [--verify --verify-native --check-overflow]` | Direct ARM64/x86-64 assembly (structs, enums, floats, lists, bounds/overflow elision) + full-CFG `MachineModel` translation validation (also `epc --native --verify-native`) |
+| **LSP** | `ernos --lsp` / `epc --lsp` | Zero-dependency JSON-RPC 2.0 Language Server Protocol in both `ernos` and self-hosted `epc` |
 | **Doc Gen** | `ernos doc file.ep -o api.md` | Generate API documentation from doc comments |
 | **Bind** | `ernos bind header.h` | Generate .ep bindings from C headers |
 | **Transpile** | `ernos transpile file.py` | Translate Python/C/JS/Go/Rust/Ruby/Java/TS to EP |
 
-`--native` supports a deliberately smaller AST subset than the default C
-backend and reports unsupported constructs explicitly. It emits the program
-frontend as architecture-specific assembly, but compiles and links the shared
-C runtime, so a system assembler/linker and Clang or GCC are still required.
+`--native` supports functions, arithmetic, comparisons, loops (`break`/`continue`), structs/fields/methods, enums/`check`, lists with native proven bounds-check elision, `--check-overflow` hardware traps/elisions, maps, and IEEE-754 floats on ARM64 and x86-64 (async coroutines, closures, threads/channels, and HTTP/TLS compile via the portable C backend). It links against the shared C runtime, so a system assembler/linker and Clang or GCC are required.
 
 ### 🌍 Platform Support
-- **macOS** (ARM64 + x86_64) — primary development platform
-- **Linux** (x86_64 + aarch64, GCC or Clang) — supported
+- **macOS** (ARM64 + x86_64) — primary development platform (live-verified)
+- **Linux** (x86_64 + aarch64, GCC or Clang) — supported (live-verified)
 
-> **Note:** Windows has partial C runtime polyfills (`#ifdef _WIN32` blocks) but is not tested or officially supported yet.
+> **Environmental / TCB Boundary Note:** Win32 `#ifdef _WIN32` paths in `runtime/ep_runtime.c` (including native `SRWLOCK`/`CONDITION_VARIABLE`, dynamic growable thread registry, and MSVC TLS/overflow fallbacks) are statically audited and hardened, but live Windows `.exe` execution requires a Windows host/runner (cannot run natively on macOS). See [`THREAT_MODEL.md`](THREAT_MODEL.md) for the complete Trusted Computing Base (TCB) specification.
 
 ---
 
@@ -445,55 +442,55 @@ Source (.ep) — English or any of 10 world languages (Classic or Fluid Prose)
     ↓
   i18n Normalizer → Lexer → Tokens → Parser → AST
     ↓
-  Type Checker (unification-based inference + typed holes) — hard errors
+  Type Checker (HM let-polymorphism, assoc types, any<Trait>, typed holes E0050) — hard errors
     ↓
-  Borrow & Zero-GC Ownership Checker (NLL + linear/affine E0058) — hard errors
+  Borrow & Zero-GC Ownership Checker (NLL + mut borrow E0037 + linear/affine E0058 + leak-free E0059) — hard errors
     ↓
-  Typed CFG MIR → Static Verifier (inductive loops, quantifiers, Tarjan SCCs, opaque SHA-256 cache)
-    ↓                  ↘ ProofKernel (ErnosTT Farkas/LIA/GCD audit) + optional SMT-LIB2 bridge
+  Typed CFG MIR → Static Verifier (NIA, --check-overflow E0057, inductive loops, enum induction, framing, floats, Tarjan SCCs, --no-axioms, SHA-256 cache)
+    ↓                  ↘ ProofKernel (ErnosTT Farkas/LIA/GCD/NIA/overflow audit) + optional SMT-LIB2 bridge
     ↓
   Proof-Carrying MIR Optimizer & Translation Validator (ghost erasure, proven check elision)
     ↓
-  ├── C Codegen (0-GC RAII or generational GC) → Clang -O2 → Native binary
-  └── Native ARM64 / x86-64 Codegen → MachineModel Validator (--verify-native) → Native binary
+  ├── C Codegen (deep recursive 0-GC RAII or generational GC, EpCell, EpVTable) → Clang -O2 → Native binary
+  └── Native ARM64 / x86-64 Codegen → Full-CFG MachineModel Validator (--verify-native) → Native binary
 ```
 
-> **Note:** Both the borrow/ownership checker and codegen enforce ownership safety, and `--verify --check-proofs` independently audits every emitted proof certificate through `ErnosTT` before code generation.
+> **Note:** Both `ernos` and self-hosted `epc` implement this full pipeline, and `--verify --check-proofs` independently audits every emitted proof certificate through `ErnosTT` before code generation.
 
-### Reference compiler (Rust) — `56,344` lines across 39 modules (zero external crate dependencies)
+### Reference compiler (Rust) — `61,544` lines across 39 modules (zero external crate dependencies)
 
 | File | Lines | Description |
 |------|-------|-------------|
 | `src/i18n.rs` | 1,501 | Multilingual pre-lexer normalizer (header + zero-header script detection, localized digits/punctuation, context-aware disambiguation, f-string recursion, O(1) English fast path) |
-| `src/i18n_tables.rs` | 3,007 | Generated from `i18n/languages.json` via `tools/gen_i18n.py` — 10 languages, 1,398 rules, full emit vocabularies (incl. contracts, ghost/lemma, quantifiers, `Without GC.`) |
+| `src/i18n_tables.rs` | 3,068 | Generated from `i18n/languages.json` via `tools/gen_i18n.py` — 10 languages, 1,426 rules, full emit vocabularies (incl. contracts, ghost/lemma, quantifiers, `Without GC.`, `mut borrow`, `any <Trait>`, `type`) |
 | `src/lexer.rs` | 1,100 | Tokenizer with Unicode identifiers, `..` ranges, indentation, blank-line paragraphs, possessives, sentence periods, contextual aliases |
-| `src/parser.rs` | 4,541 | Recursive-descent + Pratt parser supporting classic syntax, Fluid Prose, contracts, `ghost`/`lemma`/`by`/`assert`, quantifiers, `nogc`, typed holes, and plain-English diagnostics |
-| `src/type_check.rs` | 2,703 | Type inference via unification, generics, typed holes (`E0050`), ghost/quantifier/contract typing, closest-name typo suggestions |
-| `src/borrow_check.rs` | 906 | Ownership, NLL borrowing, iterator invalidation, Send/Sync analysis |
-| `src/ownership.rs` | 789 | Deterministic zero-GC linear/affine ownership checker (`E0058`) and NLL-guided `MirInstr::Drop` planner (`--no-gc` / `Without GC.`) |
-| `src/mir.rs` | 817 | Typed CFG MIR lowering with contracts, ghost/lemma metadata, Polonius-style CFG liveness, and explicit check obligations |
-| `src/verifier.rs` | 3,864 | Path-sensitive static verifier: contracts, inductive loop preservation, midpoint binary-search bounds, Tarjan SCC mutual-recursion termination, quantifiers, ghost separation (`E0051`–`E0056`), proven check elision |
-| `src/proof_kernel.rs` | 857 | Independently-auditable `ErnosTT` proof kernel: Fourier-Motzkin + Farkas multipliers, integer GCD cuts, quantifier instantiation, lemma modus ponens (`--emit-proofs`, `--check-proofs`) |
+| `src/parser.rs` | 4,663 | Recursive-descent + Pratt parser supporting classic syntax, Fluid Prose, trait associated types, `any`/`dyn <Trait>`, `mut borrow`, contracts, `ghost`/`lemma`/`by`/`assert`, quantifiers, `nogc`, typed holes, and plain-English diagnostics |
+| `src/type_check.rs` | 2,990 | HM let-polymorphism (generalization/instantiation), generics, trait associated types, dynamic `any <Trait>` objects, `borrow` auto-deref, typed holes (`E0050`), ghost/quantifier/contract typing, typo suggestions |
+| `src/borrow_check.rs` | 1,186 | Ownership, statement-position NLL borrowing, exclusive `mut borrow` aliasing/immutability (`E0037`), iterator invalidation, Send/Sync analysis (`E0036`) |
+| `src/ownership.rs` | 1,050 | Deterministic zero-GC linear/affine ownership (`E0058`), static leak-freedom (`E0059`), and deep recursive `MirInstr::Drop` planner (`--no-gc` / `Without GC.`) |
+| `src/mir.rs` | 821 | Typed CFG MIR lowering with contracts, ghost/lemma metadata, Polonius-style CFG liveness, and explicit check obligations |
+| `src/verifier.rs` | 4,939 | Path-sensitive static verifier: contracts, NIA (squares/monotonicity), `--check-overflow` (`E0057`), structural enum induction, mutable list framing, IEEE-754 float intervals, inductive loops, Tarjan SCC mutual-recursion termination (`E0055`), quantifiers, `--no-axioms` & ghost separation (`E0056`), proven check elision |
+| `src/proof_kernel.rs` | 1,065 | Independently-auditable `ErnosTT` proof kernel: Fourier-Motzkin + Farkas multipliers, integer GCD cuts, NIA signs/squares/monotonicity, exact `i128` overflow bounds, float intervals, quantifier instantiation, lemma modus ponens (`--emit-proofs`, `--check-proofs`) |
 | `src/smt.rs` | 396 | Zero-dependency SMT-LIB2 verification condition exporter (`--emit-smt`) and optional external `z3`/`cvc5` solver bridge (`--smt=auto\|z3\|cvc5\|off`) |
-| `src/verify_cache.rs` | 375 | Pure-Rust FIPS 180-4 SHA-256 content-addressed verification cache with opaque callee contract/totality/ghost/FFI fingerprinting |
-| `src/mir_opt.rs` | 724 | Proof-carrying MIR optimizer (ghost erasure, proven check elision, const folding, branch pruning, DCE) + independent translation validator (`--emit-mir-opt`) |
-| `src/machine_model.rs` | 1,676 | Formal ARM64 (AAPCS64) & x86-64 (System V) assembly operational semantics + translation validator (`--verify-native`) |
+| `src/verify_cache.rs` | 376 | Pure-Rust FIPS 180-4 SHA-256 content-addressed verification cache with opaque callee contract/totality/ghost/FFI fingerprinting |
+| `src/mir_opt.rs` | 725 | Proof-carrying MIR optimizer (ghost erasure, proven check elision, const folding, branch pruning, DCE) + independent translation validator (`--emit-mir-opt`) |
+| `src/machine_model.rs` | 2,832 | Full-CFG ARM64 (AAPCS64) & x86-64 (System V) assembly operational semantics + translation validator (`--verify-native`: multi-path stack/ABI balance, bounds/overflow elision, structs/enums/floats) |
 | `src/optimizer.rs` | 1,749 | Constant folding, DCE, CSE, LICM, contract-boundary-safe inlining, loop unrolling |
-| `src/codegen.rs` | 5,226 | C codegen with ghost erasure, proven bounds/div/contract elision, zero-GC RAII drops (`ep_nogc_*`), and deterministic Unicode mangling (`ep_u_<utf8_hex>`) |
-| `src/native_codegen.rs` | 746 | ARM64 native-assembly backend (macOS + Linux) with ghost erasure and proof-carrying div guards/elisions |
-| `src/x86_64_codegen.rs` | 718 | x86-64 native-assembly backend (macOS + Linux) with ghost erasure and proof-carrying div guards/elisions |
+| `src/codegen.rs` | 5,725 | C codegen with ghost erasure, `--check-overflow` (`ep_checked_*` & elision), `EpCell` mutable closures, `EpVTable_*` trait objects, deep recursive zero-GC RAII destructors (`ep_nogc_drop_*`), and deterministic Unicode mangling (`ep_u_<utf8_hex>`) |
+| `src/native_codegen.rs` | 1,331 | ARM64 native-assembly backend (macOS + Linux) with structs, enums, floats, lists, native proven bounds/overflow elision, and ghost erasure |
+| `src/x86_64_codegen.rs` | 1,282 | x86-64 native-assembly backend (macOS + Linux) with structs, enums, floats, lists, native proven bounds/overflow elision, and ghost erasure |
 | `src/llvm_codegen.rs` | 76 | LLVM IR backend (via `clang -emit-llvm`) |
-| `src/lsp.rs` | 1,325 | Language Server Protocol with Unicode identifiers, contract/verification keywords, hover, completions, diagnostics |
-| `src/diagnostics.rs` | 524 | Rich localized error reporting with ANSI colors and `--diag-format=json` |
+| `src/lsp.rs` | 1,335 | Language Server Protocol with Unicode identifiers, contract/verification/trait keywords, hover, completions, diagnostics |
+| `src/diagnostics.rs` | 528 | Rich localized error reporting (`E0036`–`E0059`) with ANSI colors and `--diag-format=json` |
 | `src/package_fs.rs` | 495 | Path-traversal and symlink-hardened package filesystem layer |
 | `src/bind_c.rs` | 1,441 | C-header binding generator (zero-dependency) |
-| `src/main.rs` | 4,832 | CLI (`--verify`, `--check-proofs`, `--emit-proofs`, `--emit-mir-opt`, `--emit-smt`, `--verify-native`, `--no-gc`, `to-prose --lang`, `format`, `check`, `doc`, `test`), imports, REPL |
+| `src/main.rs` | 4,871 | CLI (`--verify`, `--check-overflow`, `--no-axioms`, `--check-proofs`, `--emit-proofs`, `--emit-mir-opt`, `--emit-smt`, `--verify-native`, `--no-gc`, `to-prose --lang`, `format`, `check`, `doc`, `test`), imports, REPL |
 | `src/transpile_*.rs` (8 files) | 10,393 | Python, C, JS, Go, Rust, Ruby, Java, and TypeScript → ErnosPlain transpilers |
-| `src/emit_prose.rs` | 3,013 | AST-driven Multilingual Fluid Prose emitter across all 10 languages (incl. contracts, ghost/lemma, quantifiers, `Without GC.`) |
-| `src/emit_{c,js,python}.rs` | 1,928 | Ernos → C, JavaScript, and Python emitters |
+| `src/emit_prose.rs` | 3,047 | AST-driven Multilingual Fluid Prose emitter across all 10 languages (incl. contracts, ghost/lemma, quantifiers, `Without GC.`, `mut borrow`, `any <Trait>`, associated `type`) |
+| `src/emit_{c,js,python}.rs` | 1,929 | Ernos → C, JavaScript, and Python emitters |
 | `src/arm64.rs` | 264 | ARM64 machine-code encoder |
-| `src/ast.rs` & `src/token.rs` | 358 | Shared AST and token/span definitions |
-| **Total** | **56,344** | **Zero external crate dependencies** |
+| `src/ast.rs` & `src/token.rs` | 366 | Shared AST and token/span definitions |
+| **Total** | **61,544** | **Zero external crate dependencies** |
 
 ### Shared C runtime — one source of truth, embedded by both compilers
 
