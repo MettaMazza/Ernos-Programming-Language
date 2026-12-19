@@ -57,16 +57,23 @@ If a function isn't registered in `src/type_check.rs` (`register_builtins`) AND 
 # This MUST pass after any change to the type system, parser, or codegen:
 cargo run -- epc.ep && ./epc tests/test_basic_math.ep && ./test_basic_math
 
-# Stronger gates (run after any epc-visible change):
-bash tests/run_fixpoint.sh      # 3-stage byte-identical self-compile
-bash tests/run_epc_parity.sh    # self-hosted coverage scoreboard (must not regress)
-bash tests/run_differential.sh  # both compilers must AGREE on 43 adversarial programs
-bash bootstrap/verify.sh        # clang-only, Rust-free 3-stage fixpoint + parity + freshness
+# Stronger gates (run after any epc-visible or verifier-visible change):
+bash tests/run_rattle_parity_gate.sh # 18/18 ProofKernel, binary search, SCCs, quantifiers, ghost erasure, MIR/ARM64 validators, --no-gc --asan, 10-lang
+bash tests/run_contracts_gate.sh     # 21/21 contracts, totality, MIR, typed holes, opaque cache, 10-lang
+bash tests/run_v2_features_gate.sh   # 28/28 UTF-8, generics, maps, match guards/or-patterns, private, NLL, format, epc to-prose
+bash tests/run_multilingual_gate.sh  # 25/25 10-language Unicode parity, cross-language imports & 10-hop chain
+bash tests/run_prose_gate.sh         # 14/14 Fluid Prose ASan/UBSan parity & diagnostics
+bash tests/run_to_prose_gate.sh      # 97/97 Classic -> Fluid Prose round-trip & self-hosted proof
+bash tests/run_fixpoint.sh           # 3-stage byte-identical self-compile
+bash tests/run_epc_parity.sh         # self-hosted coverage scoreboard (must not regress)
+bash tests/run_differential.sh       # both compilers must AGREE on 43 adversarial programs
+bash tests/run_audit_probes.sh       # 25/25 ASan/UBSan adversarial probes (ernos + epc)
+bash bootstrap/verify.sh             # clang-only, Rust-free 3-stage fixpoint + parity + freshness
 ```
 
-Current state of these gates: `run_tests.sh` **84/84**, `run_epc_parity.sh` **55/55 runnable + 12/12 compile-error rejections** (0 wrongly accepted), `run_differential.sh` **43/43 agree**, `run_fixpoint.sh` byte-identical, `bootstrap/verify.sh` green.
+Current state of these gates: `cargo test --release` **104/104** (92 unit + 12 security regressions), `run_rattle_parity_gate.sh` **18/18**, `run_contracts_gate.sh` **21/21**, `run_tests.sh` **84/84**, `run_epc_parity.sh` **55/55 runnable + 12/12 compile-error rejections** (0 wrongly accepted), `run_differential.sh` **43/43 agree**, `run_audit_probes.sh` **25/25**, `run_multilingual_gate.sh` **25/25**, `run_v2_features_gate.sh` **28/28**, `run_prose_gate.sh` **14/14**, `run_to_prose_gate.sh` **97/97**, `run_fixpoint.sh` byte-identical, `bootstrap/verify.sh` green.
 
-The self-hosted compiler is ~7,100 source lines of real ErnosPlain (plus the generated runtime module) — `ep_lexer.ep` (lexer), `ep_parser.ep` (parser), `ep_check.ep` (semantic checker), `ep_optimizer.ep` (constant folding + DCE), `ep_codegen.ep` (C codegen), `epc.ep` (driver) — that exercises the full type system, all builtin functions, list/string operations, struct creation, pattern matching, closures, floats, traits, `try`/Result, and coroutine async. If it doesn't compile, you broke something.
+The self-hosted compiler is ~19,175 source lines of real ErnosPlain (plus the generated 6,689-line runtime module) — `ep_i18n.ep` + `ep_i18n_tables.ep` (10-language normalizer), `ep_lexer.ep` (lexer), `ep_parser.ep` (parser), `ep_check.ep` (semantic checker + static contract/loop/quantifier/totality verifier), `ep_optimizer.ep` (constant folding), `ep_codegen.ep` (C codegen with ghost erasure & zero-GC RAII), `ep_emit_prose.ep` (10-language Fluid Prose emitter), and `epc.ep` (driver). If it doesn't compile, you broke something.
 
 **Shared runtime.** `runtime/ep_runtime.c` + `runtime/ep_builtins.c` are the single source of truth for the emitted C runtime. The Rust compiler embeds them via `include_str!`; the self-hosted compiler embeds them via the generated `ep_runtime_gen.ep`. After editing either `runtime/*.c` file, regenerate: `./target/release/ernos tools/gen_runtime_ep.ep && ./tools/gen_runtime_ep`.
 
@@ -83,18 +90,23 @@ Documentation may be stale. The source is truth. The source files:
 
 | File | Contents | Authority Over |
 |---|---|---|
-| `src/token.rs` | Token enum | What keywords exist |
+| `src/i18n.rs`, `src/i18n_tables.rs` | 10-language normalizer + generated rule tables | Multilingual syntax normalization & `i18n/languages.json` |
+| `src/token.rs` | Token enum | What keywords/tokens exist |
 | `src/lexer.rs` | Tokenizer | How source text becomes tokens |
-| `src/ast.rs` | AST node types | What the parser can produce |
-| `src/parser.rs` | Parser | What syntax is valid |
-| `src/type_check.rs` | Type checker, `register_builtins()` | What types exist, what functions are typed |
-| `src/borrow_check.rs` | Ownership analysis | What is tracked, moved, borrowed |
-| `src/codegen.rs` | C codegen + full C runtime | What actually executes, every builtin implementation |
-| `src/optimizer.rs` | Constant folding, DCE | What optimizations happen |
-| `src/main.rs` | CLI, imports, REPL, pipeline | How compilation is orchestrated |
-| `src/native_codegen.rs` | ARM64 assembly backend | Native ARM64 codegen |
-| `src/x86_64_codegen.rs` | x86_64 assembly backend | Native x86_64 codegen |
-| `src/diagnostics.rs` | Error reporting | How errors are displayed |
+| `src/ast.rs` | AST node types | What the parser can produce (incl. contracts, ghost/lemma, quantifiers, `nogc`) |
+| `src/parser.rs` | Parser | What Classic & Fluid Prose syntax is valid |
+| `src/type_check.rs` | Type checker, `register_builtins()` | What types exist, generics, typed holes (`E0050`), what functions are typed |
+| `src/borrow_check.rs` | NLL borrow & Send/Sync checker | What is tracked, borrowed, moved, Send-safe (`E0036`) |
+| `src/ownership.rs` | Zero-GC ownership & MIR drop planner | Linear/affine moves (`E0058`) & deterministic RAII drops (`--no-gc` / `Without GC.`) |
+| `src/mir.rs`, `src/mir_opt.rs` | Typed CFG MIR + proof-carrying optimizer & validator | CFG lowering, Polonius liveness, ghost erasure, check elision validation (`--emit-mir-opt`) |
+| `src/verifier.rs`, `src/verify_cache.rs` | Static verifier + SHA-256 opaque contract cache | Contracts, inductive loops, quantifiers, Tarjan SCCs, totality (`E0051`–`E0056`) |
+| `src/proof_kernel.rs`, `src/smt.rs` | `ErnosTT` proof kernel + optional SMT-LIB2 bridge | Certificate auditing (`--check-proofs`), Farkas/LIA/GCD cuts, SMT export (`--emit-smt`) |
+| `src/codegen.rs`, `runtime/ep_runtime.c` | C codegen + shared C runtime (embedded by both `ernos` & `epc`) | What actually executes, GC & `ep_nogc_*` zero-GC runtime, every builtin implementation |
+| `src/optimizer.rs` | Constant folding, DCE, CSE, LICM | AST optimizations (contract-boundary safe) |
+| `src/main.rs` | CLI, imports, REPL, pipeline | How compilation & verification flags are orchestrated |
+| `src/native_codegen.rs`, `src/x86_64_codegen.rs`, `src/machine_model.rs` | ARM64 & x86-64 backends + formal machine-model validator | Native codegen & assembly translation validation (`--native --verify-native`) |
+| `src/emit_prose.rs` | 10-language AST prose emitter | `to-prose --lang` & `emit --prose` |
+| `src/diagnostics.rs` | Localized error reporting + JSON diagnostics | How errors & `--diag-format=json` are rendered |
 
 ### Rule 6: No Silent Scope Reduction
 
@@ -156,7 +168,7 @@ Every language construct should read like a sentence a non-programmer could unde
 Symbol shortcuts (`+`, `<`, `==`, `&&`) are allowed as opt-in shorthands for experienced programmers. The plain English form is always the primary syntax.
 
 ### Self-Hosting is Non-Negotiable
-The self-hosted compiler (`epc.ep` + modules) must always compile itself using the Rust bootstrap compiler. This is the ultimate integration test. If the type checker rejects the self-hosted compiler, the type checker is too strict — not the self-hosted compiler is wrong. The self-hosted compiler is ~7,100 source lines of real, working ErnosPlain plus its generated runtime module. It is the language's own dogfood, and it bootstraps from a frozen C snapshot with no Rust in the loop.
+The self-hosted compiler (`epc.ep` + modules) must always compile itself using the Rust bootstrap compiler. This is the ultimate integration test. If the type checker rejects the self-hosted compiler, the type checker is too strict — not the self-hosted compiler is wrong. The self-hosted compiler is ~19,175 source lines of real, working ErnosPlain plus its generated runtime module. It is the language's own dogfood, and it bootstraps from a frozen C snapshot with no Rust in the loop.
 
 ### Cross-Platform by Default
 Ernos must work on:
@@ -185,24 +197,25 @@ The `run_tests.sh` script compiles and runs every test. It is the regression gat
 ## Compilation Pipeline
 
 ```
-Source (.ep)
+Source (.ep) — English or any of 10 world languages (Classic or Fluid Prose)
     ↓
-Lexer (lexer.rs) → Token stream
+i18n Normalizer (i18n.rs) → Lexer (lexer.rs) → Token stream
     ↓
 Parser (parser.rs) → AST
     ↓
-Type Checker (type_check.rs) → Type-annotated AST (errors = hard stop)
+Type Checker (type_check.rs) → Type-annotated AST + typed holes E0050 (errors = hard stop)
     ↓
-Borrow Checker (borrow_check.rs) → Ownership validation with NLL (non-lexical lifetimes)
+Borrow & Zero-GC Ownership Checker (borrow_check.rs, ownership.rs) → NLL borrows + linear/affine E0058
     ↓
-Optimizer (optimizer.rs) → Constant folding, dead code elimination
+Typed CFG MIR (mir.rs) → Static Verifier (verifier.rs, verify_cache.rs) → ProofKernel (proof_kernel.rs) + optional SMT (smt.rs)
     ↓
-Codegen (codegen.rs) → C source code (includes full runtime inline)
+Proof-Carrying MIR Optimizer & Validator (mir_opt.rs) + AST Optimizer (optimizer.rs)
     ↓
-Clang/GCC → Native binary
+Codegen (codegen.rs) → C source (generational GC or zero-GC RAII `ep_nogc_*`) → Clang/GCC → Native binary
 
-Alternative: --native flag (supported AST subset)
-    Codegen → ARM64 or x86_64 assembly + shared C runtime → assembler/C compiler/linker → native binary
+Alternative: --native [--verify --verify-native] flag (supported AST subset)
+    Codegen (native_codegen.rs / x86_64_codegen.rs) → ARM64 or x86_64 assembly
+    → MachineModel Validator (machine_model.rs) + shared C runtime → assembler/linker → native binary
 ```
 
 ---
@@ -375,8 +388,11 @@ These are implemented as C functions in the runtime (codegen.rs). They are NOT E
 ### Deques
 `create_deque()`, `deque_push_front(deque and value)`, `deque_push_back(deque and value)`, `deque_pop_front(deque)`, `deque_pop_back(deque)`, `deque_length(deque)`, `free_deque(deque)`
 
-### Strings
-`string_length(s)`, `substring(s and start and len)`, `string_concat(a and b)` (alias: `concat`), `int_to_string(n)` (alias: `ep_int_to_str`), `string_to_int(s)`, `string_contains(s and sub)`, `string_index_of(s and sub)`, `string_replace(s and old and new)`, `string_split(s and delim)`, `string_upper(s)`, `string_lower(s)`, `string_trim(s)`, `char_at(s and index)`, `get_character(s and index)` (returns ASCII code), `char_from_code(code)` (returns single-char string), `ep_auto_to_string(val)`
+### Strings & UTF-8
+`string_length(s)`, `utf8_length(s)`, `byte_length(s)`, `substring(s and start and len)`, `utf8_substring(s and start and count)`, `utf8_char_at(s and idx)`, `utf8_codepoint_at(s and idx)`, `utf8_from_codepoint(cp)`, `string_concat(a and b)` (alias: `concat`), `int_to_string(n)` (alias: `ep_int_to_str`), `string_to_int(s)`, `string_contains(s and sub)`, `string_index_of(s and sub)`, `string_replace(s and old and new)`, `string_split(s and delim)`, `string_upper(s)`, `string_lower(s)`, `string_trim(s)`, `char_at(s and index)`, `get_character(s and index)` (returns ASCII code), `char_from_code(code)` (returns single-char string), `ep_auto_to_string(val)`
+
+### Zero-GC Ownership Diagnostics
+`ep_nogc_live_count()` — returns current live zero-GC allocation count (used alongside automatic exit-time `ep_nogc_assert_zero_leaks()` under `--no-gc` / `Without GC.`).
 
 ### I/O
 `display expr`, `display_string(s)`, `read_line()`, `read_int()`, `read_float()`, `read_file_content(path)`, `write_file_content(path and content)`, `file_append(path and content)`, `file_read(path)`, `file_write(path and content)`, `file_exists(path)`
@@ -426,9 +442,14 @@ All FFI functions work with `long long` arguments. Pointers and integers are pas
 ### CLI Subcommands
 
 ```bash
-# Compile and run
-ernos program.ep                     # Compile to ./program, then run
-ernos program.ep --native            # Native assembly frontend + C runtime
+# Compile, verify, and run
+ernos program.ep                                       # Compile to ./program, then run
+ernos program.ep --verify --check-proofs               # Strict static verification + ErnosTT ProofKernel audit
+ernos program.ep --verify --emit-proofs --emit-smt     # Dump proof certificates & SMT-LIB2 VCs (--smt=auto|z3|cvc5|off)
+ernos program.ep --verify --emit-mir-opt               # Proof-carrying MIR optimizer + translation validation
+ernos program.ep --native --verify --verify-native     # ARM64/x86-64 native assembly + MachineModel validation
+ernos program.ep --no-gc --verify --asan               # Deterministic zero-GC ownership (0 GC roots, E0058, 0 leaks)
+ernos --check --diag-format=json program.ep            # Machine-readable diagnostics, holes (E0050), verification stats
 
 # C header binding generation
 ernos bind header.h [-o bindings.ep] # Parse C header → ErnosPlain bindings
@@ -460,7 +481,9 @@ cargo build --release 2>&1 | tail -3
 # 3. Self-hosting gate (MANDATORY when type checker/codegen/parser changed)
 cargo run -- epc.ep && ./epc tests/test_basic_math.ep && ./test_basic_math
 
-# 4. Native and check-only safety gates
+# 4. Formal verification, native, and check-only safety gates
+bash tests/run_rattle_parity_gate.sh
+bash tests/run_contracts_gate.sh
 bash tests/run_native_gate.sh
 bash tests/run_check_gate.sh
 ```
@@ -475,7 +498,7 @@ If ANY step fails, the change is not ready. Fix it before committing. Do not com
 2. **Single-file compilation** — the import system flattens everything into one C file
 3. **MonoType::Any for containers** — `get_list`, `pop_list`, `map_get_val`, `map_get_str` return `Any` to support heterogeneous data
 4. **No closures over mutable state** — closures capture by value at creation time
-5. **GC is stop-the-world mark-and-sweep** — all threads pause during collection (protected by `ep_gc_mutex`)
+5. **Default GC vs. Zero-GC Ownership (`--no-gc` / `Without GC.`)** — Default mode uses generational stop-the-world mark-and-sweep (`ep_gc_mutex`); `--no-gc` / `Without GC.` compiles with 0 GC roots, linear/affine move checking (`E0058`), deterministic RAII drops (`ep_nogc_drop_*`), and exit-time `ep_nogc_assert_zero_leaks()`
 6. **Thread limit** — maximum 256 concurrent threads (`EP_MAX_THREADS`)
 7. **No Windows support** — partial `#ifdef _WIN32` polyfills exist but are untested
 8. **Namespace imports** — `import "module" as alias` adds `alias_` prefixed function names
@@ -483,6 +506,7 @@ If ANY step fails, the change is not ready. Fix it before committing. Do not com
 10. **Concurrency scale** — channel operations are safe up to ~500-1000 operations before GC pressure
 11. **Send/Sync checking** — spawn arguments and channel values must be Send. `Ref(T)` (borrowed references) are NOT Send (E0036). `Struct`/`Enum`/`List` are Send (owned values). All primitives are Send+Sync.
 12. **NLL borrow checker** — borrows expire at their last use point (non-lexical lifetimes), not at scope end. The checker pre-collects variable uses via `UseCollector` and tracks `LiveBorrow` lifetimes.
+13. **Verification & proof scope** — Built-in `ErnosTT` covers LIA (Fourier-Motzkin + Farkas multipliers + GCD cuts), intervals, symbolic deltas, midpoint divisions, quantifiers, and Tarjan SCC termination; non-linear arithmetic can be routed to `--smt=auto|z3|cvc5`. See `THREAT_MODEL.md`.
 
 ---
 

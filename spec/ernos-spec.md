@@ -13,12 +13,14 @@ modulo, is less than, is greater than, equals, not equals,
 true, false, import, external, borrow, structure, field, create,
 choice, variant, check, for, each, in, range, spawn, send,
 receive, from, await, async, try, on, trait, implement, break,
-continue, channel, given, of, with, and also, or else
+continue, channel, given, of, with, and also, or else, private,
+requires, ensures, invariant, decreases, assert, prove, old,
+total, ghost, lemma, by, nogc, trusted, forall, exists, todo
 ```
 
 ### 1.3 Operators
 ```
-+  -  *  /  %  ==  !=  <  >  <=  >=  &&  ||
++  -  *  /  %  ==  !=  <  >  <=  >=  &&  ||  ..  ?
 ```
 
 ### 1.4 Literals
@@ -297,13 +299,18 @@ Passing a heap-allocated value to a function without `borrow` transfers
 ownership. Using the value after the move is a compile-time error.
 
 ### 6.4 Garbage Collection
-Heap-allocated values (lists, structs, dynamic strings) are managed by
-a mark-and-sweep garbage collector:
+Heap-allocated values (lists, maps, structs, enums, closures, dynamic strings) are managed by default by a generational mark-and-sweep garbage collector:
 - Thread-local GC root stacks (`__thread` storage)
 - `ep_gc_push_root` / `ep_gc_pop_roots` for scope tracking
-- Stop-the-world collection: all threads pause during mark phase
-- Thread registry for cross-thread root walking
-- Collection triggered after every N allocations
+- O(1) write-barrier remembered set for minor collections
+- Stop-the-world major collection across all registered threads
+
+### 6.5 Deterministic Zero-GC Ownership Mode (`--no-gc` / `nogc` / `Without GC.`)
+Functions annotated with `nogc` / `Without GC.` (or whole programs compiled with `--no-gc`) bypass the garbage collector completely:
+- Linear/affine ownership is enforced statically (`E0058` on use-after-move).
+- Emitted functions contain **zero** `ep_gc_push_root` calls and **zero** GC safepoints.
+- NLL-guided deterministic RAII drops (`ep_nogc_drop_list`, `ep_nogc_drop_map`, `ep_nogc_drop_obj`) reclaim owned values at scope exit or reassignment, with move null-out preventing double-free.
+- `main` asserts zero leaked allocations via `ep_nogc_assert_zero_leaks()` on exit.
 
 ---
 
@@ -364,12 +371,19 @@ All functions from the imported module become available with the `m_` prefix (e.
 
 ---
 
-## 10. Compilation Targets
+## 10. Compilation Targets & Formal Verification
 
 ErnosPlain compiles to:
-1. **C code** (default) — portable, compiled via system C compiler
-2. **ARM64 assembly** (`--native` on aarch64) — macOS and Linux
-3. **x86_64 assembly** (`--native` on x86_64) — macOS and Linux
+1. **C code** (default) — portable, compiled via system C compiler (generational GC or deterministic `--no-gc` RAII)
+2. **ARM64 assembly** (`--native` on aarch64) — macOS and Linux, with formal AAPCS64 `MachineModel` validation (`--verify-native`)
+3. **x86_64 assembly** (`--native` on x86_64) — macOS and Linux, with formal System V AMD64 `MachineModel` validation (`--verify-native`)
+
+### 10.1 Contracts, Ghost Proofs & Verification Semantics
+- **Contracts**: `requires` (preconditions), `ensures` (postconditions with `result` and `old(expr)`), `invariant` (inductive loop invariants), `decreases` (well-founded termination measures), and `assert`/`prove`.
+- **Ghost & Lemmas**: `ghost define` / `lemma define` functions, `ghost set` locals, and `by <lemma>(...)` invocations are pure proof-only constructs; calling ghost functions from runtime code is rejected (`E0056`), and all ghost code is 100% erased prior to code emission.
+- **Quantifiers**: `forall <var> in <list | lo..hi>: <pred>` and `exists <var> in <list | lo..hi>: <pred>` (Fluid Prose: `for every ... satisfies ...`, `there exists ... satisfies ...`).
+- **Totality & Termination**: `total` functions disallow holes, unproven `/`/`%` divisors, non-total callees, untrusted FFI (`E0056`), and require strictly decreasing non-negative measures on every loop and direct/mutually recursive Tarjan SCC cycle (`E0055`).
+- **Proof Kernel & Translation Validation**: `--check-proofs` audits every `ProofCertificate` through the small `ErnosTT` kernel (`src/proof_kernel.rs`), `--emit-mir-opt` validates proof-carrying MIR check elisions and ghost erasure (`src/mir_opt.rs`), and `--emit-smt` / `--smt=auto|z3|cvc5|off` bridges to SMT-LIB2 solvers. See `THREAT_MODEL.md` for the full TCB specification.
 
 ---
 
@@ -380,54 +394,70 @@ program     = { import | extern_def | struct_def | enum_def |
                 trait_def | trait_impl | method_def | function } ;
 
 import      = "import" STRING [ "as" IDENT ] ;
-extern_def  = "external" "define" IDENT { "with" param_list } ":" ;
-struct_def  = "define" "structure" IDENT ":" { field_def } ;
-enum_def    = "define" "choice" IDENT ":" { variant_def } ;
+extern_def  = ["trusted"] "external" "define" IDENT { "with" param_list }
+              [ "returning" type_ann ] [ ":" { requires_stmt | ensures_stmt } ] ;
+struct_def  = ["private"] "define" "structure" IDENT [ type_params ] ":" { field_def } ;
+enum_def    = ["private"] "define" "choice" IDENT [ type_params ] ":" { variant_def } ;
 trait_def   = "define" "trait" IDENT ":" { method_sig } ;
 trait_impl  = "implement" IDENT "for" IDENT ":" { function } ;
-method_def  = "define" IDENT "on" IDENT { "with" param_list }
+method_def  = ["total"] "define" IDENT "on" IDENT { "with" param_list }
               { "returning" type_ann } ":" block ;
-function    = ["async"] "define" IDENT { "with" param_list }
+fn_mod      = "private" | "total" | "ghost" | "lemma" | "nogc" | "async" ;
+function    = { fn_mod } "define" IDENT [ type_params ] { "with" param_list }
               { "returning" type_ann } ":" block ;
 
-param_list  = param { "and" param } ;
+param_list  = param { ("and" | ",") param } ;
 param       = ["borrow"] IDENT [ "as" type_ann ] ;
+type_params = "<" IDENT { "," IDENT } ">" | "of" IDENT { "and" IDENT } ;
 type_ann    = "Int" | "Float" | "Bool" | "Str" | "DynStr" |
-              "List" | IDENT [ "of" type_ann { "and" type_ann } ] ;
+              "List" | "Map" | IDENT [ type_params ] ;
 
 block       = INDENT { statement } DEDENT ;
-statement   = set_stmt | if_stmt | while_stmt | for_stmt |
+statement   = set_stmt | ghost_set_stmt | if_stmt | while_stmt | for_stmt |
               return_stmt | display_stmt | match_stmt |
-              spawn_stmt | send_stmt | break_stmt |
-              continue_stmt | field_set_stmt | expr_stmt ;
+              spawn_stmt | send_stmt | break_stmt | continue_stmt |
+              field_set_stmt | requires_stmt | ensures_stmt |
+              invariant_stmt | decreases_stmt | assert_stmt |
+              use_lemma_stmt | expr_stmt ;
 
-set_stmt    = "set" IDENT [ "." IDENT ] [ "as" type_ann ] "to" expr ;
+set_stmt       = "set" IDENT [ "." IDENT ] [ "as" type_ann ] "to" expr ;
+ghost_set_stmt = "ghost" "set" IDENT "to" expr ;
+requires_stmt  = "requires" expr ;
+ensures_stmt   = "ensures" expr ;
+invariant_stmt = "invariant" expr ;
+decreases_stmt = "decreases" expr ;
+assert_stmt    = ("assert" | "prove") expr ;
+use_lemma_stmt = "by" IDENT "(" [ arg_list ] ")" ;
 field_set_stmt = "set" IDENT "." IDENT "to" expr ;
-if_stmt     = "if" expr ":" block { "else" "if" expr ":" block } [ "else" ":" block ] ;
-while_stmt  = ("repeat" "while" | "while") expr ":" block ;
-for_stmt    = "for" "each" IDENT "in" expr ":" block ;
-return_stmt = "return" expr ;
-display_stmt= "display" expr ;
-match_stmt  = "check" expr ":" { match_arm } ;
-match_arm   = "if" IDENT [ "with" IDENT { "and" IDENT } ] ":" block ;
-spawn_stmt  = "spawn" IDENT "(" arg_list ")" ;
-send_stmt   = "send" expr "to" expr ;
+if_stmt        = "if" expr ":" block { "else" "if" expr ":" block } [ "else" ":" block ] ;
+while_stmt     = ("repeat" "while" | "while") expr ":" block ;
+for_stmt       = "for" "each" IDENT "in" expr ":" block ;
+return_stmt    = "return" expr ;
+display_stmt   = "display" expr ;
+match_stmt     = "check" expr ":" { match_arm } ;
+match_arm      = "if" pattern { "or" pattern } [ ("if" | "where") expr ] ":" block ;
+spawn_stmt     = "spawn" IDENT "(" arg_list ")" ;
+send_stmt      = "send" expr "to" expr ;
 
-expr        = logical ;
+expr        = quantifier | logical ;
+quantifier  = ("forall" | "exists") IDENT "in" (expr ".." expr | expr) ":" expr ;
 logical     = comparison { ("&&" | "||" | "and also" | "or else") comparison } ;
 comparison  = addition { comp_op addition } ;
 addition    = multiplication { ("+" | "-" | "plus" | "minus") multiplication } ;
 multiplication = unary { ("*" | "/" | "%" | "times" | "divided" "by" | "modulo") unary } ;
 unary       = ["not"] primary ;
 primary     = INTEGER | FLOAT | STRING | FSTRING | "true" | "false" |
+              "?" | "???" | "todo" [ "(" STRING ")" ] |
+              "old" "(" expr ")" |
               IDENT [ "(" arg_list ")" | "." IDENT [ "(" arg_list ")" ] ] |
               "borrow" primary | "receive" "from" primary | "await" primary |
               "try" primary | "create" IDENT ":" field_init_list |
               IDENT "with" arg_list | "(" expr ")" |
               "channel" | "given" IDENT { "and" IDENT } ":" block |
-              "[" [ expr { "," expr } ] "]" ;
+              "[" [ expr { "," expr } ] "]" |
+              "{" [ expr ":" expr { "," expr ":" expr } ] "}" ;
 
-arg_list    = expr { "and" expr } ;
+arg_list        = expr { ("and" | ",") expr } ;
 field_init_list = INDENT { IDENT "is" expr } DEDENT ;
 
 comp_op     = "==" | "!=" | "<" | ">" | "<=" | ">=" |

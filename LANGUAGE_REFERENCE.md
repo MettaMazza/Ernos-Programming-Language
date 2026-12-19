@@ -25,6 +25,7 @@ Ernos is a statically-typed, compiled programming language with plain English sy
 15. [Iterator Protocol](#15-iterator-protocol)
 16. [Doc Comments & API Documentation](#16-doc-comments--api-documentation)
 17. [Fluid Prose English (Inform 7 Style)](#17-fluid-prose-english-inform-7-style)
+18. [Formal Verification, Ghost Lemmas, Quantifiers & Zero-GC Ownership](#18-formal-verification-ghost-lemmas-quantifiers--zero-gc-ownership)
 
 ---
 
@@ -522,13 +523,18 @@ Supported extensions: `.py`, `.c`, `.h`, `.js`, `.mjs`, `.go`, `.rs`, `.rb`, `.j
 
 ### Build Modes
 ```bash
-ernos program.ep --release    # Compile with -O3 + LTO
-ernos program.ep --debug      # Compile with -O0 + debug symbols
-ernos check program.ep        # Full static validation, no binary
-ernos format program.ep       # Auto-format source code
-ernos --repl                  # Interactive REPL
-ernos program.ep --native     # Native assembly frontend + C runtime
-ernos program.ep --asan       # AddressSanitizer
+ernos program.ep --release                      # Compile with -O3 + LTO
+ernos program.ep --debug                        # Compile with -O0 + debug symbols
+ernos --check [--diag-format=json] program.ep   # Full static validation & typed holes (E0050)
+ernos --verify --check-proofs program.ep        # Strict verification + ErnosTT ProofKernel audit
+ernos --verify --emit-mir-opt program.ep        # Proof-carrying MIR optimizer & translation validation
+ernos --verify --emit-smt [--smt=auto] file.ep  # SMT-LIB2 export + optional z3/cvc5 solver bridge
+ernos --native --verify --verify-native file.ep # ARM64/x86-64 native codegen + MachineModel validation
+ernos --no-gc --verify [--asan] program.ep      # Deterministic zero-GC ownership (0 GC roots, E0058)
+ernos format program.ep                         # Auto-format Classic or 10-language Fluid Prose
+ernos to-prose program.ep --lang es --verify    # Lossless 10-language prose translation
+ernos --repl                                    # Interactive REPL
+ernos program.ep --asan                         # AddressSanitizer
 ```
 
 The `--native` backend emits architecture-specific assembly for the supported
@@ -701,6 +707,61 @@ ernos to-prose ./my_project -o ./my_project_prose --verify
 # Also available via `ernos emit`
 ernos emit examples/bakery.ep --prose -o bakery_prose.ep
 ```
+
+---
+
+## 18. Formal Verification, Ghost Lemmas, Quantifiers & Zero-GC Ownership
+
+ErnosPlain integrates formal verification directly into both Classic syntax and 10-language Fluid Prose (see [`THREAT_MODEL.md`](THREAT_MODEL.md) and [`skills/ernos-contracts/SKILL.md`](skills/ernos-contracts/SKILL.md)).
+
+### Contracts, Inductive Loops, Quantifiers & Ghost Lemmas
+
+| Construct | Classic Syntax | Fluid Prose English |
+|---|---|---|
+| Precondition | `requires b > 0` | `It requires that b > 0.` |
+| Postcondition | `ensures result >= old(x)` | `It guarantees that the result >= the old x.` |
+| Loop invariant | `invariant i >= 0` | `Maintaining i >= 0.` |
+| Termination measure | `decreases hi - lo` | `Decreasing hi - lo.` |
+| Inline assertion | `assert cond` / `prove cond` | `Assert that cond.` / `Prove that cond.` |
+| Ghost / Lemma | `ghost define ...` / `lemma define f ...:` | `Ghost to ...` / `Lemma to f ...:` |
+| Ghost binding / Apply | `ghost set w to x`, `by f(a and b)` | `Ghost let w be x.`, `By f(a and b).` |
+| Quantifiers | `forall v in xs: v > 0`, `exists i in 0..n: ...` | `for every v in xs satisfies v > 0`, `there exists ... satisfies ...` |
+| Totality | `total define f ...:` | `Total to f ...:` / `It always finishes.` |
+| Zero-GC Ownership | `nogc define f ...:` | `Without GC.` (or CLI `--no-gc`) |
+| Trusted FFI Axiom | `trusted external define c_fn ...:` | `trusted external define c_fn ...:` |
+| Typed Hole | `?`, `???`, `todo("hint")` | `to be decided` |
+
+```ernos
+Lemma to positive_add with a as Int and b as Int:
+    It requires that a > 0.
+    It requires that b > 0.
+    It guarantees that a + b > 0.
+
+Total to first_ratio with xs as List of Int returning Int:
+    Without GC.
+    It requires that length_list(xs) >= 1.
+    It requires that for every v in xs satisfies v > 0.
+    It guarantees that the result >= 0.
+    Set h to get_list(xs and 0).      # bounds check statically elided
+    Ghost let w be h.                 # erased from MIR, C, and assembly
+    By positive_add(h and 1).         # erased; discharges proof
+    Assert that h + 1 > 0.            # proven & elided
+    Return 100 / h.                   # proven non-zero -> ep_div_nonzero
+```
+
+### Verification Guarantees & Error Codes (`E0050`–`E0058`)
+- **`E0050`**: Unresolved typed hole (reports inferred `expected_type`, in-scope `locals`, and active `contracts` in `--diag-format=json`).
+- **`E0051` / `E0052` / `E0053`**: Statically violated `requires`, `ensures`/`assert`, or inductive loop `invariant` (hard compile-time errors even without `--verify`).
+- **`E0054`**: Unproven obligation in strict `--verify` mode (without `--verify`, unproven checks fall back to runtime `ep_contract_fail`).
+- **`E0055`**: Missing or non-decreasing `decreases` measure on a loop or direct/mutually recursive Tarjan SCC cycle in a `total` function.
+- **`E0056`**: Totality or ghost-separation violation (hole, unproven `/`/`%` divisor, calling non-total fn, untrusted FFI, impure builtin, or calling a `ghost`/`lemma` function from runtime code).
+- **`E0058`**: Zero-GC linear/affine ownership violation (use-after-move under `--no-gc` / `Without GC.`).
+
+### Proof Kernel, MIR Validation & Formal Machine-Code Validation
+- **`--check-proofs` / `--emit-proofs`**: Independently audits every emitted `ProofCertificate` through the small `ErnosTT` kernel (`src/proof_kernel.rs`, Fourier-Motzkin + Farkas multipliers + GCD cuts).
+- **`--emit-mir-opt`**: Runs proof-carrying MIR optimizations (ghost erasure, proven check elision, const folding, DCE) and validates every transformation.
+- **`--emit-smt` / `--smt=auto|z3|cvc5|off`**: Exports SMT-LIB2 verification conditions and optionally bridges to external solvers.
+- **`--native --verify --verify-native`**: Formally validates emitted ARM64 (AAPCS64) and x86-64 (System V) assembly via `MachineModel` (`src/machine_model.rs`).
 
 ---
 
