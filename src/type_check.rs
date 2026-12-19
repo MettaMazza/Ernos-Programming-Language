@@ -1087,6 +1087,7 @@ impl TypeChecker {
         self.func_types.insert("free_map".into(), (vec![MonoType::Int], MonoType::Unit));
         self.func_types.insert("free_deque".into(), (vec![MonoType::Int], MonoType::Unit));
         self.func_types.insert("ep_gc_get_minor_count".into(), (vec![], MonoType::Int));
+        self.func_types.insert("ep_nogc_live_count".into(), (vec![], MonoType::Int));
         self.func_types.insert("ep_gc_get_major_count".into(), (vec![], MonoType::Int));
         self.func_types.insert("ep_gc_get_nursery_count".into(), (vec![], MonoType::Int));
 
@@ -1405,6 +1406,22 @@ impl TypeChecker {
             ExprNode::UnaryNeg(inner) => format!("-{}", Self::brief_expr(inner)),
             ExprNode::Hole(Some(h)) => format!("todo({:?})", h),
             ExprNode::Hole(None) => "?".to_string(),
+            ExprNode::ForAll { var, domain, body } => match domain {
+                crate::ast::QuantDomain::Range(lo, hi) => {
+                    format!("forall {} in {}..{}: {}", var, Self::brief_expr(lo), Self::brief_expr(hi), Self::brief_expr(body))
+                }
+                crate::ast::QuantDomain::List(xs) => {
+                    format!("forall {} in {}: {}", var, Self::brief_expr(xs), Self::brief_expr(body))
+                }
+            },
+            ExprNode::Exists { var, domain, body } => match domain {
+                crate::ast::QuantDomain::Range(lo, hi) => {
+                    format!("exists {} in {}..{}: {}", var, Self::brief_expr(lo), Self::brief_expr(hi), Self::brief_expr(body))
+                }
+                crate::ast::QuantDomain::List(xs) => {
+                    format!("exists {} in {}: {}", var, Self::brief_expr(xs), Self::brief_expr(body))
+                }
+            },
             _ => "<expr>".to_string(),
         }
     }
@@ -1878,6 +1895,57 @@ impl TypeChecker {
                             applied.display_name()
                         ),
                         expr.span,
+                    );
+                }
+            }
+            StmtNode::Assert(cond) => {
+                let cond_type = self.check_expr(cond);
+                let is_bool_like = matches!(
+                    self.subst.apply(&cond_type),
+                    MonoType::Int | MonoType::Bool | MonoType::Var(_) | MonoType::Any
+                );
+                if !is_bool_like {
+                    self.error(
+                        format!(
+                            "Assertion condition must be Bool or Int, found {}",
+                            self.subst.apply(&cond_type).display_name()
+                        ),
+                        cond.span,
+                    );
+                }
+            }
+            StmtNode::GhostSet(name, expr, type_ann) => {
+                let val_type = self.check_expr(expr);
+                let final_type = if let Some(ann) = type_ann {
+                    let ann_ty = self.annotation_to_mono(ann);
+                    let _ = unify(&mut self.subst, &val_type, &ann_ty, expr.span);
+                    self.subst.apply(&ann_ty)
+                } else {
+                    self.subst.apply(&val_type)
+                };
+                self.define(name.clone(), final_type);
+            }
+            StmtNode::UseLemma(lemma_name, args) => {
+                let mut arg_types = Vec::new();
+                for a in args {
+                    arg_types.push(self.check_expr(a));
+                }
+                if let Some((param_types, _)) = self.func_types.get(lemma_name).cloned() {
+                    if param_types.len() != arg_types.len() {
+                        self.error(
+                            format!(
+                                "Lemma '{}' expects {} argument(s), found {}",
+                                lemma_name,
+                                param_types.len(),
+                                arg_types.len()
+                            ),
+                            stmt.span,
+                        );
+                    }
+                } else {
+                    self.error(
+                        format!("Unknown lemma '{}'", lemma_name),
+                        stmt.span,
                     );
                 }
             }
@@ -2472,6 +2540,40 @@ impl TypeChecker {
                 )
             }
             ExprNode::Old(inner) => self.check_expr(inner),
+            ExprNode::ForAll { var, domain, body } | ExprNode::Exists { var, domain, body } => {
+                let bound_ty = match domain {
+                    crate::ast::QuantDomain::Range(lo, hi) => {
+                        let _ = self.check_expr(lo);
+                        let _ = self.check_expr(hi);
+                        MonoType::Int
+                    }
+                    crate::ast::QuantDomain::List(xs) => {
+                        let lt = self.check_expr(xs);
+                        match self.subst.apply(&lt) {
+                            MonoType::List(elem) => *elem,
+                            _ => MonoType::Any,
+                        }
+                    }
+                };
+                self.push_scope();
+                self.define(var.clone(), bound_ty);
+                let bty = self.check_expr(body);
+                let is_bool_like = matches!(
+                    self.subst.apply(&bty),
+                    MonoType::Int | MonoType::Bool | MonoType::Var(_) | MonoType::Any
+                );
+                if !is_bool_like {
+                    self.error(
+                        format!(
+                            "Quantifier body must be Bool or Int, found {}",
+                            self.subst.apply(&bty).display_name()
+                        ),
+                        body.span,
+                    );
+                }
+                self.pop_scope();
+                MonoType::Bool
+            }
             ExprNode::Hole(hint) => {
                 let expected_var = self.fresh_var();
                 let mut locals_map: HashMap<String, MonoType> = HashMap::new();

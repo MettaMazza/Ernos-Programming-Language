@@ -193,9 +193,12 @@ fn stmt_contains_closure(stmt: &StmtNode) -> bool {
         | StmtNode::Requires(e)
         | StmtNode::Ensures(e)
         | StmtNode::Invariant(e)
-        | StmtNode::Decreases(e) => {
+        | StmtNode::Decreases(e)
+        | StmtNode::Assert(e)
+        | StmtNode::GhostSet(_, e, _) => {
             expr_contains_closure(&e.node)
         }
+        StmtNode::UseLemma(_, args) => args.iter().any(|a| expr_contains_closure(&a.node)),
         StmtNode::If(c, tb, eb) => {
             expr_contains_closure(&c.node)
                 || tb.iter().any(|s| stmt_contains_closure(&s.node))
@@ -312,9 +315,12 @@ fn stmt_reads_var(stmt: &Stmt, var_name: &str) -> bool {
         | StmtNode::Requires(expr)
         | StmtNode::Ensures(expr)
         | StmtNode::Invariant(expr)
-        | StmtNode::Decreases(expr) => {
+        | StmtNode::Decreases(expr)
+        | StmtNode::Assert(expr)
+        | StmtNode::GhostSet(_, expr, _) => {
             reads_var(&expr.node, var_name)
         }
+        StmtNode::UseLemma(_, args) => args.iter().any(|a| reads_var(&a.node, var_name)),
         StmtNode::If(cond, then_b, else_b) => {
             reads_var(&cond.node, var_name)
                 || then_b.iter().any(|s| stmt_reads_var(s, var_name))
@@ -391,10 +397,12 @@ impl Optimizer {
             if func.body.len() > 8 { continue; }
             // Skip recursive functions
             if self.is_recursive(&func.name, &func.body) { continue; }
-            // Skip functions with contracts so runtime requires/ensures/old checks stay at exact call boundaries
+            // Skip ghost/lemma functions and functions with contracts so runtime checks stay at exact call boundaries
+            if func.is_ghost || func.is_nogc { continue; }
             if func.body.iter().any(|s| matches!(
                 s.node,
                 StmtNode::Requires(_) | StmtNode::Ensures(_) | StmtNode::Invariant(_) | StmtNode::Decreases(_)
+                | StmtNode::Assert(_) | StmtNode::GhostSet(_, _, _) | StmtNode::UseLemma(_, _)
             )) {
                 continue;
             }
@@ -1191,8 +1199,13 @@ impl Optimizer {
             | StmtNode::Requires(expr)
             | StmtNode::Ensures(expr)
             | StmtNode::Invariant(expr)
-            | StmtNode::Decreases(expr) => {
+            | StmtNode::Decreases(expr)
+            | StmtNode::Assert(expr)
+            | StmtNode::GhostSet(_, expr, _) => {
                 self.substitute_var_in_expr(expr, var_name, value);
+            }
+            StmtNode::UseLemma(_, args) => {
+                for a in args { self.substitute_var_in_expr(a, var_name, value); }
             }
             StmtNode::If(cond, then_b, else_b) => {
                 self.substitute_var_in_expr(cond, var_name, value);
@@ -1337,8 +1350,13 @@ impl Optimizer {
             | StmtNode::Requires(expr)
             | StmtNode::Ensures(expr)
             | StmtNode::Invariant(expr)
-            | StmtNode::Decreases(expr) => {
+            | StmtNode::Decreases(expr)
+            | StmtNode::Assert(expr)
+            | StmtNode::GhostSet(_, expr, _) => {
                 self.fold_expr(expr);
+            }
+            StmtNode::UseLemma(_, args) => {
+                for a in args.iter_mut() { self.fold_expr(a); }
             }
             _ => {}
         }

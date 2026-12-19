@@ -1,5 +1,5 @@
 use crate::token::{Span, Token};
-use crate::ast::{Program, Function, StructDef, EnumDef, MethodDef, TraitDef, TraitImpl, TypeAnnotation, Stmt, StmtNode, Expr, ExprNode, Op, CompOp, LogicalOp};
+use crate::ast::{Program, Function, StructDef, EnumDef, MethodDef, TraitDef, TraitImpl, TypeAnnotation, Stmt, StmtNode, Expr, ExprNode, QuantDomain, Op, CompOp, LogicalOp};
 
 #[derive(Debug)]
 pub struct ParseError {
@@ -36,6 +36,7 @@ pub struct Parser {
     in_condition: bool,
     in_contract: bool,
     cur_fn_total: bool,
+    cur_fn_nogc: bool,
     call_depth: usize,
     in_method: bool,
     synth_counter: usize,
@@ -50,6 +51,7 @@ impl Parser {
             in_condition: false,
             in_contract: false,
             cur_fn_total: false,
+            cur_fn_nogc: false,
             call_depth: 0,
             in_method: false,
             synth_counter: 0,
@@ -744,30 +746,56 @@ impl Parser {
             }
 
             let err = 'item: {
-                let is_private = if self.peek() == &Token::Private {
-                    self.advance();
-                    true
-                } else {
-                    false
-                };
-                let is_total_prefix = if self.is_ident_word("total")
-                    && (self.peek_at(1) == &Token::Define
-                        || self.peek_at(1) == &Token::Async
-                        || self.is_word_at(1, "to"))
-                {
-                    self.advance();
-                    true
-                } else {
-                    false
-                };
-                let is_trusted_ext = !is_private
-                    && !is_total_prefix
-                    && self.is_ident_word("trusted")
-                    && self.peek_at(1) == &Token::External;
-                if is_trusted_ext {
-                    self.advance(); // consume "trusted"
+                let mut is_private = false;
+                let mut is_total_prefix = false;
+                let mut is_ghost_prefix = false;
+                let mut is_nogc_prefix = false;
+                let mut is_trusted_ext = false;
+                loop {
+                    if !is_private && self.peek() == &Token::Private {
+                        self.advance();
+                        is_private = true;
+                        continue;
+                    }
+                    let next_is_fn_or_mod = matches!(self.peek_at(1), Token::Define | Token::Async | Token::Private)
+                        || self.is_word_at(1, "to")
+                        || self.is_ident_word_at(1, "total")
+                        || self.is_ident_word_at(1, "ghost")
+                        || self.is_ident_word_at(1, "lemma")
+                        || self.is_ident_word_at(1, "nogc")
+                        || self.is_ident_word_at(1, "no_gc")
+                        || self.is_ident_word_at(1, "deterministic");
+                    if !is_total_prefix && self.is_ident_word("total") && next_is_fn_or_mod {
+                        self.advance();
+                        is_total_prefix = true;
+                        continue;
+                    }
+                    if !is_ghost_prefix && (self.is_ident_word("ghost") || self.is_ident_word("lemma")) && next_is_fn_or_mod {
+                        self.advance();
+                        is_ghost_prefix = true;
+                        is_total_prefix = true; // ghost/lemma functions are always pure & total
+                        continue;
+                    }
+                    if !is_nogc_prefix
+                        && (self.is_ident_word("nogc") || self.is_ident_word("no_gc") || self.is_ident_word("deterministic"))
+                        && next_is_fn_or_mod
+                    {
+                        self.advance();
+                        is_nogc_prefix = true;
+                        continue;
+                    }
+                    if !is_private && !is_total_prefix && !is_ghost_prefix && !is_nogc_prefix && !is_trusted_ext
+                        && self.is_ident_word("trusted")
+                        && self.peek_at(1) == &Token::External
+                    {
+                        self.advance();
+                        is_trusted_ext = true;
+                        continue;
+                    }
+                    break;
                 }
-                if !is_private && !is_total_prefix && !is_trusted_ext && (self.peek() == &Token::Import
+                let has_any_mod = is_private || is_total_prefix || is_ghost_prefix || is_nogc_prefix || is_trusted_ext;
+                if !has_any_mod && (self.peek() == &Token::Import
                     || ((self.is_ident_word("use") || self.is_ident_word("include"))
                         && matches!(self.peek_at(1), Token::StringLiteral(_))))
                 {
@@ -805,10 +833,13 @@ impl Parser {
                             Ok(ProseTopDef::Func(mut func)) => {
                                 func.is_private = is_private;
                                 func.is_total = func.is_total || is_total_prefix;
+                                func.is_ghost = is_ghost_prefix;
+                                func.is_nogc = func.is_nogc || is_nogc_prefix;
                                 functions.push(func);
                             }
                             Ok(ProseTopDef::Method(mut md)) => {
                                 md.is_total = md.is_total || is_total_prefix;
+                                md.is_nogc = md.is_nogc || is_nogc_prefix;
                                 method_defs.push(md);
                             }
                             Err(e) => break 'item Some(e),
@@ -818,6 +849,8 @@ impl Parser {
                             Ok(mut func) => {
                                 func.is_private = is_private;
                                 func.is_total = func.is_total || is_total_prefix;
+                                func.is_ghost = is_ghost_prefix;
+                                func.is_nogc = func.is_nogc || is_nogc_prefix;
                                 functions.push(func);
                             }
                             Err(e) => break 'item Some(e),
@@ -848,10 +881,13 @@ impl Parser {
                         Ok(ProseTopDef::Func(mut func)) => {
                             func.is_private = is_private;
                             func.is_total = func.is_total || is_total_prefix;
+                            func.is_ghost = is_ghost_prefix;
+                            func.is_nogc = func.is_nogc || is_nogc_prefix;
                             functions.push(func);
                         }
                         Ok(ProseTopDef::Method(mut md)) => {
                             md.is_total = md.is_total || is_total_prefix;
+                            md.is_nogc = md.is_nogc || is_nogc_prefix;
                             method_defs.push(md);
                         }
                         Err(e) => break 'item Some(e),
@@ -887,6 +923,7 @@ impl Parser {
                                 match self.parse_method_def(doc_comment) {
                                     Ok(mut md) => {
                                         md.is_total = md.is_total || is_total_prefix;
+                                        md.is_nogc = md.is_nogc || is_nogc_prefix;
                                         method_defs.push(md);
                                     }
                                     Err(e) => break 'item Some(e),
@@ -896,6 +933,8 @@ impl Parser {
                                     Ok(mut func) => {
                                         func.is_private = is_private;
                                         func.is_total = func.is_total || is_total_prefix;
+                                        func.is_ghost = is_ghost_prefix;
+                                        func.is_nogc = func.is_nogc || is_nogc_prefix;
                                         functions.push(func);
                                     }
                                     Err(e) => break 'item Some(e),
@@ -906,6 +945,8 @@ impl Parser {
                                 Ok(mut func) => {
                                     func.is_private = is_private;
                                     func.is_total = func.is_total || is_total_prefix;
+                                    func.is_ghost = is_ghost_prefix;
+                                    func.is_nogc = func.is_nogc || is_nogc_prefix;
                                     functions.push(func);
                                 }
                                 Err(e) => break 'item Some(e),
@@ -916,6 +957,8 @@ impl Parser {
                             Ok(mut func) => {
                                 func.is_private = is_private;
                                 func.is_total = func.is_total || is_total_prefix;
+                                func.is_ghost = is_ghost_prefix;
+                                func.is_nogc = func.is_nogc || is_nogc_prefix;
                                 functions.push(func);
                             }
                             Err(e) => break 'item Some(e),
@@ -995,6 +1038,8 @@ impl Parser {
                 is_async: false,
                 is_private: false,
                 is_total: false,
+                is_ghost: false,
+                is_nogc: false,
                 doc_comment: None,
             });
         }
@@ -1212,17 +1257,21 @@ impl Parser {
 
         let prev_in_method = self.in_method;
         let prev_total = self.cur_fn_total;
+        let prev_nogc = self.cur_fn_nogc;
         self.in_method = prev_in_method || method_struct.is_some();
         self.cur_fn_total = false;
+        self.cur_fn_nogc = false;
         let body_res = self.parse_clause_body(true, false);
         let is_total = self.cur_fn_total;
+        let is_nogc = self.cur_fn_nogc;
         self.in_method = prev_in_method;
         self.cur_fn_total = prev_total;
+        self.cur_fn_nogc = prev_nogc;
         let body = body_res?;
         if let Some(struct_name) = method_struct {
-            Ok(ProseTopDef::Method(MethodDef { name, struct_name, params, return_type, body, is_total, doc_comment }))
+            Ok(ProseTopDef::Method(MethodDef { name, struct_name, params, return_type, body, is_total, is_nogc, doc_comment }))
         } else {
-            Ok(ProseTopDef::Func(Function { name, type_params, params, return_type, body, is_async, is_private: false, is_total, doc_comment }))
+            Ok(ProseTopDef::Func(Function { name, type_params, params, return_type, body, is_async, is_private: false, is_total, is_ghost: false, is_nogc, doc_comment }))
         }
     }
 
@@ -1453,13 +1502,17 @@ impl Parser {
         }
 
         let prev_total = self.cur_fn_total;
+        let prev_nogc = self.cur_fn_nogc;
         self.cur_fn_total = false;
+        self.cur_fn_nogc = false;
         let body_res = self.parse_clause_body(true, false);
         let is_total = self.cur_fn_total;
+        let is_nogc = self.cur_fn_nogc;
         self.cur_fn_total = prev_total;
+        self.cur_fn_nogc = prev_nogc;
         let body = body_res?;
 
-        Ok(Function { name, type_params, params, return_type, body, is_async, is_private: false, is_total, doc_comment })
+        Ok(Function { name, type_params, params, return_type, body, is_async, is_private: false, is_total, is_ghost: false, is_nogc, doc_comment })
     }
 
     fn parse_method_def(&mut self, doc_comment: Option<String>) -> Result<MethodDef, ParseError> {
@@ -1508,14 +1561,18 @@ impl Parser {
 
         let prev_in_method = self.in_method;
         let prev_total = self.cur_fn_total;
+        let prev_nogc = self.cur_fn_nogc;
         self.in_method = true;
         self.cur_fn_total = false;
+        self.cur_fn_nogc = false;
         let body_res = self.parse_clause_body(true, false);
         let is_total = self.cur_fn_total;
+        let is_nogc = self.cur_fn_nogc;
         self.in_method = prev_in_method;
         self.cur_fn_total = prev_total;
+        self.cur_fn_nogc = prev_nogc;
         let body = body_res?;
-        Ok(MethodDef { name, struct_name, params, return_type, body, is_total, doc_comment })
+        Ok(MethodDef { name, struct_name, params, return_type, body, is_total, is_nogc, doc_comment })
     }
 
     fn parse_trait_def(&mut self, doc_comment: Option<String>) -> Result<TraitDef, ParseError> {
@@ -1617,6 +1674,8 @@ impl Parser {
                         is_async: false,
                         is_private: false,
                         is_total: m.is_total,
+                        is_ghost: false,
+                        is_nogc: m.is_nogc,
                         doc_comment: m.doc_comment,
                     },
                     Err(e) => {
@@ -1728,9 +1787,14 @@ impl Parser {
                 return true;
             }
         }
-        if matches!(tok, Token::Identifier(w) if w.eq_ignore_ascii_case("total"))
-            && (matches!(tok1, Token::Define | Token::Async)
-                || Self::token_word(tok1).is_some_and(|w| w.eq_ignore_ascii_case("to")))
+        if matches!(tok, Token::Identifier(w) if matches!(
+            w.to_ascii_lowercase().as_str(),
+            "total" | "ghost" | "lemma" | "nogc" | "no_gc" | "deterministic"
+        )) && (matches!(tok1, Token::Define | Token::Async | Token::Private)
+            || Self::token_word(tok1).is_some_and(|w| matches!(
+                w.to_ascii_lowercase().as_str(),
+                "to" | "total" | "ghost" | "lemma" | "nogc" | "no_gc" | "deterministic"
+            )))
         {
             return true;
         }
@@ -2797,6 +2861,89 @@ impl Parser {
                             out.push(Stmt::with_span(StmtNode::Decreases(expr), span));
                             return Ok(());
                         }
+                        "assert" | "prove" => {
+                            if self.is_ident_word("that") {
+                                self.advance();
+                            }
+                            let prev_in_cond = self.in_condition;
+                            let prev_in_contract = self.in_contract;
+                            self.in_condition = true;
+                            self.in_contract = true;
+                            let cond_res = self.parse_expr(Precedence::Lowest);
+                            self.in_condition = prev_in_cond;
+                            self.in_contract = prev_in_contract;
+                            let cond = cond_res?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::with_span(StmtNode::Assert(cond), span));
+                            return Ok(());
+                        }
+                        "ghost" if self.peek() == &Token::Set || self.is_ident_word("let") || self.is_ident_word("keep") => {
+                            let is_let = self.is_ident_word("let");
+                            self.advance(); // consume set/let/keep
+                            let (vname, _) = self.expect_identifier()?;
+                            let mut type_ann = None;
+                            if self.peek() == &Token::As {
+                                self.advance();
+                                type_ann = Some(self.parse_type_annotation()?);
+                            } else if self.peek() == &Token::LeftParen {
+                                self.advance();
+                                type_ann = Some(self.parse_type_annotation()?);
+                                self.expect(Token::RightParen)?;
+                            }
+                            if self.peek() == &Token::To || (is_let && self.peek() == &Token::Is) {
+                                self.advance();
+                            } else {
+                                self.expect(Token::To)?;
+                            }
+                            let prev_in_contract = self.in_contract;
+                            self.in_contract = true;
+                            let expr_res = self.parse_expr(Precedence::Lowest);
+                            self.in_contract = prev_in_contract;
+                            let expr = expr_res?;
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::with_span(StmtNode::GhostSet(vname, expr, type_ann), span));
+                            return Ok(());
+                        }
+                        "by" if matches!(self.peek(), Token::Identifier(_)) => {
+                            let (lemma_name, _) = self.expect_identifier()?;
+                            let mut args = Vec::new();
+                            if self.peek() == &Token::LeftParen {
+                                self.advance();
+                                self.call_depth += 1;
+                                if self.peek() != &Token::RightParen {
+                                    args.push(self.parse_expr(Precedence::Lowest)?);
+                                    while matches!(self.peek(), Token::And | Token::Comma) {
+                                        self.advance();
+                                        if self.peek() == &Token::And {
+                                            self.advance();
+                                        }
+                                        if self.peek() == &Token::RightParen {
+                                            break;
+                                        }
+                                        args.push(self.parse_expr(Precedence::Lowest)?);
+                                    }
+                                }
+                                self.call_depth -= 1;
+                                self.expect(Token::RightParen)?;
+                            } else {
+                                args = self.parse_prose_arg_list()?;
+                            }
+                            self.consume_stmt_end(inline_mode);
+                            out.push(Stmt::with_span(StmtNode::UseLemma(lemma_name, args), span));
+                            return Ok(());
+                        }
+                        "without" if self.is_ident_word("gc") => {
+                            self.advance();
+                            self.cur_fn_nogc = true;
+                            self.consume_stmt_end(inline_mode);
+                            return Ok(());
+                        }
+                        "no" if self.is_ident_word("gc") => {
+                            self.advance();
+                            self.cur_fn_nogc = true;
+                            self.consume_stmt_end(inline_mode);
+                            return Ok(());
+                        }
                         "always" if self.is_ident_word("finishes") || self.is_ident_word("terminates") => {
                             self.advance();
                             self.cur_fn_total = true;
@@ -3330,6 +3477,36 @@ impl Parser {
                     let lower = name.to_ascii_lowercase();
                     match lower.as_str() {
                         "todo" => return Ok(Expr::with_span(ExprNode::Hole(None), span)),
+                        "forall" if matches!(self.peek(), Token::Identifier(_)) => {
+                            return self.parse_quantifier_expr(true, span);
+                        }
+                        "exists" if matches!(self.peek(), Token::Identifier(_)) => {
+                            return self.parse_quantifier_expr(false, span);
+                        }
+                        "there" if self.is_ident_word("exists") => {
+                            self.advance(); // consume "exists"
+                            return self.parse_quantifier_expr(false, span);
+                        }
+                        "every" if self.in_contract
+                            && (self.is_ident_word("item")
+                                || self.is_ident_word("element")
+                                || (matches!(self.peek(), Token::Identifier(_))
+                                    && matches!(self.peek_at(1), Token::In | Token::From))) =>
+                        {
+                            if self.is_ident_word("item") || self.is_ident_word("element") {
+                                self.advance();
+                            }
+                            return self.parse_quantifier_expr(true, span);
+                        }
+                        "some" if self.in_contract
+                            && (matches!(self.peek(), Token::Identifier(_))
+                                && (self.is_ident_word("item") || self.is_ident_word("element") || self.peek_at(1) == &Token::In || self.peek_at(1) == &Token::From)) =>
+                        {
+                            if self.is_ident_word("item") || self.is_ident_word("element") {
+                                self.advance();
+                            }
+                            return self.parse_quantifier_expr(false, span);
+                        }
                         "old" if self.in_contract => {
                             let inner = self.parse_expr(Precedence::Call)?;
                             return Ok(Expr::with_span(ExprNode::Old(Box::new(inner)), span));
@@ -3743,6 +3920,25 @@ impl Parser {
                     Ok(Expr::with_span(ExprNode::Identifier("range".to_string()), span))
                 }
             }
+            Token::For if self.peek() == &Token::Each => {
+                self.advance(); // consume "every"/"each"
+                if self.is_ident_word("item") || self.is_ident_word("element") {
+                    self.advance();
+                }
+                self.parse_quantifier_expr(true, span)
+            }
+            Token::Each
+                if self.in_contract
+                    && (self.is_ident_word("item")
+                        || self.is_ident_word("element")
+                        || (matches!(self.peek(), Token::Identifier(_))
+                            && matches!(self.peek_at(1), Token::In | Token::From))) =>
+            {
+                if self.is_ident_word("item") || self.is_ident_word("element") {
+                    self.advance();
+                }
+                self.parse_quantifier_expr(true, span)
+            }
             // Allow keywords as variable names in expression position
             ref kw @ (Token::Choice | Token::Field | Token::Variant | Token::Structure |
             Token::Check | Token::Trait | Token::Implement |
@@ -3766,6 +3962,61 @@ impl Parser {
                 span,
             }),
         }
+    }
+
+    /// Parse quantifier expressions in both classic and Fluid Prose forms:
+    ///   - `forall i in lo..hi: P`
+    ///   - `forall x in xs: P`
+    ///   - `for every i from lo to hi, P`
+    ///   - `every [item] x in xs satisfies P`
+    ///   - `exists i in lo..hi: P` / `there exists i from lo to hi where P`
+    ///   - `some [item] x in xs satisfies P`
+    fn parse_quantifier_expr(&mut self, is_forall: bool, span: Span) -> Result<Expr, ParseError> {
+        let (var, _) = self.expect_identifier()?;
+        let domain = if self.peek() == &Token::From {
+            self.advance(); // consume "from"
+            let lo = self.parse_expr(Precedence::Comparison)?;
+            self.expect(Token::To)?;
+            let hi = self.parse_expr(Precedence::Comparison)?;
+            QuantDomain::Range(Box::new(lo), Box::new(hi))
+        } else {
+            self.expect(Token::In)?;
+            let first = self.parse_expr(Precedence::Comparison)?;
+            if self.peek() == &Token::DotDot {
+                self.advance(); // consume ".."
+                let hi = self.parse_expr(Precedence::Comparison)?;
+                QuantDomain::Range(Box::new(first), Box::new(hi))
+            } else if self.peek() == &Token::To {
+                self.advance(); // consume "to"
+                let hi = self.parse_expr(Precedence::Comparison)?;
+                QuantDomain::Range(Box::new(first), Box::new(hi))
+            } else {
+                QuantDomain::List(Box::new(first))
+            }
+        };
+        // Separator before predicate: `:`, `,`, `satisfies`, `where`, `such that`, `holds`
+        if matches!(self.peek(), Token::Colon | Token::Comma) {
+            self.advance();
+        } else if self.is_ident_word("satisfies") || self.is_ident_word("where") || self.is_ident_word("holds") {
+            self.advance();
+        } else if self.is_ident_word("such") && self.is_ident_word_at(1, "that") {
+            self.advance();
+            self.advance();
+        }
+        let prev_in_cond = self.in_condition;
+        let prev_in_contract = self.in_contract;
+        self.in_condition = true;
+        self.in_contract = true;
+        let body_res = self.parse_expr(Precedence::Lowest);
+        self.in_condition = prev_in_cond;
+        self.in_contract = prev_in_contract;
+        let body = body_res?;
+        let node = if is_forall {
+            ExprNode::ForAll { var, domain, body: Box::new(body) }
+        } else {
+            ExprNode::Exists { var, domain, body: Box::new(body) }
+        };
+        Ok(Expr::with_span(node, span))
     }
 
     fn parse_expr(&mut self, precedence: Precedence) -> Result<Expr, ParseError> {

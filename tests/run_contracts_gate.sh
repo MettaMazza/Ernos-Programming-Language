@@ -7,7 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ERNOS="${ERNOS:-$ROOT/target/release/ernos}"
-EPC="${EPC:-$ROOT/epc}"
+EPC="${EPC_BIN:-${EPC:-$ROOT/epc}}"
 
 if [[ ! -x "$ERNOS" ]]; then
     echo "ERROR: $ERNOS not found or not executable"
@@ -263,8 +263,8 @@ To need_pos with x as Int returning Int:
     It requires that x > 0.
     Return x.
 To main:
-    Set arr to [0].
-    Set z to get_list(arr and 0).
+    Set arr to [5, 0].
+    Set z to get_list(arr and 1).
     Say need_pos(z).
     Return 0.
 EOF

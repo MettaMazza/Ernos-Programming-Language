@@ -870,17 +870,22 @@ define tokenize_source with source:
                                         if c == 62: # >
                                             set sym_type to 17
                                             set sym_val to ">"
-                                        if c == 46: # . (TOK_PERIOD=73 at sentence end, TOK_DOT=40 before ident)
-                                            set is_period to 0
-                                            if pos + 1 >= source_len:
-                                                set is_period to 1
-                                            if next_c == 32 || next_c == 9 || next_c == 10 || next_c == 13 || next_c == 35:
-                                                set is_period to 1
-                                            if is_period == 1:
-                                                set sym_type to 73
+                                        if c == 46: # . (TOK_DOTDOT=91 for '..', TOK_PERIOD=73 at sentence end, TOK_DOT=40 before ident)
+                                            if next_c == 46:
+                                                set sym_type to 91
+                                                set sym_val to ".."
+                                                set sym_len to 2
                                             else:
-                                                set sym_type to 40
-                                            set sym_val to "."
+                                                set is_period to 0
+                                                if pos + 1 >= source_len:
+                                                    set is_period to 1
+                                                if next_c == 32 || next_c == 9 || next_c == 10 || next_c == 13 || next_c == 35:
+                                                    set is_period to 1
+                                                if is_period == 1:
+                                                    set sym_type to 73
+                                                else:
+                                                    set sym_type to 40
+                                                set sym_val to "."
                                         if c == 59: # ;
                                             set sym_type to 74
                                             set sym_val to ";"

@@ -18,14 +18,18 @@ use crate::ast::{
 #[derive(Debug, Clone)]
 pub enum MirInstr {
     Assign { dst: String, expr: Expr, span: Span },
+    GhostAssign { dst: String, expr: Expr, span: Span },
     FieldAssign { obj: Expr, field: String, val: Expr, span: Span },
     CheckRequires { cond: Expr, span: Span },
     CheckEnsures { cond: Expr, span: Span },
     CheckInvariant { cond: Expr, span: Span },
     CheckDecreases { expr: Expr, span: Span },
+    Assert { cond: Expr, span: Span },
+    UseLemma { lemma: String, args: Vec<Expr>, span: Span },
     DivCheck { lhs: Expr, rhs: Expr, is_mod: bool, span: Span },
     IndexCheck { list: Expr, index: Expr, span: Span },
     CallSite { callee: String, args: Vec<Expr>, span: Span },
+    Drop { var: String, span: Span },
     Eval { expr: Expr, span: Span },
 }
 
@@ -51,6 +55,8 @@ pub struct MirFunction {
     pub params: Vec<(String, bool, Option<TypeAnnotation>)>,
     pub return_type: Option<TypeAnnotation>,
     pub is_total: bool,
+    pub is_ghost: bool,
+    pub is_nogc: bool,
     pub requires: Vec<(Expr, Span)>,
     pub ensures: Vec<(Expr, Span)>,
     pub decreases: Option<(Expr, Span)>,
@@ -136,8 +142,11 @@ impl MirModule {
             }
         }
         for f in &self.functions {
-            let tot = if f.is_total { "total " } else { "" };
-            out.push_str(&format!("\n{}fn {}(", tot, f.name));
+            let mut mods = String::new();
+            if f.is_ghost { mods.push_str("ghost "); }
+            if f.is_nogc { mods.push_str("nogc "); }
+            if f.is_total { mods.push_str("total "); }
+            out.push_str(&format!("\n{}fn {}(", mods, f.name));
             for (i, (p, b, t)) in f.params.iter().enumerate() {
                 if i > 0 { out.push_str(", "); }
                 if *b { out.push_str("borrow "); }
@@ -163,6 +172,9 @@ impl MirModule {
                         MirInstr::Assign { dst, expr, .. } => {
                             out.push_str(&format!("    {} = {}\n", dst, fmt_expr(expr)));
                         }
+                        MirInstr::GhostAssign { dst, expr, .. } => {
+                            out.push_str(&format!("    ghost {} = {}\n", dst, fmt_expr(expr)));
+                        }
                         MirInstr::FieldAssign { obj, field, val, .. } => {
                             out.push_str(&format!("    {}.{} = {}\n", fmt_expr(obj), field, fmt_expr(val)));
                         }
@@ -178,6 +190,13 @@ impl MirModule {
                         MirInstr::CheckDecreases { expr, .. } => {
                             out.push_str(&format!("    check_decreases {}\n", fmt_expr(expr)));
                         }
+                        MirInstr::Assert { cond, .. } => {
+                            out.push_str(&format!("    assert {}\n", fmt_expr(cond)));
+                        }
+                        MirInstr::UseLemma { lemma, args, .. } => {
+                            let a: Vec<String> = args.iter().map(fmt_expr).collect();
+                            out.push_str(&format!("    by {}({})\n", lemma, a.join(", ")));
+                        }
                         MirInstr::DivCheck { rhs, is_mod, .. } => {
                             let op = if *is_mod { "%" } else { "/" };
                             out.push_str(&format!("    check_nonzero({}) ; for '{}'\n", fmt_expr(rhs), op));
@@ -188,6 +207,9 @@ impl MirModule {
                         MirInstr::CallSite { callee, args, .. } => {
                             let a: Vec<String> = args.iter().map(fmt_expr).collect();
                             out.push_str(&format!("    call {}({})\n", callee, a.join(", ")));
+                        }
+                        MirInstr::Drop { var, .. } => {
+                            out.push_str(&format!("    drop {}\n", var));
                         }
                         MirInstr::Eval { expr, .. } => {
                             out.push_str(&format!("    eval {}\n", fmt_expr(expr)));
@@ -249,7 +271,7 @@ impl MirFunction {
                 }
                 for ins in bb.instrs.iter().rev() {
                     match ins {
-                        MirInstr::Assign { dst, expr, .. } => {
+                        MirInstr::Assign { dst, expr, .. } | MirInstr::GhostAssign { dst, expr, .. } => {
                             in_set.remove(dst);
                             collect_vars_expr(expr, &mut in_set);
                         }
@@ -259,7 +281,8 @@ impl MirFunction {
                         }
                         MirInstr::CheckRequires { cond, .. }
                         | MirInstr::CheckEnsures { cond, .. }
-                        | MirInstr::CheckInvariant { cond, .. } => collect_vars_expr(cond, &mut in_set),
+                        | MirInstr::CheckInvariant { cond, .. }
+                        | MirInstr::Assert { cond, .. } => collect_vars_expr(cond, &mut in_set),
                         MirInstr::CheckDecreases { expr, .. } | MirInstr::Eval { expr, .. } => {
                             collect_vars_expr(expr, &mut in_set);
                         }
@@ -271,8 +294,11 @@ impl MirFunction {
                             collect_vars_expr(list, &mut in_set);
                             collect_vars_expr(index, &mut in_set);
                         }
-                        MirInstr::CallSite { args, .. } => {
+                        MirInstr::CallSite { args, .. } | MirInstr::UseLemma { args, .. } => {
                             for a in args { collect_vars_expr(a, &mut in_set); }
+                        }
+                        MirInstr::Drop { var, .. } => {
+                            in_set.insert(var.clone());
                         }
                     }
                 }
@@ -464,6 +490,16 @@ impl CfgBuilder {
                 StmtNode::Decreases(e) => {
                     self.push(MirInstr::CheckDecreases { expr: e.clone(), span: stmt.span });
                 }
+                StmtNode::Assert(c) => {
+                    self.push(MirInstr::Assert { cond: c.clone(), span: stmt.span });
+                }
+                StmtNode::GhostSet(dst, expr, _) => {
+                    self.push(MirInstr::GhostAssign { dst: dst.clone(), expr: expr.clone(), span: stmt.span });
+                }
+                StmtNode::UseLemma(lemma, args) => {
+                    self.callees.insert(lemma.clone());
+                    self.push(MirInstr::UseLemma { lemma: lemma.clone(), args: args.clone(), span: stmt.span });
+                }
                 StmtNode::Set(dst, expr, _) => {
                     self.emit_expr_checks(expr);
                     self.push(MirInstr::Assign { dst: dst.clone(), expr: expr.clone(), span: stmt.span });
@@ -623,6 +659,8 @@ fn lower_function(func: &Function) -> MirFunction {
         params: func.params.clone(),
         return_type: func.return_type.clone(),
         is_total: func.is_total,
+        is_ghost: func.is_ghost,
+        is_nogc: func.is_nogc,
         requires,
         ensures,
         decreases,
@@ -643,6 +681,8 @@ fn lower_method(md: &MethodDef) -> MirFunction {
         is_async: false,
         is_private: false,
         is_total: md.is_total,
+        is_ghost: false,
+        is_nogc: md.is_nogc,
         doc_comment: md.doc_comment.clone(),
     };
     lower_function(&synth)
@@ -692,6 +732,22 @@ pub fn fmt_expr(expr: &Expr) -> String {
         ExprNode::Old(i) => format!("old({})", fmt_expr(i)),
         ExprNode::Hole(Some(h)) => format!("todo({:?})", h),
         ExprNode::Hole(None) => "?".to_string(),
+        ExprNode::ForAll { var, domain, body } => match domain {
+            crate::ast::QuantDomain::Range(lo, hi) => {
+                format!("forall {} in {}..{}: {}", var, fmt_expr(lo), fmt_expr(hi), fmt_expr(body))
+            }
+            crate::ast::QuantDomain::List(xs) => {
+                format!("forall {} in {}: {}", var, fmt_expr(xs), fmt_expr(body))
+            }
+        },
+        ExprNode::Exists { var, domain, body } => match domain {
+            crate::ast::QuantDomain::Range(lo, hi) => {
+                format!("exists {} in {}..{}: {}", var, fmt_expr(lo), fmt_expr(hi), fmt_expr(body))
+            }
+            crate::ast::QuantDomain::List(xs) => {
+                format!("exists {} in {}: {}", var, fmt_expr(xs), fmt_expr(body))
+            }
+        },
         ExprNode::Channel => "channel".to_string(),
         ExprNode::ListLiteral(xs) => {
             let a: Vec<String> = xs.iter().map(fmt_expr).collect();

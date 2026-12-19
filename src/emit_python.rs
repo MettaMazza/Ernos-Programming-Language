@@ -288,7 +288,10 @@ fn emit_stmt(out: &mut String, stmt: &StmtNode, depth: usize) {
         | StmtNode::Requires(_)
         | StmtNode::Ensures(_)
         | StmtNode::Invariant(_)
-        | StmtNode::Decreases(_) => {}
+        | StmtNode::Decreases(_)
+        | StmtNode::Assert(_)
+        | StmtNode::GhostSet(_, _, _)
+        | StmtNode::UseLemma(_, _) => {}
 
         StmtNode::FieldSet(obj, field, val) => {
             indent(out, depth);
@@ -619,7 +622,7 @@ fn emit_expr(out: &mut String, expr: &ExprNode) {
             out.push('}');
         }
         ExprNode::Old(inner) => emit_expr(out, &inner.node),
-        ExprNode::Hole(_) => out.push_str("..."),
+        ExprNode::Hole(_) | ExprNode::ForAll { .. } | ExprNode::Exists { .. } => out.push_str("..."),
 
         ExprNode::Closure(params, body) => {
             if body.len() == 1 {

@@ -403,21 +403,75 @@ define make_node_total_marker:
     set ok to append_list(node and 52)
     return node
 
+define make_node_assert with cond and line:
+    set node to create_list() + 0
+    set ok to append_list(node and 53)
+    set ok to append_list(node and cond)
+    set ok to append_list(node and line)
+    return node
+
+define make_node_ghost_set with name and expr and line:
+    set node to create_list() + 0
+    set ok to append_list(node and 54)
+    set ok to append_list(node and name)
+    set ok to append_list(node and expr)
+    set ok to append_list(node and line)
+    return node
+
+define make_node_use_lemma with name and args and line:
+    set node to create_list() + 0
+    set ok to append_list(node and 55)
+    set ok to append_list(node and name)
+    set ok to append_list(node and args)
+    set ok to append_list(node and line)
+    return node
+
+define make_node_forall with var_name and dom_kind and dom_a and dom_b and body:
+    set node to create_list() + 0
+    set ok to append_list(node and 56)
+    set ok to append_list(node and var_name)
+    set ok to append_list(node and dom_kind)
+    set ok to append_list(node and dom_a)
+    set ok to append_list(node and dom_b)
+    set ok to append_list(node and body)
+    return node
+
+define make_node_exists with var_name and dom_kind and dom_a and dom_b and body:
+    set node to create_list() + 0
+    set ok to append_list(node and 57)
+    set ok to append_list(node and var_name)
+    set ok to append_list(node and dom_kind)
+    set ok to append_list(node and dom_a)
+    set ok to append_list(node and dom_b)
+    set ok to append_list(node and body)
+    return node
+
+define make_node_nogc_marker:
+    set node to create_list() + 0
+    set ok to append_list(node and 58)
+    return node
+
 define ep_extract_total_marker with body:
     set out to create_list() + 0
     set found to 0
+    set found_nogc to 0
     set n to length_list(body)
     set i to 0
     repeat while i < n:
         set s to get_list(body and i)
-        if get_list(s and 0) == 52:
+        set st to get_list(s and 0)
+        if st == 52:
             set found to 1
         else:
-            set ok to append_list(out and s)
+            if st == 58:
+                set found_nogc to 1
+            else:
+                set ok to append_list(out and s)
         set i to i + 1
     set pair to create_list() + 0
     set ok1 to append_list(pair and out)
     set ok2 to append_list(pair and found)
+    set ok3 to append_list(pair and found_nogc)
     return pair
 
 # Parser State Helpers
@@ -1346,6 +1400,7 @@ define parse_prose_to_def with state and is_async:
     set tm to ep_extract_total_marker(body) + 0
     set body to get_list(tm and 0)
     set body_total to get_list(tm and 1)
+    set body_nogc to get_list(tm and 2)
     set res to create_list() + 0
     if string_length(method_struct) > 0:
         set mnode to make_node_method_def(name and method_struct and params and body) + 0
@@ -1358,6 +1413,7 @@ define parse_prose_to_def with state and is_async:
     set ok to append_list(fnode and ret_type)
     set ok_tp to append_list(fnode and type_params)
     set fnode to ep_set_private_flag(fnode and 8 and body_total) + 0
+    set fnode to ep_set_private_flag(fnode and 10 and body_nogc) + 0
     set ok to append_list(res and 0)
     set ok to append_list(res and fnode)
     return res
@@ -1459,6 +1515,8 @@ define parse_program with state:
                     else:
                         set is_private to 0
                         set is_total to 0
+                        set is_ghost to 0
+                        set is_nogc to 0
                         set mod_loop to 1
                         repeat while mod_loop == 1:
                             if t == 79: # private
@@ -1467,9 +1525,29 @@ define parse_program with state:
                                 set tok to peek_token(state)
                                 set t to get_token_type(tok)
                             else:
-                                if is_ident_word(state and "total") == 1 && (get_token_type(peek_token_at(state and 1)) == 1 || get_token_type(peek_token_at(state and 1)) == 65 || get_token_type(peek_token_at(state and 1)) == 79 || is_word_at(state and 1 and "to") == 1):
-                                    set dtot to advance_token(state)
-                                    set is_total to 1
+                                set mod_ok to 0
+                                set nt_mod to get_token_type(peek_token_at(state and 1))
+                                set nw_mod to is_word_at(state and 1 and "to")
+                                set next_is_mod to 0
+                                if nt_mod == 1 || nt_mod == 65 || nt_mod == 79 || nw_mod == 1 || is_ident_word_at(state and 1 and "total") == 1 || is_ident_word_at(state and 1 and "ghost") == 1 || is_ident_word_at(state and 1 and "lemma") == 1 || is_ident_word_at(state and 1 and "nogc") == 1 || is_ident_word_at(state and 1 and "deterministic") == 1:
+                                    set next_is_mod to 1
+                                if next_is_mod == 1:
+                                    if is_ident_word(state and "total") == 1:
+                                        set dtot to advance_token(state)
+                                        set is_total to 1
+                                        set mod_ok to 1
+                                    else:
+                                        if is_ident_word(state and "ghost") == 1 || is_ident_word(state and "lemma") == 1:
+                                            set dgh to advance_token(state)
+                                            set is_ghost to 1
+                                            set is_total to 1
+                                            set mod_ok to 1
+                                        else:
+                                            if is_ident_word(state and "nogc") == 1 || is_ident_word(state and "deterministic") == 1:
+                                                set dng to advance_token(state)
+                                                set is_nogc to 1
+                                                set mod_ok to 1
+                                if mod_ok == 1:
                                     set tok to peek_token(state)
                                     set t to get_token_type(tok)
                                 else:
@@ -1487,12 +1565,20 @@ define parse_program with state:
                                     set fn_p to ep_set_private_flag(get_list(ptres and 1) and 7 and is_private) + 0
                                     if is_total == 1:
                                         set fn_p to ep_set_private_flag(fn_p and 8 and 1) + 0
+                                    if is_ghost == 1:
+                                        set fn_p to ep_set_private_flag(fn_p and 9 and 1) + 0
+                                    if is_nogc == 1:
+                                        set fn_p to ep_set_private_flag(fn_p and 10 and 1) + 0
                                     set ok to append_list(funcs and fn_p)
                             else:
                                 set func to parse_function_async(state and 1) + 0
                                 set func to ep_set_private_flag(func and 7 and is_private) + 0
                                 if is_total == 1:
                                     set func to ep_set_private_flag(func and 8 and 1) + 0
+                                if is_ghost == 1:
+                                    set func to ep_set_private_flag(func and 9 and 1) + 0
+                                if is_nogc == 1:
+                                    set func to ep_set_private_flag(func and 10 and 1) + 0
                                 set ok to append_list(funcs and func)
                         else:
                             set a_off to skip_type_params_at(state and 2)
@@ -1517,6 +1603,10 @@ define parse_program with state:
                                             set fn_p to ep_set_private_flag(get_list(ptres and 1) and 7 and is_private) + 0
                                             if is_total == 1:
                                                 set fn_p to ep_set_private_flag(fn_p and 8 and 1) + 0
+                                            if is_ghost == 1:
+                                                set fn_p to ep_set_private_flag(fn_p and 9 and 1) + 0
+                                            if is_nogc == 1:
+                                                set fn_p to ep_set_private_flag(fn_p and 10 and 1) + 0
                                             set ok to append_list(funcs and fn_p)
                                     else:
                                         if t == 1: # define
@@ -1548,6 +1638,10 @@ define parse_program with state:
                                                             set func to ep_set_private_flag(func and 7 and is_private) + 0
                                                             if is_total == 1:
                                                                 set func to ep_set_private_flag(func and 8 and 1) + 0
+                                                            if is_ghost == 1:
+                                                                set func to ep_set_private_flag(func and 9 and 1) + 0
+                                                            if is_nogc == 1:
+                                                                set func to ep_set_private_flag(func and 10 and 1) + 0
                                                             set ok to append_list(funcs and func)
                                         else:
                                             if t == 58: # implement
@@ -1855,11 +1949,13 @@ define parse_function_async with state and is_async:
     set tm to ep_extract_total_marker(body) + 0
     set body to get_list(tm and 0)
     set body_total to get_list(tm and 1)
+    set body_nogc to get_list(tm and 2)
 
     set fnode to make_node_func(name and params and body and is_async) + 0
     set ok to append_list(fnode and ret_type) # index 5: declared return type name
     set ok_tp to append_list(fnode and type_params) # index 6: generic type params
     set fnode to ep_set_private_flag(fnode and 8 and body_total) + 0
+    set fnode to ep_set_private_flag(fnode and 10 and body_nogc) + 0
     return fnode
 
 define parse_inline_prose_body with state:
@@ -1943,8 +2039,9 @@ define is_top_level_decl_at_idx with tokens and tlen and idx:
         set lw to string_lower(get_token_value(tok))
         if lw equals "trusted" && t1 == 38:
             return 1
-        if lw equals "total" && (t1 == 1 || t1 == 65 || t1 == 79 || "to" equals tok_lower_word(tok1)):
-            return 1
+        if lw equals "total" || lw equals "ghost" || lw equals "lemma" || lw equals "nogc" || lw equals "deterministic":
+            if t1 == 1 || t1 == 65 || t1 == 79 || "to" equals tok_lower_word(tok1):
+                return 1
     return 0
 
 define is_closer_at_idx with tokens and tlen and idx:
@@ -2458,6 +2555,74 @@ define parse_statement_into with state and out and inline_mode:
                 set ok3 to set_in_contract(state and prev_ic)
                 set ok to consume_stmt_end(state and inline_mode)
                 set ok to append_list(out and (make_node_decreases(expr and cln) + 0))
+                return 0
+            if lw equals "assert" || lw equals "prove":
+                set d to advance_token(state)
+                if is_ident_word(state and "that") == 1:
+                    set d2 to advance_token(state)
+                set prev_ic to get_in_contract(state)
+                set prev_cond to get_in_condition(state)
+                set ok1 to set_in_contract(state and 1)
+                set ok2 to set_in_condition(state and 1)
+                set cond to parse_expr(state and 0) + 0
+                set ok3 to set_in_contract(state and prev_ic)
+                set ok4 to set_in_condition(state and prev_cond)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_assert(cond and cln) + 0))
+                return 0
+            if lw equals "ghost" && (t1 == 2 || is_ident_word_at(state and 1 and "let") == 1 || is_ident_word_at(state and 1 and "keep") == 1):
+                set d1 to advance_token(state)
+                set d2 to advance_token(state)
+                set vname to get_token_value(advance_token(state))
+                if get_token_type(peek_token(state)) == 42: # as Type
+                    set da to advance_token(state)
+                    set dt to parse_type_name(state)
+                else:
+                    if get_token_type(peek_token(state)) == 23: # (Type)
+                        set dlp to advance_token(state)
+                        set dt to parse_type_name(state)
+                        set drp to expect_token_type(state and 24)
+                set t_eq to get_token_type(peek_token(state))
+                if t_eq == 3 || t_eq == 72: # to / be / is
+                    set deq to advance_token(state)
+                set prev_ic to get_in_contract(state)
+                set ok1 to set_in_contract(state and 1)
+                set gexpr to parse_expr(state and 0) + 0
+                set ok3 to set_in_contract(state and prev_ic)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_ghost_set(vname and gexpr and cln) + 0))
+                return 0
+            if lw equals "by" && t1 == 27:
+                set d1 to advance_token(state)
+                set lname to get_token_value(advance_token(state))
+                set largs to create_list() + 0
+                if get_token_type(peek_token(state)) == 23:
+                    set dlp to advance_token(state)
+                    set entered to enter_call_args(state)
+                    if get_token_type(peek_token(state)) != 24:
+                        set a0 to parse_expr(state and 0) + 0
+                        set ok to append_list(largs and a0)
+                        set aloop to 1
+                        repeat while aloop == 1:
+                            set alt to get_token_type(peek_token(state))
+                            if alt == 11 || alt == 71:
+                                set da to advance_token(state)
+                                if get_token_type(peek_token(state)) == 11:
+                                    set da2 to advance_token(state)
+                                set an to parse_expr(state and 0) + 0
+                                set ok to append_list(largs and an)
+                            else:
+                                set aloop to 0
+                    set left_a to leave_call_args(state)
+                    set drp to expect_token_type(state and 24)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_use_lemma(lname and largs and cln) + 0))
+                return 0
+            if lw equals "without" && is_ident_word_at(state and 1 and "gc") == 1:
+                set d1 to advance_token(state)
+                set d2 to advance_token(state)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_nogc_marker() + 0))
                 return 0
             if lw equals "always" && (is_ident_word_at(state and 1 and "finishes") == 1 || is_ident_word_at(state and 1 and "terminates") == 1):
                 set d1 to advance_token(state)
@@ -3449,12 +3614,35 @@ define parse_prefix with state:
             return make_node_call("range" and rargs) + 0
         set t to 27
 
+    if t == 53 && get_token_type(peek_token(state)) == 54: # for every / for each quantifier
+        set deach to advance_token(state)
+        return parse_quantifier_expr(state and 1) + 0
+
     if t == 27: # TOK_IDENTIFIER
         set name to get_token_value(tok)
         set next_tok to peek_token(state)
         set nt to get_token_type(next_tok)
         set lw_id to string_lower(name)
         set id_line to get_token_line(tok)
+
+        # Quantifiers: forall / exists / there exists / every / some
+        if lw_id equals "forall" && nt == 27:
+            return parse_quantifier_expr(state and 1) + 0
+        if lw_id equals "exists" && nt == 27:
+            return parse_quantifier_expr(state and 0) + 0
+        if lw_id equals "there" && is_ident_word(state and "exists") == 1:
+            set dex to advance_token(state)
+            return parse_quantifier_expr(state and 0) + 0
+        if get_in_contract(state) == 1 && (lw_id equals "every" || lw_id equals "some"):
+            set is_fa to 0
+            if lw_id equals "every":
+                set is_fa to 1
+            if is_ident_word(state and "item") == 1 || is_ident_word(state and "element") == 1:
+                set dit to advance_token(state)
+                return parse_quantifier_expr(state and is_fa) + 0
+            set nt2 to get_token_type(peek_token_at(state and 1))
+            if nt == 27 && (nt2 == 55 || nt2 == 37):
+                return parse_quantifier_expr(state and is_fa) + 0
 
         # Typed hole: `todo` or `todo("hint")`
         if lw_id equals "todo":
@@ -4029,3 +4217,49 @@ define parse_map_literal with state:
     set left_map to leave_call_args(state)
     set ok_rb to expect_token_type(state and 78) # }
     return make_node_map_lit(entries)
+
+define parse_quantifier_expr with state and is_forall:
+    set vtok to advance_token(state)
+    set var_name to get_token_value(vtok)
+    set dom_kind to 1
+    set dom_a to 0
+    set dom_b to 0
+    if get_token_type(peek_token(state)) == 37: # from <lo> to <hi>
+        set df to advance_token(state)
+        set dom_kind to 0
+        set dom_a to parse_expr(state and 3) + 0
+        set dt to expect_token_type(state and 3) # to
+        set dom_b to parse_expr(state and 3) + 0
+    else:
+        set din to expect_token_type(state and 55) # in
+        set first to parse_expr(state and 3) + 0
+        set ntq to get_token_type(peek_token(state))
+        if ntq == 91 || ntq == 3: # .. or to
+            set dsep to advance_token(state)
+            set dom_kind to 0
+            set dom_a to first
+            set dom_b to parse_expr(state and 3) + 0
+        else:
+            set dom_kind to 1
+            set dom_a to first
+            set dom_b to 0
+    set sp_t to get_token_type(peek_token(state))
+    if sp_t == 22 || sp_t == 71: # : or ,
+        set dsp to advance_token(state)
+    else:
+        if is_ident_word(state and "satisfies") == 1 || is_ident_word(state and "where") == 1 || is_ident_word(state and "holds") == 1:
+            set dsp to advance_token(state)
+        else:
+            if is_ident_word(state and "such") == 1 && is_ident_word_at(state and 1 and "that") == 1:
+                set dsp1 to advance_token(state)
+                set dsp2 to advance_token(state)
+    set prev_cond to get_in_condition(state)
+    set prev_ic to get_in_contract(state)
+    set ok1 to set_in_condition(state and 1)
+    set ok2 to set_in_contract(state and 1)
+    set qbody to parse_expr(state and 0) + 0
+    set ok3 to set_in_condition(state and prev_cond)
+    set ok4 to set_in_contract(state and prev_ic)
+    if is_forall == 1:
+        return make_node_forall(var_name and dom_kind and dom_a and dom_b and qbody)
+    return make_node_exists(var_name and dom_kind and dom_a and dom_b and qbody)

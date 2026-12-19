@@ -33,6 +33,7 @@ EMIT_FIELDS = [
     "borrow", "await", "try", "given",
     "define_trait", "define", "implement", "for_trait", "external_define",
     "it_requires", "it_guarantees", "maintaining", "decreasing", "it_always_finishes", "trusted",
+    "ghost", "lemma", "assert_that", "by_lemma", "without_gc", "for_every", "there_exists", "satisfies",
     "yes", "no", "not",
     "is", "equals", "is_not", "is_less_than", "is_greater_than", "is_at_most", "is_at_least",
     "and", "and_also", "or", "or_else",

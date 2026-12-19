@@ -98,6 +98,7 @@ pub enum Token {
     RightBrace,
     Comma,
     Period,
+    DotDot,
     Semicolon,
     Possessive,
     Question,

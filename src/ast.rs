@@ -58,6 +58,14 @@ pub struct EnumDef {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum QuantDomain {
+    /// Half-open integer range `[lo, hi)`: `lo..hi` / `from lo to hi`
+    Range(Box<Expr>, Box<Expr>),
+    /// Elements of a list expression: `in xs`
+    List(Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum ExprNode {
     Integer(i64),
     FloatLiteral(f64),
@@ -86,6 +94,10 @@ pub enum ExprNode {
     Old(Box<Expr>),
     /// Typed hole for agent/interactive development: `?`, `???`, `todo`, `todo("hint")`, `to be decided`
     Hole(Option<String>),
+    /// Universal quantifier: `forall i in lo..hi: P` / `for every i from lo to hi, P` / `every item x in xs satisfies P`
+    ForAll { var: String, domain: QuantDomain, body: Box<Expr> },
+    /// Existential quantifier: `exists i in lo..hi: P` / `there exists i from lo to hi where P` / `some item x in xs satisfies P`
+    Exists { var: String, domain: QuantDomain, body: Box<Expr> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +147,12 @@ pub enum StmtNode {
     Invariant(Expr),
     /// Termination measure for loops or recursive functions: `decreases <expr>` / `Decreasing <expr>.`
     Decreases(Expr),
+    /// Static proof / runtime assertion: `assert <cond>` / `Assert that <cond>.` / `Prove that <cond>.`
+    Assert(Expr),
+    /// Proof-only ghost variable binding (erased at codegen): `ghost set x to expr`
+    GhostSet(String, Expr, Option<TypeAnnotation>),
+    /// Explicit lemma application (erased at codegen): `by lemma_name(args)` / `By lemma_name with args.`
+    UseLemma(String, Vec<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -170,6 +188,10 @@ pub struct Function {
     pub is_async: bool,
     pub is_private: bool,
     pub is_total: bool,
+    /// Proof-only ghost function or lemma (`ghost define` / `lemma define` / `Ghost to` / `Lemma to`), erased at codegen.
+    pub is_ghost: bool,
+    /// Deterministic zero-GC ownership function (`nogc define` / `Deterministic to` / `Without GC.`).
+    pub is_nogc: bool,
     pub doc_comment: Option<String>,
 }
 
@@ -190,6 +212,7 @@ pub struct MethodDef {
     pub return_type: Option<TypeAnnotation>,
     pub body: Vec<Stmt>,
     pub is_total: bool,
+    pub is_nogc: bool,
     pub doc_comment: Option<String>,
 }
 

@@ -525,6 +525,16 @@ fn get_keywords() -> Vec<(&'static str, &'static str)> {
         ("old", "Reference entry-state value inside `ensures`: `old(x)`"),
         ("todo", "Typed hole placeholder inspected by type checker & LSP: `todo(\"hint\")`"),
         ("to be decided", "Plain-prose typed hole placeholder"),
+        ("ghost", "Ghost/proof-only function or variable (completely erased at runtime)"),
+        ("lemma", "Proof-only lemma function (`Lemma to ...: Requires ... Guarantees ...`)"),
+        ("assert", "Proof obligation checked statically by ProofKernel / runtime fallback: `Assert that P.`"),
+        ("by", "Invoke a verified lemma to introduce its postcondition: `By my_lemma(x).`"),
+        ("forall", "Universal quantifier in contracts/assertions: `forall i in 0..n: P`"),
+        ("for every", "Plain-prose universal quantifier: `for every i in 0..n satisfies P`"),
+        ("exists", "Existential quantifier in contracts/assertions: `exists i in 0..n: P`"),
+        ("there exists", "Plain-prose existential quantifier: `there exists i in 0..n satisfies P`"),
+        ("nogc", "Zero-GC deterministic ownership function (0 GC roots, deterministic RAII drops)"),
+        ("without gc", "Plain-prose zero-GC clause: `Without GC.`"),
     ]
 }
 

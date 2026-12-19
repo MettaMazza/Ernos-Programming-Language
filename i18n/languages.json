@@ -137,7 +137,15 @@
         "maintaining": "Maintaining",
         "decreasing": "Decreasing",
         "it_always_finishes": "It always finishes",
-        "trusted": "trusted"
+        "trusted": "trusted",
+        "ghost": "Ghost",
+        "lemma": "Lemma",
+        "assert_that": "Assert that",
+        "by_lemma": "By",
+        "without_gc": "Without GC",
+        "for_every": "for every",
+        "there_exists": "there exists",
+        "satisfies": "satisfies"
       }
     },
     {
@@ -1002,6 +1010,56 @@
           "confiable",
           "trusted",
           "stmt"
+        ],
+        [
+          "fantasma",
+          "ghost",
+          "stmt"
+        ],
+        [
+          "lema",
+          "lemma",
+          "stmt"
+        ],
+        [
+          "afirma que",
+          "Assert that",
+          "stmt"
+        ],
+        [
+          "demuestra que",
+          "Prove that",
+          "stmt"
+        ],
+        [
+          "según",
+          "By",
+          "stmt"
+        ],
+        [
+          "sin gc",
+          "Without GC",
+          "stmt"
+        ],
+        [
+          "determinista",
+          "deterministic",
+          "stmt"
+        ],
+        [
+          "para todo",
+          "forall",
+          "prefix"
+        ],
+        [
+          "existe",
+          "exists",
+          "prefix"
+        ],
+        [
+          "cumple",
+          "satisfies",
+          "infix"
         ]
       ],
       "emit": {
@@ -1122,7 +1180,15 @@
         "maintaining": "Manteniendo",
         "decreasing": "Disminuyendo",
         "it_always_finishes": "Siempre termina",
-        "trusted": "confiable"
+        "trusted": "confiable",
+        "ghost": "Fantasma",
+        "lemma": "Lema",
+        "assert_that": "Afirma que",
+        "by_lemma": "Según",
+        "without_gc": "Sin GC",
+        "for_every": "para todo",
+        "there_exists": "existe",
+        "satisfies": "cumple"
       }
     },
     {
@@ -1845,6 +1911,56 @@
           "受信任",
           "trusted",
           "stmt"
+        ],
+        [
+          "幽灵",
+          "ghost",
+          "stmt"
+        ],
+        [
+          "引理",
+          "lemma",
+          "stmt"
+        ],
+        [
+          "断言",
+          "Assert that",
+          "stmt"
+        ],
+        [
+          "证明",
+          "Prove that",
+          "stmt"
+        ],
+        [
+          "依据",
+          "By",
+          "stmt"
+        ],
+        [
+          "无垃圾回收",
+          "Without GC",
+          "stmt"
+        ],
+        [
+          "确定性",
+          "deterministic",
+          "stmt"
+        ],
+        [
+          "对每个",
+          "forall",
+          "prefix"
+        ],
+        [
+          "存在",
+          "exists",
+          "prefix"
+        ],
+        [
+          "满足",
+          "satisfies",
+          "infix"
         ]
       ],
       "emit": {
@@ -1965,7 +2081,15 @@
         "maintaining": "保持",
         "decreasing": "递减",
         "it_always_finishes": "总是终止",
-        "trusted": "受信任"
+        "trusted": "受信任",
+        "ghost": "幽灵",
+        "lemma": "引理",
+        "assert_that": "断言",
+        "by_lemma": "依据",
+        "without_gc": "无垃圾回收",
+        "for_every": "对每个",
+        "there_exists": "存在",
+        "satisfies": "满足"
       }
     },
     {
@@ -2638,6 +2762,56 @@
           "विश्वसनीय",
           "trusted",
           "stmt"
+        ],
+        [
+          "अदृश्य",
+          "ghost",
+          "stmt"
+        ],
+        [
+          "प्रमेयिका",
+          "lemma",
+          "stmt"
+        ],
+        [
+          "दावा है कि",
+          "Assert that",
+          "stmt"
+        ],
+        [
+          "सिद्ध करो कि",
+          "Prove that",
+          "stmt"
+        ],
+        [
+          "प्रमेय से",
+          "By",
+          "stmt"
+        ],
+        [
+          "बिना जीसी",
+          "Without GC",
+          "stmt"
+        ],
+        [
+          "नियतात्मक",
+          "deterministic",
+          "stmt"
+        ],
+        [
+          "सभी के लिए",
+          "forall",
+          "prefix"
+        ],
+        [
+          "अस्तित्व है",
+          "exists",
+          "prefix"
+        ],
+        [
+          "संतुष्ट करता है",
+          "satisfies",
+          "infix"
         ]
       ],
       "emit": {
@@ -2758,7 +2932,15 @@
         "maintaining": "बनाए रखते हुए",
         "decreasing": "घटते हुए",
         "it_always_finishes": "हमेशा समाप्त होता है",
-        "trusted": "विश्वसनीय"
+        "trusted": "विश्वसनीय",
+        "ghost": "अदृश्य",
+        "lemma": "प्रमेयिका",
+        "assert_that": "दावा है कि",
+        "by_lemma": "प्रमेय से",
+        "without_gc": "बिना जीसी",
+        "for_every": "सभी के लिए",
+        "there_exists": "अस्तित्व है",
+        "satisfies": "संतुष्ट करता है"
       }
     },
     {
@@ -3533,6 +3715,56 @@
           "confiavel",
           "trusted",
           "stmt"
+        ],
+        [
+          "fantasma",
+          "ghost",
+          "stmt"
+        ],
+        [
+          "lema",
+          "lemma",
+          "stmt"
+        ],
+        [
+          "afirme que",
+          "Assert that",
+          "stmt"
+        ],
+        [
+          "prove que",
+          "Prove that",
+          "stmt"
+        ],
+        [
+          "segundo",
+          "By",
+          "stmt"
+        ],
+        [
+          "sem gc",
+          "Without GC",
+          "stmt"
+        ],
+        [
+          "determinístico",
+          "deterministic",
+          "stmt"
+        ],
+        [
+          "para todo",
+          "forall",
+          "prefix"
+        ],
+        [
+          "existe",
+          "exists",
+          "prefix"
+        ],
+        [
+          "satisfaz",
+          "satisfies",
+          "infix"
         ]
       ],
       "emit": {
@@ -3653,7 +3885,15 @@
         "maintaining": "Mantendo",
         "decreasing": "Diminuindo",
         "it_always_finishes": "Sempre termina",
-        "trusted": "confiável"
+        "trusted": "confiável",
+        "ghost": "Fantasma",
+        "lemma": "Lema",
+        "assert_that": "Afirme que",
+        "by_lemma": "Segundo",
+        "without_gc": "Sem GC",
+        "for_every": "para todo",
+        "there_exists": "existe",
+        "satisfies": "satisfaz"
       }
     },
     {
@@ -4412,6 +4652,56 @@
           "fiable",
           "trusted",
           "stmt"
+        ],
+        [
+          "fantôme",
+          "ghost",
+          "stmt"
+        ],
+        [
+          "lemme",
+          "lemma",
+          "stmt"
+        ],
+        [
+          "affirme que",
+          "Assert that",
+          "stmt"
+        ],
+        [
+          "prouve que",
+          "Prove that",
+          "stmt"
+        ],
+        [
+          "selon",
+          "By",
+          "stmt"
+        ],
+        [
+          "sans gc",
+          "Without GC",
+          "stmt"
+        ],
+        [
+          "déterministe",
+          "deterministic",
+          "stmt"
+        ],
+        [
+          "pour tout",
+          "forall",
+          "prefix"
+        ],
+        [
+          "il existe",
+          "exists",
+          "prefix"
+        ],
+        [
+          "satisfait",
+          "satisfies",
+          "infix"
         ]
       ],
       "emit": {
@@ -4532,7 +4822,15 @@
         "maintaining": "En maintenant",
         "decreasing": "En diminuant",
         "it_always_finishes": "Termine toujours",
-        "trusted": "fiable"
+        "trusted": "fiable",
+        "ghost": "Fantôme",
+        "lemma": "Lemme",
+        "assert_that": "Affirme que",
+        "by_lemma": "Selon",
+        "without_gc": "Sans GC",
+        "for_every": "pour tout",
+        "there_exists": "il existe",
+        "satisfies": "satisfait"
       }
     },
     {
@@ -5373,6 +5671,56 @@
           "موثوق",
           "trusted",
           "stmt"
+        ],
+        [
+          "شبح",
+          "ghost",
+          "stmt"
+        ],
+        [
+          "مبرهنة",
+          "lemma",
+          "stmt"
+        ],
+        [
+          "أكّد أن",
+          "Assert that",
+          "stmt"
+        ],
+        [
+          "أثبت أن",
+          "Prove that",
+          "stmt"
+        ],
+        [
+          "بموجب",
+          "By",
+          "stmt"
+        ],
+        [
+          "بدون جامع قمامة",
+          "Without GC",
+          "stmt"
+        ],
+        [
+          "حتمي",
+          "deterministic",
+          "stmt"
+        ],
+        [
+          "لجميع",
+          "forall",
+          "prefix"
+        ],
+        [
+          "يوجد",
+          "exists",
+          "prefix"
+        ],
+        [
+          "يحقق",
+          "satisfies",
+          "infix"
         ]
       ],
       "emit": {
@@ -5493,7 +5841,15 @@
         "maintaining": "مع الحفاظ على",
         "decreasing": "بتناقص",
         "it_always_finishes": "ينتهي دائما",
-        "trusted": "موثوق"
+        "trusted": "موثوق",
+        "ghost": "شبح",
+        "lemma": "مبرهنة",
+        "assert_that": "أكّد أن",
+        "by_lemma": "بموجب",
+        "without_gc": "بدون جامع قمامة",
+        "for_every": "لجميع",
+        "there_exists": "يوجد",
+        "satisfies": "يحقق"
       }
     },
     {
@@ -6266,6 +6622,56 @@
           "vertrauenswuerdig",
           "trusted",
           "stmt"
+        ],
+        [
+          "geist",
+          "ghost",
+          "stmt"
+        ],
+        [
+          "lemma",
+          "lemma",
+          "stmt"
+        ],
+        [
+          "behaupte dass",
+          "Assert that",
+          "stmt"
+        ],
+        [
+          "beweise dass",
+          "Prove that",
+          "stmt"
+        ],
+        [
+          "gemäß",
+          "By",
+          "stmt"
+        ],
+        [
+          "ohne gc",
+          "Without GC",
+          "stmt"
+        ],
+        [
+          "deterministisch",
+          "deterministic",
+          "stmt"
+        ],
+        [
+          "für alle",
+          "forall",
+          "prefix"
+        ],
+        [
+          "es gibt",
+          "exists",
+          "prefix"
+        ],
+        [
+          "erfüllt",
+          "satisfies",
+          "infix"
         ]
       ],
       "emit": {
@@ -6386,7 +6792,15 @@
         "maintaining": "Beibehaltend",
         "decreasing": "Abnehmend",
         "it_always_finishes": "Endet immer",
-        "trusted": "vertrauenswürdig"
+        "trusted": "vertrauenswürdig",
+        "ghost": "Geist",
+        "lemma": "Lemma",
+        "assert_that": "Behaupte dass",
+        "by_lemma": "Gemäß",
+        "without_gc": "Ohne GC",
+        "for_every": "für alle",
+        "there_exists": "es gibt",
+        "satisfies": "erfüllt"
       }
     },
     {
@@ -7055,6 +7469,56 @@
           "信頼済み",
           "trusted",
           "stmt"
+        ],
+        [
+          "ゴースト",
+          "ghost",
+          "stmt"
+        ],
+        [
+          "補題",
+          "lemma",
+          "stmt"
+        ],
+        [
+          "表明して",
+          "Assert that",
+          "stmt"
+        ],
+        [
+          "証明して",
+          "Prove that",
+          "stmt"
+        ],
+        [
+          "補題より",
+          "By",
+          "stmt"
+        ],
+        [
+          "GCなし",
+          "Without GC",
+          "stmt"
+        ],
+        [
+          "決定的",
+          "deterministic",
+          "stmt"
+        ],
+        [
+          "すべての",
+          "forall",
+          "prefix"
+        ],
+        [
+          "存在する",
+          "exists",
+          "prefix"
+        ],
+        [
+          "満たす",
+          "satisfies",
+          "infix"
         ]
       ],
       "emit": {
@@ -7175,7 +7639,15 @@
         "maintaining": "維持して",
         "decreasing": "減少して",
         "it_always_finishes": "必ず終了する",
-        "trusted": "信頼済み"
+        "trusted": "信頼済み",
+        "ghost": "ゴースト",
+        "lemma": "補題",
+        "assert_that": "表明して",
+        "by_lemma": "補題より",
+        "without_gc": "GCなし",
+        "for_every": "すべての",
+        "there_exists": "存在する",
+        "satisfies": "満たす"
       }
     },
     {
@@ -7857,6 +8329,56 @@
           "доверенный",
           "trusted",
           "stmt"
+        ],
+        [
+          "призрачно",
+          "ghost",
+          "stmt"
+        ],
+        [
+          "лемма",
+          "lemma",
+          "stmt"
+        ],
+        [
+          "утверждай что",
+          "Assert that",
+          "stmt"
+        ],
+        [
+          "докажи что",
+          "Prove that",
+          "stmt"
+        ],
+        [
+          "по лемме",
+          "By",
+          "stmt"
+        ],
+        [
+          "без сборщика мусора",
+          "Without GC",
+          "stmt"
+        ],
+        [
+          "детерминированно",
+          "deterministic",
+          "stmt"
+        ],
+        [
+          "для всех",
+          "forall",
+          "prefix"
+        ],
+        [
+          "существует",
+          "exists",
+          "prefix"
+        ],
+        [
+          "удовлетворяет",
+          "satisfies",
+          "infix"
         ]
       ],
       "emit": {
@@ -7977,7 +8499,15 @@
         "maintaining": "Сохраняя",
         "decreasing": "Убывая",
         "it_always_finishes": "Всегда завершается",
-        "trusted": "доверенная"
+        "trusted": "доверенная",
+        "ghost": "Призрачно",
+        "lemma": "Лемма",
+        "assert_that": "Утверждай что",
+        "by_lemma": "По лемме",
+        "without_gc": "Без сборщика мусора",
+        "for_every": "для всех",
+        "there_exists": "существует",
+        "satisfies": "удовлетворяет"
       }
     }
   ]

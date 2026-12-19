@@ -669,6 +669,8 @@ define i18n_is_decl_intro with rep:
         return 1
     if rep equals "implement" || rep equals "A" || rep equals "When":
         return 1
+    if rep equals "forall" || rep equals "exists":
+        return 1
     return 0
 
 define i18n_is_sig_header with rep:
@@ -782,30 +784,43 @@ define i18n_rewrite_chunks with chunk_kinds and chunk_texts and bucket_map and b
                         set ok to append_list(parts and ct)
                         set after_comma to 0
                         if ct equals ".":
+                            set is_dd to 0
+                            if i + 1 < clen && get_list(chunk_kinds and i + 1) == 5 && get_list(chunk_texts and i + 1) equals ".":
+                                set is_dd to 1
+                            if i > 0 && get_list(chunk_kinds and i - 1) == 5 && get_list(chunk_texts and i - 1) equals ".":
+                                set is_dd to 1
                             set is_per to 0
-                            if i + 1 >= clen:
-                                set is_per to 1
-                            else:
-                                set nk to get_list(chunk_kinds and i + 1)
-                                if nk == 1 || nk == 6:
+                            if is_dd == 0:
+                                if i + 1 >= clen:
                                     set is_per to 1
-                            if is_per == 1:
-                                set at_stmt_start to 1 - expr_only
-                                set after_inline_comma to 0
-                                set prev_was_value to 0
+                                else:
+                                    set nk to get_list(chunk_kinds and i + 1)
+                                    if nk == 1 || nk == 6:
+                                        set is_per to 1
+                            if is_dd == 1:
                                 set after_dot to 0
-                                set expect_decl_name to 0
-                                set in_let_var to 0
-                                set just_saw_let_var to 0
-                                set in_type_pos to 0
-                                set in_sig_header to 0
-                                set line_allows_inline_comma to 0
-                            else:
-                                set after_dot to 1
                                 set prev_was_value to 0
                                 set at_stmt_start to 0
                                 set after_inline_comma to 0
                                 set in_type_pos to 0
+                            else:
+                                if is_per == 1:
+                                    set at_stmt_start to 1 - expr_only
+                                    set after_inline_comma to 0
+                                    set prev_was_value to 0
+                                    set after_dot to 0
+                                    set expect_decl_name to 0
+                                    set in_let_var to 0
+                                    set just_saw_let_var to 0
+                                    set in_type_pos to 0
+                                    set in_sig_header to 0
+                                    set line_allows_inline_comma to 0
+                                else:
+                                    set after_dot to 1
+                                    set prev_was_value to 0
+                                    set at_stmt_start to 0
+                                    set after_inline_comma to 0
+                                    set in_type_pos to 0
                         else:
                             if ct equals ":" || ct equals ";":
                                 if ct equals ":" && brace_depth > 0:
@@ -1028,7 +1043,7 @@ define i18n_rewrite_chunks with chunk_kinds and chunk_texts and bucket_map and b
                                         else:
                                             set ok to append_list(parts and rep)
                                         set was_stmt to at_stmt_start
-                                        if rep equals "private" || rep equals "trusted" || rep equals "total":
+                                        if rep equals "private" || rep equals "trusted" || rep equals "total" || rep equals "ghost" || rep equals "lemma" || rep equals "nogc" || rep equals "deterministic":
                                             set at_stmt_start to 1
                                         else:
                                             set at_stmt_start to 0

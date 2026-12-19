@@ -119,6 +119,12 @@ fn canonical_stmts(stmts: &[Stmt], out: &mut String) {
             StmtNode::Ensures(e) => out.push_str(&format!("ens({});", fmt_expr(e))),
             StmtNode::Invariant(e) => out.push_str(&format!("inv({});", fmt_expr(e))),
             StmtNode::Decreases(e) => out.push_str(&format!("dec({});", fmt_expr(e))),
+            StmtNode::Assert(e) => out.push_str(&format!("assert({});", fmt_expr(e))),
+            StmtNode::GhostSet(n, e, t) => out.push_str(&format!("gset({}:{:?}={});", n, t, fmt_expr(e))),
+            StmtNode::UseLemma(l, args) => {
+                let a: Vec<String> = args.iter().map(fmt_expr).collect();
+                out.push_str(&format!("by({}({}));", l, a.join(",")));
+            }
             StmtNode::Spawn(f, args) => {
                 let a: Vec<String> = args.iter().map(fmt_expr).collect();
                 out.push_str(&format!("spawn({}({}));", f, a.join(",")));
@@ -160,7 +166,7 @@ fn canonical_stmts(stmts: &[Stmt], out: &mut String) {
 /// contract clauses (`requires`, `ensures`, `decreases`), NEVER on the implementation body.
 pub fn opaque_function_contract_hash(func: &Function) -> String {
     let mut s = String::new();
-    s.push_str(&format!("fn:{}:{}:{:?}:{:?}", func.name, func.is_total, func.params, func.return_type));
+    s.push_str(&format!("fn:{}:{}:{}:{}:{:?}:{:?}", func.name, func.is_total, func.is_ghost, func.is_nogc, func.params, func.return_type));
     for st in &func.body {
         match &st.node {
             StmtNode::Requires(e) => s.push_str(&format!("|req:{}", fmt_expr(e))),
@@ -235,6 +241,8 @@ pub fn collect_opaque_hashes(program: &Program) -> BTreeMap<String, String> {
             is_async: false,
             is_private: false,
             is_total: md.is_total,
+            is_ghost: false,
+            is_nogc: md.is_nogc,
             doc_comment: None,
         };
         map.insert(synth.name.clone(), opaque_function_contract_hash(&synth));

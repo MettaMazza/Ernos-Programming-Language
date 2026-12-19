@@ -1319,7 +1319,7 @@ static EpGCObject* ep_gc_find(void* ptr) {
    remembered-set update see a consistent table (no race with a concurrent
    resize) and use the no-lock ep_gc_table_get to avoid re-entering the lock. */
 static void ep_gc_write_barrier(void* host_ptr, long long val) {
-    if (val == 0) return;
+    if (!ep_gc_enabled || val == 0) return;
     pthread_mutex_lock(&ep_gc_mutex);
     ep_gc_park_if_stopped();  /* safepoint: don't update the remembered set mid-collection */
     EpGCObject* host_obj = ep_gc_table_get(host_ptr);
@@ -1891,6 +1891,42 @@ static void ep_gc_shutdown(void) {
 }
 
 /* ========== End Garbage Collector ========== */
+
+/* ========== Zero-GC Deterministic Ownership & RAII Allocator ========== */
+static long long ep_nogc_live_allocs = 0;
+
+long long ep_nogc_create_list(void);
+long long ep_nogc_drop_list(long long list_ptr);
+long long ep_nogc_create_map(void);
+long long ep_nogc_drop_map(long long map_ptr);
+void* ep_nogc_alloc_obj(size_t sz);
+void ep_nogc_drop_obj(long long ptr);
+long long ep_nogc_live_count(void);
+void ep_nogc_assert_zero_leaks(void);
+
+void* ep_nogc_alloc_obj(size_t sz) {
+    void* p = calloc(1, sz);
+    if (p) ep_nogc_live_allocs++;
+    return p;
+}
+
+void ep_nogc_drop_obj(long long ptr) {
+    if (ptr == 0) return;
+    free((void*)ptr);
+    ep_nogc_live_allocs--;
+}
+
+long long ep_nogc_live_count(void) {
+    return ep_nogc_live_allocs;
+}
+
+void ep_nogc_assert_zero_leaks(void) {
+    if (ep_nogc_live_allocs != 0) {
+        fprintf(stderr, "Zero-GC Leak Assertion Failed: %lld deterministic allocation(s) still live at exit\n", ep_nogc_live_allocs);
+        exit(1);
+    }
+}
+/* ========== End Zero-GC Header ========== */
 
 long long create_list(void);
 long long append_list(long long list_ptr, long long value);
@@ -3295,6 +3331,34 @@ long long free_map(long long map_ptr) {
     return 0;
 }
 
+long long ep_nogc_create_map(void) {
+    EpMap* map = (EpMap*)malloc(sizeof(EpMap));
+    if (!map) return 0;
+    map->capacity = 16;
+    map->size = 0;
+    map->entries = (EpMapEntry*)calloc(map->capacity, sizeof(EpMapEntry));
+    if (!map->entries) {
+        free(map);
+        return 0;
+    }
+    ep_nogc_live_allocs++;
+    return (long long)map;
+}
+
+long long ep_nogc_drop_map(long long map_ptr) {
+    EpMap* map = (EpMap*)map_ptr;
+    if (!map) return 0;
+    for (long long i = 0; i < map->capacity; i++) {
+        if (map->entries[i].used && map->entries[i].key != NULL) {
+            free(map->entries[i].key);
+        }
+    }
+    free(map->entries);
+    free(map);
+    ep_nogc_live_allocs--;
+    return 0;
+}
+
 typedef struct {
     long long* data;
     long long capacity;
@@ -4037,6 +4101,29 @@ long long free_list(long long list_ptr) {
     ep_gc_unregister(list);
     free(list->data);
     free(list);
+    return 0;
+}
+
+long long ep_nogc_create_list(void) {
+    EpList* list = (EpList*)malloc(sizeof(EpList));
+    if (!list) return 0;
+    list->capacity = 4;
+    list->length = 0;
+    list->data = (long long*)malloc(list->capacity * sizeof(long long));
+    if (!list->data) {
+        free(list);
+        return 0;
+    }
+    ep_nogc_live_allocs++;
+    return (long long)list;
+}
+
+long long ep_nogc_drop_list(long long list_ptr) {
+    EpList* list = (EpList*)list_ptr;
+    if (!list) return 0;
+    free(list->data);
+    free(list);
+    ep_nogc_live_allocs--;
     return 0;
 }
 

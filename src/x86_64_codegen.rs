@@ -1,7 +1,7 @@
 // Native x86_64 code generator for Ernos
 // Translates AST to x86_64 assembly (System V ABI) for macOS and Linux
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 
 pub struct X86_64Codegen {
@@ -14,6 +14,8 @@ pub struct X86_64Codegen {
     is_macos: bool,
     loop_break_label: Option<String>,
     loop_continue_label: Option<String>,
+    pub proven_div_spans: HashSet<(usize, usize)>,
+    pub proven_contract_spans: HashSet<(usize, usize)>,
 }
 
 /// Escape a string for use in GAS .asciz directive
@@ -45,6 +47,8 @@ impl X86_64Codegen {
             is_macos,
             loop_break_label: None,
             loop_continue_label: None,
+            proven_div_spans: HashSet::new(),
+            proven_contract_spans: HashSet::new(),
         }
     }
 
@@ -88,8 +92,11 @@ impl X86_64Codegen {
 
     /// Generate assembly for the entire program
     pub fn generate(&mut self, program: &Program) -> Result<String, String> {
-        // Collect all function names
+        // Collect all non-ghost function names (ghost/lemma functions are erased!)
         for func in &program.functions {
+            if func.is_ghost {
+                continue;
+            }
             let label = if func.name == "main" {
                 self.sym("main")
             } else {
@@ -108,8 +115,11 @@ impl X86_64Codegen {
         self.emit(".intel_syntax noprefix");
         self.emit("");
 
-        // Generate each function
+        // Generate each non-ghost function
         for func in &program.functions {
+            if func.is_ghost {
+                continue;
+            }
             self.gen_function(func)?;
         }
 
@@ -263,6 +273,19 @@ impl X86_64Codegen {
         self.var_offsets.get(name).copied().unwrap_or(0)
     }
 
+    /// Check if an expression contains a ghost-only quantifier or `old(...)`.
+    fn contains_quantifier(expr: &Expr) -> bool {
+        match &expr.node {
+            ExprNode::ForAll { .. } | ExprNode::Exists { .. } | ExprNode::Old(_) => true,
+            ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
+                Self::contains_quantifier(l) || Self::contains_quantifier(r)
+            }
+            ExprNode::UnaryNot(i) | ExprNode::UnaryNeg(i) => Self::contains_quantifier(i),
+            ExprNode::Call(_, args) => args.iter().any(Self::contains_quantifier),
+            _ => false,
+        }
+    }
+
     /// Check if an expression produces a string value (pointer to char data)
     fn is_string_expr(expr: &Expr) -> bool {
         match &expr.node {
@@ -362,11 +385,24 @@ impl X86_64Codegen {
             StmtNode::ExprStmt(expr) => {
                 self.gen_expr(expr, "rax", frame_size)?;
             }
+            StmtNode::Requires(cond) | StmtNode::Assert(cond) => {
+                if !self.proven_contract_spans.contains(&(stmt.span.line, stmt.span.col))
+                    && !Self::contains_quantifier(cond)
+                {
+                    let ok_lbl = self.new_label("contract_ok");
+                    self.gen_expr(cond, "rax", frame_size)?;
+                    self.emit("    cmp rax, 0");
+                    self.emit(&format!("    jne {}", ok_lbl));
+                    self.emit("    ud2");
+                    self.emit(&format!("{}:", ok_lbl));
+                }
+            }
             StmtNode::MatchGuard(_)
-            | StmtNode::Requires(_)
             | StmtNode::Ensures(_)
             | StmtNode::Invariant(_)
-            | StmtNode::Decreases(_) => {}
+            | StmtNode::Decreases(_)
+            | StmtNode::GhostSet(_, _, _)
+            | StmtNode::UseLemma(_, _) => {}
 
             StmtNode::Break => {
                 if let Some(ref lbl) = self.loop_break_label {
@@ -474,10 +510,28 @@ impl X86_64Codegen {
                     Op::Sub => self.emit("    sub rax, rcx"),
                     Op::Mul => self.emit("    imul rax, rcx"),
                     Op::Div => {
+                        if !self.proven_div_spans.contains(&(expr.span.line, expr.span.col)) {
+                            let ok_lbl = self.new_label("div_ok");
+                            self.emit("    cmp rcx, 0");
+                            self.emit(&format!("    jne {}", ok_lbl));
+                            self.emit("    ud2");
+                            self.emit(&format!("{}:", ok_lbl));
+                        } else {
+                            self.emit(&format!("    # proven-nonzero div @{}:{}", expr.span.line, expr.span.col));
+                        }
                         self.emit("    cqo"); // Sign-extend rax into rdx:rax
                         self.emit("    idiv rcx");
                     }
                     Op::Mod => {
+                        if !self.proven_div_spans.contains(&(expr.span.line, expr.span.col)) {
+                            let ok_lbl = self.new_label("mod_ok");
+                            self.emit("    cmp rcx, 0");
+                            self.emit(&format!("    jne {}", ok_lbl));
+                            self.emit("    ud2");
+                            self.emit(&format!("{}:", ok_lbl));
+                        } else {
+                            self.emit(&format!("    # proven-nonzero mod @{}:{}", expr.span.line, expr.span.col));
+                        }
                         self.emit("    cqo");
                         self.emit("    idiv rcx");
                         self.emit("    mov rax, rdx"); // Remainder in rdx
@@ -651,7 +705,7 @@ impl X86_64Codegen {
                 self.gen_expr(inner, dest, frame_size)?;
             }
 
-            ExprNode::Hole(_) => {
+            ExprNode::Hole(_) | ExprNode::ForAll { .. } | ExprNode::Exists { .. } => {
                 self.emit(&format!("    xor {}, {}", dest, dest));
             }
 

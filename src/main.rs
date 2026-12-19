@@ -30,6 +30,11 @@ pub mod i18n_tables;
 pub mod i18n;
 pub mod package_fs;
 pub mod mir;
+pub mod mir_opt;
+pub mod machine_model;
+pub mod ownership;
+pub mod proof_kernel;
+pub mod smt;
 pub mod verify_cache;
 pub mod verifier;
 
@@ -186,6 +191,18 @@ fn rewrite_expr_privates(
         ast::ExprNode::Old(inner) => {
             rewrite_expr_privates(inner, priv_funcs, priv_types, priv_variants);
         }
+        ast::ExprNode::ForAll { domain, body, .. } | ast::ExprNode::Exists { domain, body, .. } => {
+            match domain {
+                ast::QuantDomain::Range(lo, hi) => {
+                    rewrite_expr_privates(lo, priv_funcs, priv_types, priv_variants);
+                    rewrite_expr_privates(hi, priv_funcs, priv_types, priv_variants);
+                }
+                ast::QuantDomain::List(xs) => {
+                    rewrite_expr_privates(xs, priv_funcs, priv_types, priv_variants);
+                }
+            }
+            rewrite_expr_privates(body, priv_funcs, priv_types, priv_variants);
+        }
         ast::ExprNode::Hole(_)
         | ast::ExprNode::Integer(_)
         | ast::ExprNode::FloatLiteral(_)
@@ -227,8 +244,23 @@ fn rewrite_stmts_privates(
             | ast::StmtNode::Requires(e)
             | ast::StmtNode::Ensures(e)
             | ast::StmtNode::Invariant(e)
-            | ast::StmtNode::Decreases(e) => {
+            | ast::StmtNode::Decreases(e)
+            | ast::StmtNode::Assert(e) => {
                 rewrite_expr_privates(e, priv_funcs, priv_types, priv_variants);
+            }
+            ast::StmtNode::GhostSet(_, e, ta) => {
+                rewrite_expr_privates(e, priv_funcs, priv_types, priv_variants);
+                if let Some(t) = ta {
+                    rewrite_type_ann_privates(t, priv_types);
+                }
+            }
+            ast::StmtNode::UseLemma(fname, args) => {
+                if let Some(m) = priv_funcs.get(fname.as_str()) {
+                    *fname = m.clone();
+                }
+                for a in args.iter_mut() {
+                    rewrite_expr_privates(a, priv_funcs, priv_types, priv_variants);
+                }
             }
             ast::StmtNode::Spawn(fname, args) => {
                 if let Some(m) = priv_funcs.get(fname.as_str()) {
@@ -480,7 +512,19 @@ fn check_private_visibility_stmts(
             | ast::StmtNode::Requires(e)
             | ast::StmtNode::Ensures(e)
             | ast::StmtNode::Invariant(e)
-            | ast::StmtNode::Decreases(e) => check_private_visibility_expr(e, public_defs, private_symbols)?,
+            | ast::StmtNode::Decreases(e)
+            | ast::StmtNode::Assert(e)
+            | ast::StmtNode::GhostSet(_, e, _) => check_private_visibility_expr(e, public_defs, private_symbols)?,
+            ast::StmtNode::UseLemma(fname, args) => {
+                if !public_defs.contains(fname.as_str()) {
+                    if let Some(mod_name) = private_symbols.get(fname.as_str()) {
+                        return Err(format!("Visibility error: cannot access private symbol '{}' defined in module '{}'", fname, mod_name));
+                    }
+                }
+                for a in args {
+                    check_private_visibility_expr(a, public_defs, private_symbols)?;
+                }
+            }
             ast::StmtNode::Spawn(fname, args) => {
                 if !public_defs.contains(fname.as_str()) {
                     if let Some(mod_name) = private_symbols.get(fname.as_str()) {
@@ -1513,7 +1557,7 @@ fn main() {
         let mut i = start_idx;
         while i < args.len() {
             let a = args[i].as_str();
-            if a == "--lang" || a == "--target" || a == "--diag-format" || a == "-o" || a == "--output" {
+            if a == "--lang" || a == "--target" || a == "--diag-format" || a == "--smt" || a == "-o" || a == "--output" {
                 i += 2;
                 continue;
             }
@@ -1532,7 +1576,7 @@ fn main() {
         let check_file = match find_input_file(if args[1] == "check" { 2 } else { 1 }) {
             Some(f) => f,
             None => {
-                eprintln!("Usage: ernos --check <filename.ep> [--verify] [--emit-mir] [--verify-report] [--no-verify-cache] [--diag-format=json]");
+                eprintln!("Usage: ernos --check <filename.ep> [--verify] [--emit-mir] [--emit-mir-opt] [--emit-proofs] [--check-proofs] [--emit-smt] [--smt=off|auto|z3|cvc5] [--verify-report] [--no-verify-cache] [--diag-format=json]");
                 std::process::exit(1);
             }
         };
@@ -1542,9 +1586,19 @@ fn main() {
             std::process::exit(1);
         }
         let strict_verify = args.iter().any(|a| a == "--verify");
+        let verify_native = args.iter().any(|a| a == "--verify-native");
+        let nogc_mode = args.iter().any(|a| a == "--no-gc");
         let emit_mir = args.iter().any(|a| a == "--emit-mir");
+        let emit_mir_opt = args.iter().any(|a| a == "--emit-mir-opt");
+        let emit_proofs = args.iter().any(|a| a == "--emit-proofs");
+        let check_proofs = args.iter().any(|a| a == "--check-proofs");
+        let emit_smt = args.iter().any(|a| a == "--emit-smt");
+        let smt_mode = parse_smt_mode(&args);
         let show_verify_report = args.iter().any(|a| a == "--verify-report");
-        let no_verify_cache = args.iter().any(|a| a == "--no-verify-cache");
+        let no_verify_cache = args.iter().any(|a| a == "--no-verify-cache")
+            || emit_proofs
+            || check_proofs
+            || emit_smt;
         let json_diags = is_json_diag_mode(&args);
 
         let mut all_functions = Vec::new();
@@ -1602,7 +1656,8 @@ fn main() {
 
                 let (type_errors, _type_warnings, holes) = type_check::TypeChecker::check_full_with_holes(&program);
                 let borrow_errors = borrow_check::BorrowChecker::check(&program);
-                let mir_mod = mir::MirModule::lower_program(&program);
+                let mut mir_mod = mir::MirModule::lower_program(&program);
+                let ownership_rep = ownership::analyze_program(&program, &mut mir_mod, nogc_mode);
 
                 if emit_mir && !json_diags {
                     print!("{}", mir_mod.dump());
@@ -1613,17 +1668,43 @@ fn main() {
                     .parent()
                     .filter(|p| !p.as_os_str().is_empty())
                     .unwrap_or_else(|| Path::new("."));
-                let verifier = verifier::ContractVerifier::new(&program, strict_verify, cache_base, !no_verify_cache);
+                let verifier = verifier::ContractVerifier::new(&program, strict_verify, cache_base, !no_verify_cache)
+                    .with_options(smt_mode, emit_smt, emit_proofs || check_proofs);
                 let verify_res = verifier.verify_program(&program, &mir_mod);
 
                 let mut safety_codegen = codegen::Codegen::new();
                 let safety_err = safety_codegen.validate_safety(&program).err();
 
+                let mut proof_audit_err: Option<String> = None;
+                if check_proofs {
+                    for cert in &verify_res.certificates {
+                        if let Err(e) = proof_kernel::ProofKernel::audit_term(&cert.term) {
+                            proof_audit_err = Some(format!(
+                                "ProofKernel audit failed for '{}::{}': {}",
+                                cert.fn_name, cert.obligation, e
+                            ));
+                            break;
+                        }
+                    }
+                }
+
+                let mir_opt_res = if emit_mir_opt || strict_verify {
+                    Some(mir_opt::optimize_and_validate_mir(&mir_mod, &verify_res))
+                } else {
+                    None
+                };
+                let mir_opt_err = mir_opt_res
+                    .as_ref()
+                    .and_then(|r| r.validation_errors.first().cloned());
+
                 let has_failures = !type_errors.is_empty()
                     || !borrow_errors.is_empty()
+                    || !ownership_rep.errors.is_empty()
                     || !verify_res.errors.is_empty()
                     || !holes.is_empty()
-                    || safety_err.is_some();
+                    || safety_err.is_some()
+                    || proof_audit_err.is_some()
+                    || mir_opt_err.is_some();
 
                 if json_diags {
                     let items = collect_json_diag_items(
@@ -1683,6 +1764,26 @@ fn main() {
                     std::process::exit(1);
                 }
 
+                if !ownership_rep.errors.is_empty() {
+                    eprintln!("\n\x1b[1;31m── Zero-GC Ownership Errors ({}) ──\x1b[0m", ownership_rep.errors.len());
+                    for err in &ownership_rep.errors {
+                        let mut diag = diagnostics::Diagnostic::error(err.message.clone())
+                            .with_code(err.code)
+                            .at(&check_file, err.span.line, err.span.col);
+                        if err.span.line > 0 {
+                            if let Some(&src_ln) = root_lines.get(err.span.line - 1) {
+                                diag = diag.with_source(src_ln);
+                            }
+                        }
+                        if let Some(ref hint) = err.hint {
+                            diag = diag.with_suggestion(hint.clone());
+                        }
+                        eprint!("{}", diag.render());
+                    }
+                    eprintln!("\x1b[1;31m✗\x1b[0m {} — Zero-GC Ownership Errors ({})", check_file, ownership_rep.errors.len());
+                    std::process::exit(1);
+                }
+
                 if !verify_res.errors.is_empty() {
                     print_verify_errors_human(&check_file, &root_lines, &verify_res.errors);
                     eprintln!("\x1b[1;31m✗\x1b[0m {} — Verification Errors ({})", check_file, verify_res.errors.len());
@@ -1700,8 +1801,102 @@ fn main() {
                     std::process::exit(1);
                 }
 
+                if let Some(err) = proof_audit_err {
+                    eprintln!("\x1b[1;31m✗\x1b[0m {} — {}", check_file, err);
+                    std::process::exit(1);
+                }
+
+                if let Some(err) = mir_opt_err {
+                    eprintln!("\x1b[1;31m✗\x1b[0m {} — {}", check_file, err);
+                    std::process::exit(1);
+                }
+
+                if emit_mir_opt {
+                    if let Some(ref opt) = mir_opt_res {
+                        print!("{}", opt.optimized.dump());
+                        eprintln!(
+                            "\x1b[1;36m  mir-opt:\x1b[0m {} fn(s) optimized & validated, {} check(s) elided, {} ghost item(s) erased, {} const(s) folded, {} dead block(s) removed",
+                            opt.stats.functions_validated,
+                            opt.stats.checks_elided,
+                            opt.stats.ghost_items_erased,
+                            opt.stats.constants_folded,
+                            opt.stats.dead_blocks_removed,
+                        );
+                    }
+                    return;
+                }
+
+                if emit_proofs {
+                    print!("{}", proof_kernel::format_proofs_report(&verify_res.certificates));
+                }
+
+                if emit_smt {
+                    print_smt_queries(&verify_res.smt_queries);
+                }
+
                 if show_verify_report {
                     print_verify_report(&verify_res);
+                }
+
+                if check_proofs {
+                    println!(
+                        "\x1b[1;32m✓\x1b[0m ProofKernel audited {} certificate(s) (0 failures)",
+                        verify_res.certificates.len()
+                    );
+                }
+
+                if verify_native {
+                    let mut arm_cg = native_codegen::NativeCodegen::new(std::env::consts::OS == "macos");
+                    arm_cg.proven_div_spans = verify_res.proven_div_spans.clone();
+                    arm_cg.proven_contract_spans = verify_res.proven_contract_spans.clone();
+                    let arm_asm = match arm_cg.generate(&program) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            eprintln!("\x1b[1;31m✗\x1b[0m ARM64 native codegen error: {}", e);
+                            std::process::exit(1);
+                        }
+                    };
+                    let arm_rep = machine_model::verify_native_assembly(
+                        machine_model::TargetArch::Arm64,
+                        &arm_asm,
+                        &mir_mod,
+                        &verify_res,
+                    );
+                    if !arm_rep.errors.is_empty() {
+                        for e in &arm_rep.errors {
+                            eprintln!("\x1b[1;31m✗\x1b[0m {}", e);
+                        }
+                        std::process::exit(1);
+                    }
+                    let mut x86_cg = x86_64_codegen::X86_64Codegen::new(std::env::consts::OS == "macos");
+                    x86_cg.proven_div_spans = verify_res.proven_div_spans.clone();
+                    x86_cg.proven_contract_spans = verify_res.proven_contract_spans.clone();
+                    let x86_asm = match x86_cg.generate(&program) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            eprintln!("\x1b[1;31m✗\x1b[0m x86-64 native codegen error: {}", e);
+                            std::process::exit(1);
+                        }
+                    };
+                    let x86_rep = machine_model::verify_native_assembly(
+                        machine_model::TargetArch::X86_64,
+                        &x86_asm,
+                        &mir_mod,
+                        &verify_res,
+                    );
+                    if !x86_rep.errors.is_empty() {
+                        for e in &x86_rep.errors {
+                            eprintln!("\x1b[1;31m✗\x1b[0m {}", e);
+                        }
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "\x1b[1;32m✓\x1b[0m MachineModel verified ARM64 ({} insts, {} equiv vectors) & x86-64 ({} insts, {} equiv vectors)",
+                        arm_rep.instructions_checked,
+                        arm_rep.equivalence_vectors_passed,
+                        x86_rep.instructions_checked,
+                        x86_rep.equivalence_vectors_passed,
+                    );
                 }
 
                 println!("\x1b[1;32m✓\x1b[0m {} — no errors ({} functions, {} structs, {} enums)", 
@@ -1774,12 +1969,22 @@ fn main() {
     };
     
     let strict_verify = args.iter().any(|a| a == "--verify");
+    let verify_native = args.iter().any(|a| a == "--verify-native");
+    let nogc_mode = args.iter().any(|a| a == "--no-gc");
     let emit_mir = args.iter().any(|a| a == "--emit-mir");
+    let emit_mir_opt = args.iter().any(|a| a == "--emit-mir-opt");
+    let emit_proofs = args.iter().any(|a| a == "--emit-proofs");
+    let check_proofs = args.iter().any(|a| a == "--check-proofs");
+    let emit_smt = args.iter().any(|a| a == "--emit-smt");
+    let smt_mode = parse_smt_mode(&args);
     let show_verify_report = args.iter().any(|a| a == "--verify-report");
-    let no_verify_cache = args.iter().any(|a| a == "--no-verify-cache");
+    let no_verify_cache = args.iter().any(|a| a == "--no-verify-cache")
+        || emit_proofs
+        || check_proofs
+        || emit_smt;
     let json_diags = is_json_diag_mode(&args);
 
-    if !json_diags && !emit_mir {
+    if !json_diags && !emit_mir && !emit_mir_opt {
         println!("[1/3] Tokenizing and Parsing '{}'...", input_path_str);
     }
 
@@ -1839,7 +2044,7 @@ fn main() {
     }
 
     // Validate that main function exists
-    if !is_test_mode && !emit_mir {
+    if !is_test_mode && !emit_mir && !emit_mir_opt {
         let has_main = program.functions.iter().any(|f| f.name == "main");
         if !has_main {
             if json_diags {
@@ -1866,7 +2071,9 @@ fn main() {
     // Validate compile flags — reject unknown --flags instead of silently ignoring them
     let known_flags = [
         "--native", "--llvm", "--release", "--debug", "--asan", "--sanitize", "--wasm", "--lang",
-        "--verify", "--emit-mir", "--verify-report", "--no-verify-cache",
+        "--verify", "--emit-mir", "--emit-mir-opt", "--emit-proofs", "--check-proofs",
+        "--emit-smt", "--smt", "--smt=off", "--smt=auto", "--smt=z3", "--smt=cvc5",
+        "--verify-native", "--no-gc", "--verify-report", "--no-verify-cache",
         "--diag-format", "--diag-format=json", "--diag-format=human",
     ];
     let start_idx = if is_test_mode { 3 } else { 2 }; // skip binary name + source/test arg
@@ -1875,6 +2082,7 @@ fn main() {
             && !known_flags.contains(&arg.as_str())
             && !arg.starts_with("--lang=")
             && !arg.starts_with("--diag-format=")
+            && !arg.starts_with("--smt=")
         {
             eprintln!("Error: Unknown flag '{}'", arg);
             eprintln!("Valid flags: {}", known_flags.join(", "));
@@ -1898,7 +2106,8 @@ fn main() {
     // or contract verification checks.
     let (type_errors, _type_warnings, holes) = type_check::TypeChecker::check_full_with_holes(&program);
     let borrow_errors = borrow_check::BorrowChecker::check(&program);
-    let mir_mod = mir::MirModule::lower_program(&program);
+    let mut mir_mod = mir::MirModule::lower_program(&program);
+    let ownership_rep = ownership::analyze_program(&program, &mut mir_mod, nogc_mode);
 
     if emit_mir && !json_diags {
         print!("{}", mir_mod.dump());
@@ -1909,17 +2118,43 @@ fn main() {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let verifier = verifier::ContractVerifier::new(&program, strict_verify, cache_base, !no_verify_cache);
+    let verifier = verifier::ContractVerifier::new(&program, strict_verify, cache_base, !no_verify_cache)
+        .with_options(smt_mode, emit_smt, emit_proofs || check_proofs);
     let verify_res = verifier.verify_program(&program, &mir_mod);
 
     let mut safety_codegen = codegen::Codegen::new();
     let safety_err = safety_codegen.validate_safety(&program).err();
 
+    let mut proof_audit_err: Option<String> = None;
+    if check_proofs {
+        for cert in &verify_res.certificates {
+            if let Err(e) = proof_kernel::ProofKernel::audit_term(&cert.term) {
+                proof_audit_err = Some(format!(
+                    "ProofKernel audit failed for '{}::{}': {}",
+                    cert.fn_name, cert.obligation, e
+                ));
+                break;
+            }
+        }
+    }
+
+    let mir_opt_res = if emit_mir_opt || strict_verify {
+        Some(mir_opt::optimize_and_validate_mir(&mir_mod, &verify_res))
+    } else {
+        None
+    };
+    let mir_opt_err = mir_opt_res
+        .as_ref()
+        .and_then(|r| r.validation_errors.first().cloned());
+
     let has_failures = !type_errors.is_empty()
         || !borrow_errors.is_empty()
+        || !ownership_rep.errors.is_empty()
         || !verify_res.errors.is_empty()
         || !holes.is_empty()
-        || safety_err.is_some();
+        || safety_err.is_some()
+        || proof_audit_err.is_some()
+        || mir_opt_err.is_some();
 
     if json_diags && has_failures {
         let items = collect_json_diag_items(
@@ -1984,6 +2219,26 @@ fn main() {
         std::process::exit(1);
     }
 
+    if !ownership_rep.errors.is_empty() {
+        eprintln!("\n\x1b[1;31m── Zero-GC Ownership Errors ({}) ──\x1b[0m", ownership_rep.errors.len());
+        for err in &ownership_rep.errors {
+            let mut diag = diagnostics::Diagnostic::error(err.message.clone())
+                .with_code(err.code)
+                .at(input_path_str, err.span.line, err.span.col);
+            if err.span.line > 0 {
+                if let Some(&src_ln) = root_lines.get(err.span.line - 1) {
+                    diag = diag.with_source(src_ln);
+                }
+            }
+            if let Some(ref hint) = err.hint {
+                diag = diag.with_suggestion(hint.clone());
+            }
+            eprint!("{}", diag.render());
+        }
+        eprintln!("\x1b[1;31mCompilation failed:\x1b[0m {} zero-GC ownership error(s) found.", ownership_rep.errors.len());
+        std::process::exit(1);
+    }
+
     if !verify_res.errors.is_empty() {
         print_verify_errors_human(input_path_str, &root_lines, &verify_res.errors);
         eprintln!("\x1b[1;31mCompilation failed:\x1b[0m {} contract/verification error(s) found.", verify_res.errors.len());
@@ -1999,6 +2254,39 @@ fn main() {
     if let Some(err) = safety_err {
         eprintln!("Code Generation Safety Error: {}", err);
         std::process::exit(1);
+    }
+
+    if let Some(err) = proof_audit_err {
+        eprintln!("ProofKernel Audit Error: {}", err);
+        std::process::exit(1);
+    }
+
+    if let Some(err) = mir_opt_err {
+        eprintln!("MIR Translation Validation Error: {}", err);
+        std::process::exit(1);
+    }
+
+    if emit_mir_opt && !json_diags {
+        if let Some(ref opt) = mir_opt_res {
+            print!("{}", opt.optimized.dump());
+            eprintln!(
+                "\x1b[1;36m  mir-opt:\x1b[0m {} fn(s) optimized & validated, {} check(s) elided, {} ghost item(s) erased, {} const(s) folded, {} dead block(s) removed",
+                opt.stats.functions_validated,
+                opt.stats.checks_elided,
+                opt.stats.ghost_items_erased,
+                opt.stats.constants_folded,
+                opt.stats.dead_blocks_removed,
+            );
+        }
+        return;
+    }
+
+    if emit_proofs && !json_diags {
+        print!("{}", proof_kernel::format_proofs_report(&verify_res.certificates));
+    }
+
+    if emit_smt && !json_diags {
+        print_smt_queries(&verify_res.smt_queries);
     }
 
     if show_verify_report && !json_diags {
@@ -2018,10 +2306,14 @@ fn main() {
         let (asm, is_x86_64) = if arch == "x86_64" {
             println!("[2/3] Generating Native x86_64 Assembly...");
             let mut ncg = x86_64_codegen::X86_64Codegen::new(os == "macos");
+            ncg.proven_div_spans = verify_res.proven_div_spans.clone();
+            ncg.proven_contract_spans = verify_res.proven_contract_spans.clone();
             (ncg.generate(&program), true)
         } else {
             println!("[2/3] Generating Native ARM64 Assembly...");
             let mut ncg = native_codegen::NativeCodegen::new(os == "macos");
+            ncg.proven_div_spans = verify_res.proven_div_spans.clone();
+            ncg.proven_contract_spans = verify_res.proven_contract_spans.clone();
             (ncg.generate(&program), false)
         };
 
@@ -2032,6 +2324,31 @@ fn main() {
                 std::process::exit(1);
             }
         };
+
+        if strict_verify || verify_native {
+            let target_arch = if is_x86_64 {
+                machine_model::TargetArch::X86_64
+            } else {
+                machine_model::TargetArch::Arm64
+            };
+            let rep = machine_model::verify_native_assembly(target_arch, &asm, &mir_mod, &verify_res);
+            if !rep.errors.is_empty() {
+                eprintln!("\x1b[1;31mNative Machine-Model Verification Failed ({}):\x1b[0m", target_arch);
+                for err in &rep.errors {
+                    eprintln!("  \x1b[1;31m✗\x1b[0m {}", err);
+                }
+                std::process::exit(1);
+            }
+            println!(
+                "  \x1b[1;32m✓\x1b[0m MachineModel verified {}: {} fn(s), {} insts, {} div guard(s), {} proven div elision(s), {} equiv vector(s)",
+                rep.arch,
+                rep.functions_verified,
+                rep.instructions_checked,
+                rep.div_guards_verified,
+                rep.proven_div_elisions_verified,
+                rep.equivalence_vectors_passed,
+            );
+        }
 
         // Write assembly to temp file
         let asm_path = format!("{}_native.s", stem);
@@ -2235,6 +2552,9 @@ fn main() {
         codegen.proven_bounds_spans = verify_res.proven_bounds_spans.clone();
         codegen.proven_contract_spans = verify_res.proven_contract_spans.clone();
         codegen.proven_div_spans = verify_res.proven_div_spans.clone();
+        codegen.nogc_mode = nogc_mode;
+        codegen.check_nogc_leaks = nogc_mode;
+        codegen.drop_plans = ownership_rep.plans.clone();
         let assembly = match codegen.generate(&program) {
             Ok(asm) => asm,
             Err(e) => {
@@ -2554,6 +2874,38 @@ fn is_json_diag_mode(args: &[String]) -> bool {
     false
 }
 
+fn parse_smt_mode(args: &[String]) -> smt::SmtMode {
+    let mut val: Option<&str> = None;
+    for (idx, a) in args.iter().enumerate() {
+        if let Some(rest) = a.strip_prefix("--smt=") {
+            val = Some(rest);
+        } else if a == "--smt" {
+            if let Some(next) = args.get(idx + 1) {
+                val = Some(next.as_str());
+            }
+        }
+    }
+    match val {
+        Some("auto") => smt::SmtMode::Auto,
+        Some("z3") => smt::SmtMode::Z3,
+        Some("cvc5") => smt::SmtMode::Cvc5,
+        Some("off") | None => smt::SmtMode::Off,
+        Some(other) => {
+            eprintln!("Warning: unknown --smt value '{}'; defaulting to 'off' (valid: off, auto, z3, cvc5)", other);
+            smt::SmtMode::Off
+        }
+    }
+}
+
+fn print_smt_queries(queries: &[smt::SmtQueryRecord]) {
+    println!("; ErnosPlain SMT-LIB2 Verification Conditions ({} query/queries)", queries.len());
+    for (idx, q) in queries.iter().enumerate() {
+        println!("; --- Query #{} | fn: {} | obligation: {} | outcome: {} | sha256: {} ---",
+            idx + 1, q.fn_name, q.obligation, q.outcome, &q.sha256[..q.sha256.len().min(16)]);
+        println!("{}", q.smt2);
+    }
+}
+
 fn collect_json_diag_items(
     file: &str,
     type_errors: &[type_check::TypeError],
@@ -2697,10 +3049,11 @@ fn print_holes_human(file: &str, root_lines: &[&str], holes: &[type_check::HoleI
 
 fn print_verify_report(res: &verifier::VerificationResult) {
     eprintln!(
-        "\x1b[1;36m  verify:\x1b[0m {} fn(s) verified ({} cache hit(s)), {} obligation(s) proven statically, {} runtime-checked, {} bounds check(s) elided, {} div check(s) elided",
+        "\x1b[1;36m  verify:\x1b[0m {} fn(s) verified ({} cache hit(s)), {} obligation(s) proven statically ({} kernel-checked certs), {} runtime-checked, {} bounds check(s) elided, {} div check(s) elided",
         res.functions_verified,
         res.cache_hits,
         res.obligations_proven,
+        res.kernel_checked_count,
         res.obligations_runtime_checked,
         res.proven_bounds_spans.len(),
         res.proven_div_spans.len(),
@@ -2833,7 +3186,13 @@ fn print_usage() {
     eprintln!("\x1b[1mEDITOR SUPPORT:\x1b[0m");
     eprintln!("  epc lsp                         Start LSP server (for VS Code / editors)");
     eprintln!();
-    eprintln!("\x1b[1mSAFETY:\x1b[0m");
+    eprintln!("\x1b[1mSAFETY & VERIFICATION:\x1b[0m");
+    eprintln!("  epc <filename.ep> --verify       Strict static contract, totality & ProofKernel verification");
+    eprintln!("  epc <filename.ep> --verify-native Verify native ARM64/x86-64 assembly via formal machine model");
+    eprintln!("  epc <filename.ep> --no-gc        Zero-GC deterministic ownership mode with RAII drops");
+    eprintln!("  epc <filename.ep> --emit-mir-opt Emit translation-validated optimized MIR");
+    eprintln!("  epc <filename.ep> --emit-proofs  Emit & audit ErnosTT ProofKernel certificates (--check-proofs)");
+    eprintln!("  epc <filename.ep> --emit-smt     Emit SMT-LIB2 VCs (optional --smt=auto|z3|cvc5|off)");
     eprintln!("  epc <filename.ep> --asan         Compile with AddressSanitizer");
     eprintln!("  epc <filename.ep> --debug        Compile with debug symbols");
 }
@@ -3438,7 +3797,12 @@ fn check_params_eq(
 }
 
 fn check_func_eq(ctx: &str, a: &ast::Function, b: &ast::Function) -> Result<(), String> {
-    if a.name != b.name || a.is_async != b.is_async || a.is_total != b.is_total {
+    if a.name != b.name
+        || a.is_async != b.is_async
+        || a.is_total != b.is_total
+        || a.is_ghost != b.is_ghost
+        || a.is_nogc != b.is_nogc
+    {
         return Err(format!("AST function header mismatch in {}", ctx));
     }
     check_params_eq(ctx, &a.params, &b.params)?;
@@ -3526,7 +3890,23 @@ fn check_stmt_eq(ctx: &str, a: &ast::Stmt, b: &ast::Stmt) -> Result<(), String> 
         | (Requires(g1), Requires(g2))
         | (Ensures(g1), Ensures(g2))
         | (Invariant(g1), Invariant(g2))
-        | (Decreases(g1), Decreases(g2)) => check_expr_eq(ctx, g1, g2),
+        | (Decreases(g1), Decreases(g2))
+        | (Assert(g1), Assert(g2)) => check_expr_eq(ctx, g1, g2),
+        (GhostSet(n1, e1, t1), GhostSet(n2, e2, t2)) => {
+            if n1 != n2 || !opt_type_ann_eq(t1, t2) {
+                return Err(format!("AST GhostSet mismatch in {}: {} vs {}", ctx, n1, n2));
+            }
+            check_expr_eq(ctx, e1, e2)
+        }
+        (UseLemma(n1, args1), UseLemma(n2, args2)) => {
+            if n1 != n2 || args1.len() != args2.len() {
+                return Err(format!("AST UseLemma mismatch in {}", ctx));
+            }
+            for (x, y) in args1.iter().zip(args2.iter()) {
+                check_expr_eq(ctx, x, y)?;
+            }
+            Ok(())
+        }
         _ => Err(format!("AST stmt kind mismatch in {}: {:?} vs {:?}", ctx, a.node, b.node)),
     }
 }
@@ -3655,6 +4035,22 @@ fn check_expr_eq(ctx: &str, a: &ast::Expr, b: &ast::Expr) -> Result<(), String> 
         | (Await(x), Await(y))
         | (Old(x), Old(y)) => check_expr_eq(ctx, x, y),
         (Hole(h1), Hole(h2)) if h1 == h2 => Ok(()),
+        (ForAll { var: v1, domain: d1, body: b1 }, ForAll { var: v2, domain: d2, body: b2 })
+        | (Exists { var: v1, domain: d1, body: b1 }, Exists { var: v2, domain: d2, body: b2 })
+            if v1 == v2 =>
+        {
+            match (d1, d2) {
+                (ast::QuantDomain::Range(lo1, hi1), ast::QuantDomain::Range(lo2, hi2)) => {
+                    check_expr_eq(ctx, lo1, lo2)?;
+                    check_expr_eq(ctx, hi1, hi2)?;
+                }
+                (ast::QuantDomain::List(l1), ast::QuantDomain::List(l2)) => {
+                    check_expr_eq(ctx, l1, l2)?;
+                }
+                _ => return Err(format!("AST QuantDomain mismatch in {}", ctx)),
+            }
+            check_expr_eq(ctx, b1, b2)
+        }
         (FieldAccess(o1, f1), FieldAccess(o2, f2)) if f1 == f2 => check_expr_eq(ctx, o1, o2),
         (StructCreate(n1, fs1), StructCreate(n2, fs2)) if n1 == n2 && fs1.len() == fs2.len() => {
             for ((k1, v1), (k2, v2)) in fs1.iter().zip(fs2.iter()) {

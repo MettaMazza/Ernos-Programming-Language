@@ -635,6 +635,10 @@ impl<'a> Lexer<'a> {
                                     tok = Some(Token::LessEqual);
                                     i += 2;
                                 }
+                                ('.', '.') => {
+                                    tok = Some(Token::DotDot);
+                                    i += 2;
+                                }
                                 _ => {}
                             }
                         }

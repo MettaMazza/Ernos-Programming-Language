@@ -185,6 +185,21 @@ define ep_pe_fmt_expr with prof and expr and prec:
         if string_length(htxt) > 0:
             return string_concat("todo(\"" and string_concat(ep_pe_escape_str(htxt) and "\")"))
         return "?"
+    if t == 56 || t == 57: # FORALL / EXISTS
+        set qkw to ep_pe_word(prof and "for_every")
+        if t == 57:
+            set qkw to ep_pe_word(prof and "there_exists")
+        set qv to string_concat(get_list(expr and 1) and "")
+        set qk to get_list(expr and 2)
+        set qin to ep_pe_word(prof and "in")
+        set qsat to ep_pe_word(prof and "satisfies")
+        set qb to ep_pe_fmt_expr(prof and get_list(expr and 5) and 0)
+        if qk == 0:
+            set ql to ep_pe_fmt_expr(prof and get_list(expr and 3) and 0)
+            set qh to ep_pe_fmt_expr(prof and get_list(expr and 4) and 0)
+            return string_concat(qkw and string_concat(" " and string_concat(qv and string_concat(" " and string_concat(qin and string_concat(" " and string_concat(ql and string_concat(".." and string_concat(qh and string_concat(" " and string_concat(qsat and string_concat(" " and qb))))))))))))
+        set qx to ep_pe_fmt_expr(prof and get_list(expr and 3) and 0)
+        return string_concat(qkw and string_concat(" " and string_concat(qv and string_concat(" " and string_concat(qin and string_concat(" " and string_concat(qx and string_concat(" " and string_concat(qsat and string_concat(" " and qb))))))))))
     if t == 18: # RECEIVE
         return string_concat(ep_pe_word(prof and "receive_from") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
     if t == 20: # BORROW
@@ -562,6 +577,24 @@ define ep_pe_emit_stmts with prof and stmts and indent and out and known:
         if t == 49: # DECREASES
             set cstr to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
             set ok to append_list(out and string_concat(ind and string_concat(ep_pe_word(prof and "decreasing") and string_concat(" " and string_concat(cstr and string_concat(per and "\n"))))))
+        if t == 53: # ASSERT
+            set cstr to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set ok to append_list(out and string_concat(ind and string_concat(ep_pe_word(prof and "assert_that") and string_concat(" " and string_concat(cstr and string_concat(per and "\n"))))))
+        if t == 54: # GHOST_SET
+            set gnm to string_concat(get_list(stmt and 1) and "")
+            set gstr to ep_pe_fmt_expr(prof and get_list(stmt and 2) and 0)
+            set ok to append_list(out and string_concat(ind and string_concat(ep_pe_word(prof and "ghost") and string_concat(" " and string_concat(ep_pe_word(prof and "let_low") and string_concat(" " and string_concat(gnm and string_concat(" " and string_concat(ep_pe_word(prof and "be") and string_concat(" " and string_concat(gstr and string_concat(per and "\n"))))))))))))
+        if t == 55: # USE_LEMMA
+            set lnm to string_concat(get_list(stmt and 1) and "")
+            set largs to get_list(stmt and 2)
+            set lstr to ""
+            set li to 0
+            repeat while li < length_list(largs):
+                if li > 0:
+                    set lstr to string_concat(lstr and string_concat(" " and string_concat(ep_pe_word(prof and "and") and " ")))
+                set lstr to string_concat(lstr and ep_pe_fmt_expr(prof and get_list(largs and li) and 0))
+                set li to li + 1
+            set ok to append_list(out and string_concat(ind and string_concat(ep_pe_word(prof and "by_lemma") and string_concat(" " and string_concat(lnm and string_concat("(" and string_concat(lstr and string_concat(")" and string_concat(per and "\n")))))))))
         set i to i + 1
     return 0
 
@@ -582,11 +615,19 @@ define ep_pe_emit_func with prof and func and out:
     set is_tot to 0
     if length_list(func) > 8:
         set is_tot to get_list(func and 8)
+    set is_gh to 0
+    if length_list(func) > 9:
+        set is_gh to get_list(func and 9)
+    set is_ng to 0
+    if length_list(func) > 10:
+        set is_ng to get_list(func and 10)
     set per to ep_pe_word(prof and "_period")
 
     set hdr to ""
     if is_priv == 1:
         set hdr to string_concat(ep_pe_word(prof and "private") and " ")
+    if is_gh == 1:
+        set hdr to string_concat(hdr and string_concat(ep_pe_word(prof and "ghost") and " "))
     if name equals "main":
         if is_async == 1:
             set hdr to string_concat(hdr and string_concat(ep_pe_word(prof and "async") and string_concat(" " and ep_pe_word(prof and "to_start"))))
@@ -609,6 +650,8 @@ define ep_pe_emit_func with prof and func and out:
     set ok to append_list(out and string_concat(hdr and ":\n"))
     if is_tot == 1:
         set ok_tot to append_list(out and string_concat("    " and string_concat(ep_pe_word(prof and "it_always_finishes") and string_concat(per and "\n"))))
+    if is_ng == 1:
+        set ok_ng to append_list(out and string_concat("    " and string_concat(ep_pe_word(prof and "without_gc") and string_concat(per and "\n"))))
 
     set known to create_map()
     set pi to 0

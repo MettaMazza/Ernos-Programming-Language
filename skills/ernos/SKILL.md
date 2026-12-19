@@ -5,7 +5,7 @@ description: Write, type-check, verify, translate, and compile ErnosPlain progra
 
 # ErnosPlain Programming Language Skill
 
-ErnosPlain compiles human-readable prose (and classic Python-like syntax) to standalone native binaries via C, with static type inference, borrow checking, contracts, totality checking, typed holes, and 10 natural languages.
+ErnosPlain compiles human-readable prose (and classic Python-like syntax) to standalone native binaries via C or direct ARM64/x86-64 machine code, with static type inference, borrow checking, deterministic zero-GC ownership (`--no-gc` / `Without GC.`), contracts, ghost lemmas, quantifiers, independent `ErnosTT` proof auditing, MIR & machine-code translation validation, totality checking, typed holes, and 10 natural languages.
 
 ## 1. Choosing Syntax Style
 
@@ -84,23 +84,40 @@ epc   to-prose app.ep --lang ja -o app_ja.ep --verify
    ```
    Returns JSON with `schema_version: 1`, `ok`, `diagnostics` (file, line, col, code, message, hint), `holes`, and `verification` stats.
 
-2. **Strict static verification & proof report**:
+2. **Strict static verification, proof kernel audit & MIR/SMT inspection**:
    ```bash
-   ernos --verify --verify-report app.ep
+   ernos --verify --verify-report --check-proofs app.ep
+   ernos --verify --emit-proofs app.ep        # dump ErnosTT proof certificates
+   ernos --verify --emit-mir-opt app.ep       # proof-carrying MIR optimizer + translation validation
+   ernos --verify --emit-smt app.ep           # export SMT-LIB2 obligations
+   ernos --verify --smt=auto app.ep           # optional z3/cvc5 solver bridge (auto|z3|cvc5|off)
    ```
-   Rejects any unproven precondition, postcondition, or loop invariant (`E0054`) and reports proven obligations, cache hits, elided bounds checks, elided division checks, and elided contracts.
+   Rejects any unproven precondition, postcondition, assertion, or loop invariant (`E0054`) and reports proven obligations, cache hits, elided bounds checks, elided division checks, and elided contracts.
 
-3. **Inspect Typed CFG MIR + Polonius-style Liveness**:
+3. **Formal ARM64 / x86-64 native verification**:
+   ```bash
+   ernos --native --verify --verify-native app.ep
+   ```
+   Compiles directly to ARM64 (AAPCS64) or x86-64 (System V) assembly and formally validates ghost erasure, division guards/elisions, stack/ABI invariants, and MIR return-value equivalence via `MachineModel`.
+
+4. **Deterministic Zero-GC Ownership Mode (`--no-gc` / `Without GC.`)**:
+   ```bash
+   ernos --no-gc --verify --asan app.ep
+   epc   --no-gc --verify --asan app.ep
+   ```
+   Compiles with **0 GC roots**, linear/affine move checking (`E0058`), deterministic RAII drops (`ep_nogc_drop_*`), and exit-time `ep_nogc_assert_zero_leaks()`.
+
+5. **Inspect Typed CFG MIR + Polonius-style Liveness**:
    ```bash
    ernos --emit-mir app.ep
    ```
 
-4. **Compile & run unit tests**:
+6. **Compile & run unit tests**:
    ```bash
    ernos test app.ep
    ```
 
-5. **Use typed holes for incremental synthesis**:
+7. **Use typed holes for incremental synthesis**:
    Place `?`, `???`, `todo`, `todo("describe what goes here")`, or `to be decided` in any expression position and run `ernos --check --diag-format=json file.ep` to inspect the inferred `expected_type`, in-scope `locals`, and active `contracts` at each hole (`E0050`).
 
 ## 4. Key Built-ins & Types

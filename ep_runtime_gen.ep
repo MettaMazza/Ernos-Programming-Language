@@ -1357,7 +1357,7 @@ define ep_rt_core_8:
     set ok to append_list(lines and "   remembered-set update see a consistent table (no race with a concurrent\n")
     set ok to append_list(lines and "   resize) and use the no-lock ep_gc_table_get to avoid re-entering the lock. */\n")
     set ok to append_list(lines and "static void ep_gc_write_barrier(void* host_ptr, long long val) {\n")
-    set ok to append_list(lines and "    if (val == 0) return;\n")
+    set ok to append_list(lines and "    if (!ep_gc_enabled || val == 0) return;\n")
     set ok to append_list(lines and "    pthread_mutex_lock(&ep_gc_mutex);\n")
     set ok to append_list(lines and "    ep_gc_park_if_stopped();  /* safepoint: don't update the remembered set mid-collection */\n")
     set ok to append_list(lines and "    EpGCObject* host_obj = ep_gc_table_get(host_ptr);\n")
@@ -1946,6 +1946,42 @@ define ep_rt_core_12:
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "/* ========== End Garbage Collector ========== */\n")
     set ok to append_list(lines and "\n")
+    set ok to append_list(lines and "/* ========== Zero-GC Deterministic Ownership & RAII Allocator ========== */\n")
+    set ok to append_list(lines and "static long long ep_nogc_live_allocs = 0;\n")
+    set ok to append_list(lines and "\n")
+    set ok to append_list(lines and "long long ep_nogc_create_list(void);\n")
+    set ok to append_list(lines and "long long ep_nogc_drop_list(long long list_ptr);\n")
+    set ok to append_list(lines and "long long ep_nogc_create_map(void);\n")
+    set ok to append_list(lines and "long long ep_nogc_drop_map(long long map_ptr);\n")
+    set ok to append_list(lines and "void* ep_nogc_alloc_obj(size_t sz);\n")
+    set ok to append_list(lines and "void ep_nogc_drop_obj(long long ptr);\n")
+    set ok to append_list(lines and "long long ep_nogc_live_count(void);\n")
+    set ok to append_list(lines and "void ep_nogc_assert_zero_leaks(void);\n")
+    set ok to append_list(lines and "\n")
+    set ok to append_list(lines and "void* ep_nogc_alloc_obj(size_t sz) {\n")
+    set ok to append_list(lines and "    void* p = calloc(1, sz);\n")
+    set ok to append_list(lines and "    if (p) ep_nogc_live_allocs++;\n")
+    set ok to append_list(lines and "    return p;\n")
+    set ok to append_list(lines and "}\n")
+    set ok to append_list(lines and "\n")
+    set ok to append_list(lines and "void ep_nogc_drop_obj(long long ptr) {\n")
+    set ok to append_list(lines and "    if (ptr == 0) return;\n")
+    set ok to append_list(lines and "    free((void*)ptr);\n")
+    set ok to append_list(lines and "    ep_nogc_live_allocs--;\n")
+    set ok to append_list(lines and "}\n")
+    set ok to append_list(lines and "\n")
+    set ok to append_list(lines and "long long ep_nogc_live_count(void) {\n")
+    set ok to append_list(lines and "    return ep_nogc_live_allocs;\n")
+    set ok to append_list(lines and "}\n")
+    set ok to append_list(lines and "\n")
+    set ok to append_list(lines and "void ep_nogc_assert_zero_leaks(void) {\n")
+    set ok to append_list(lines and "    if (ep_nogc_live_allocs != 0) {\n")
+    set ok to append_list(lines and "        fprintf(stderr, \"Zero-GC Leak Assertion Failed: %lld deterministic allocation(s) still live at exit\\n\", ep_nogc_live_allocs);\n")
+    set ok to append_list(lines and "        exit(1);\n")
+    set ok to append_list(lines and "    }\n")
+    set ok to append_list(lines and "}\n")
+    set ok to append_list(lines and "/* ========== End Zero-GC Header ========== */\n")
+    set ok to append_list(lines and "\n")
     set ok to append_list(lines and "long long create_list(void);\n")
     set ok to append_list(lines and "long long append_list(long long list_ptr, long long value);\n")
     set ok to append_list(lines and "long long get_list(long long list_ptr, long long index);\n")
@@ -1966,6 +2002,10 @@ define ep_rt_core_12:
     set ok to append_list(lines and "long long string_contains(long long s_val, long long sub_val);\n")
     set ok to append_list(lines and "long long string_index_of(long long s_val, long long sub_val);\n")
     set ok to append_list(lines and "long long string_replace(long long s_val, long long old_val, long long new_val);\n")
+    return join_strings(lines)
+
+define ep_rt_core_13:
+    set lines to create_list()
     set ok to append_list(lines and "long long string_upper(long long s_val);\n")
     set ok to append_list(lines and "long long string_lower(long long s_val);\n")
     set ok to append_list(lines and "long long string_trim(long long s_val);\n")
@@ -2002,10 +2042,6 @@ define ep_rt_core_12:
     set ok to append_list(lines and "long long ep_static_is_dir(long long root_fd, long long rel_ptr);\n")
     set ok to append_list(lines and "long long ep_static_read_file(long long root_fd, long long rel_ptr);\n")
     set ok to append_list(lines and "long long ep_log_escape(long long s_ptr);\n")
-    return join_strings(lines)
-
-define ep_rt_core_13:
-    set lines to create_list()
     set ok to append_list(lines and "long long ep_http_try_acquire_worker(void);\n")
     set ok to append_list(lines and "long long ep_http_release_worker(void);\n")
     set ok to append_list(lines and "long long ep_http_reserve_bytes(long long n);\n")
@@ -2120,6 +2156,10 @@ define ep_rt_core_13:
     set ok to append_list(lines and "    if (ep_thread_slot >= 0) { \\\n")
     set ok to append_list(lines and "        memset(&_ep_pin_regs, 0, sizeof(_ep_pin_regs)); \\\n")
     set ok to append_list(lines and "        setjmp(_ep_pin_regs); \\\n")
+    return join_strings(lines)
+
+define ep_rt_core_14:
+    set lines to create_list()
     set ok to append_list(lines and "        pthread_mutex_lock(&ep_gc_mutex); \\\n")
     set ok to append_list(lines and "        { char* _a = (char*)(void*)&_ep_pin_marker; char* _b = (char*)(void*)&_ep_pin_regs; \\\n")
     set ok to append_list(lines and "          ep_thread_local_top = (void*)((uintptr_t)((_a < _b) ? _a : _b) & ~(uintptr_t)7); } \\\n")
@@ -2156,10 +2196,6 @@ define ep_rt_core_13:
     set ok to append_list(lines and "    if (!chan) return 0;\n")
     set ok to append_list(lines and "    long long value = 0;\n")
     set ok to append_list(lines and "    ep_gc_push_root(&value);\n")
-    return join_strings(lines)
-
-define ep_rt_core_14:
-    set lines to create_list()
     set ok to append_list(lines and "    EP_GC_ENTER_BLOCKING_REGION();\n")
     set ok to append_list(lines and "    ep_mutex_lock(&chan->mutex);\n")
     set ok to append_list(lines and "    while (chan->size <= 0) {\n")
@@ -2274,6 +2310,10 @@ define ep_rt_core_14:
     set ok to append_list(lines and "    if (chan->size >= EP_HTTP_MAX_PENDING ||\n")
     set ok to append_list(lines and "        chan->size >= chan->capacity ||\n")
     set ok to append_list(lines and "        byte_cost > EP_HTTP_MAX_PENDING_BYTES - chan->pending_bytes) {\n")
+    return join_strings(lines)
+
+define ep_rt_core_15:
+    set lines to create_list()
     set ok to append_list(lines and "        ep_mutex_unlock(&chan->mutex);\n")
     set ok to append_list(lines and "        return 0;\n")
     set ok to append_list(lines and "    }\n")
@@ -2310,10 +2350,6 @@ define ep_rt_core_14:
     set ok to append_list(lines and "    struct timespec start, now;\n")
     set ok to append_list(lines and "    clock_gettime(CLOCK_MONOTONIC, &start);\n")
     set ok to append_list(lines and "#endif\n")
-    return join_strings(lines)
-
-define ep_rt_core_15:
-    set lines to create_list()
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "    /* A GC-safe blocking region. A thread sitting in a long select must not\n")
     set ok to append_list(lines and "       stall every stop-the-world (waking it to park costs ~0.5ms per major\n")
@@ -2428,6 +2464,10 @@ define ep_rt_core_15:
     set ok to append_list(lines and "    ts.tv_nsec = (ms % 1000) * 1000000;\n")
     set ok to append_list(lines and "    nanosleep(&ts, NULL);\n")
     set ok to append_list(lines and "    return 0;\n")
+    return join_strings(lines)
+
+define ep_rt_core_16:
+    set lines to create_list()
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "long long ep_system(long long cmd) {\n")
@@ -2464,10 +2504,6 @@ define ep_rt_core_15:
     set ok to append_list(lines and "#define EP_POLL_WRITE 2\n")
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "static void ep_socket_no_sigpipe(int fd) {\n")
-    return join_strings(lines)
-
-define ep_rt_core_16:
-    set lines to create_list()
     set ok to append_list(lines and "#ifdef SO_NOSIGPIPE\n")
     set ok to append_list(lines and "    int one = 1;\n")
     set ok to append_list(lines and "    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, (const char*)&one, sizeof(one));\n")
@@ -2582,6 +2618,10 @@ define ep_rt_core_16:
     set ok to append_list(lines and "            return -1;\n")
     set ok to append_list(lines and "        }\n")
     set ok to append_list(lines and "    }\n")
+    return join_strings(lines)
+
+define ep_rt_core_17:
+    set lines to create_list()
     set ok to append_list(lines and "    fcntl(sockfd, F_SETFL, flags);\n")
     set ok to append_list(lines and "#endif\n")
     set ok to append_list(lines and "    return sockfd;\n")
@@ -2618,10 +2658,6 @@ define ep_rt_core_16:
     set ok to append_list(lines and "        off += (size_t)n;\n")
     set ok to append_list(lines and "#else\n")
     set ok to append_list(lines and "        ssize_t n = send(fd, data + off, len - off, send_flags);\n")
-    return join_strings(lines)
-
-define ep_rt_core_17:
-    set lines to create_list()
     set ok to append_list(lines and "        if (n < 0) {\n")
     set ok to append_list(lines and "            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;\n")
     set ok to append_list(lines and "            return 0;\n")
@@ -2736,6 +2772,10 @@ define ep_rt_core_17:
     set ok to append_list(lines and "#else\n")
     set ok to append_list(lines and "        n = recv((int)fd, buf, (size_t)max_len, 0);\n")
     set ok to append_list(lines and "        if (n < 0 && errno == EINTR) continue;\n")
+    return join_strings(lines)
+
+define ep_rt_core_18:
+    set lines to create_list()
     set ok to append_list(lines and "#endif\n")
     set ok to append_list(lines and "        break;\n")
     set ok to append_list(lines and "    }\n")
@@ -2772,10 +2812,6 @@ define ep_rt_core_17:
     set ok to append_list(lines and "        buf[r] = '\\0';\n")
     set ok to append_list(lines and "        return (long long)ep_gc_own_string(buf);\n")
     set ok to append_list(lines and "#else\n")
-    return join_strings(lines)
-
-define ep_rt_core_18:
-    set lines to create_list()
     set ok to append_list(lines and "        ssize_t n = recv((int)fd, buf, (size_t)max_len, MSG_DONTWAIT);\n")
     set ok to append_list(lines and "        if (n < 0) {\n")
     set ok to append_list(lines and "            int err = errno;\n")
@@ -2890,6 +2926,10 @@ define ep_rt_core_18:
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "long long ep_dlclose(long long handle) {\n")
     set ok to append_list(lines and "#ifdef _WIN32\n")
+    return join_strings(lines)
+
+define ep_rt_core_19:
+    set lines to create_list()
     set ok to append_list(lines and "    return (long long)FreeLibrary((HMODULE)handle);\n")
     set ok to append_list(lines and "#else\n")
     set ok to append_list(lines and "    return (long long)dlclose((void*)handle);\n")
@@ -2926,10 +2966,6 @@ define ep_rt_core_18:
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "long long ep_dlcall4(long long fptr, long long a0, long long a1, long long a2, long long a3) {\n")
     set ok to append_list(lines and "    return ((ep_fn4)fptr)(a0, a1, a2, a3);\n")
-    return join_strings(lines)
-
-define ep_rt_core_19:
-    set lines to create_list()
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "long long ep_dlcall5(long long fptr, long long a0, long long a1, long long a2, long long a3, long long a4) {\n")
     set ok to append_list(lines and "    return ((ep_fn5)fptr)(a0, a1, a2, a3, a4);\n")
@@ -3044,6 +3080,10 @@ define ep_rt_core_19:
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "typedef struct {\n")
     set ok to append_list(lines and "    char* key;\n")
+    return join_strings(lines)
+
+define ep_rt_core_20:
+    set lines to create_list()
     set ok to append_list(lines and "    long long value;\n")
     set ok to append_list(lines and "    int used;\n")
     set ok to append_list(lines and "} EpMapEntry;\n")
@@ -3080,10 +3120,6 @@ define ep_rt_core_19:
     set ok to append_list(lines and "        if (map->entries[i].used && map->entries[i].key != NULL) {\n")
     set ok to append_list(lines and "            ep_gc_mark_object_minor((void*)map->entries[i].key);\n")
     set ok to append_list(lines and "        }\n")
-    return join_strings(lines)
-
-define ep_rt_core_20:
-    set lines to create_list()
     set ok to append_list(lines and "    }\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
@@ -3198,6 +3234,10 @@ define ep_rt_core_20:
     set ok to append_list(lines and "       they begin with control bytes like '\\t' or '\\n'); known non-string GC\n")
     set ok to append_list(lines and "       objects are formatted as integers rather than dereferenced as char*. */\n")
     set ok to append_list(lines and "    EpGCObject* obj = ep_gc_find((void*)key_val);\n")
+    return join_strings(lines)
+
+define ep_rt_core_21:
+    set lines to create_list()
     set ok to append_list(lines and "    if (obj) {\n")
     set ok to append_list(lines and "        if (obj->kind == EP_OBJ_STRING) return (const char*)(void*)key_val;\n")
     set ok to append_list(lines and "        snprintf(buf, bufsize, \"%lld\", key_val);\n")
@@ -3234,10 +3274,6 @@ define ep_rt_core_20:
     set ok to append_list(lines and "            return value;\n")
     set ok to append_list(lines and "        }\n")
     set ok to append_list(lines and "        h = (h + 1) % map->capacity;\n")
-    return join_strings(lines)
-
-define ep_rt_core_21:
-    set lines to create_list()
     set ok to append_list(lines and "    }\n")
     set ok to append_list(lines and "    map->entries[h].key = strdup(key);\n")
     set ok to append_list(lines and "    map->entries[h].value = value;\n")
@@ -3352,6 +3388,10 @@ define ep_rt_core_21:
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "long long map_values(long long map_ptr) {\n")
+    return join_strings(lines)
+
+define ep_rt_core_22:
+    set lines to create_list()
     set ok to append_list(lines and "    EpMap* map = (EpMap*)map_ptr;\n")
     set ok to append_list(lines and "    if (!map) return (long long)create_list();\n")
     set ok to append_list(lines and "    long long list = create_list();\n")
@@ -3385,13 +3425,37 @@ define ep_rt_core_21:
     set ok to append_list(lines and "    return 0;\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
+    set ok to append_list(lines and "long long ep_nogc_create_map(void) {\n")
+    set ok to append_list(lines and "    EpMap* map = (EpMap*)malloc(sizeof(EpMap));\n")
+    set ok to append_list(lines and "    if (!map) return 0;\n")
+    set ok to append_list(lines and "    map->capacity = 16;\n")
+    set ok to append_list(lines and "    map->size = 0;\n")
+    set ok to append_list(lines and "    map->entries = (EpMapEntry*)calloc(map->capacity, sizeof(EpMapEntry));\n")
+    set ok to append_list(lines and "    if (!map->entries) {\n")
+    set ok to append_list(lines and "        free(map);\n")
+    set ok to append_list(lines and "        return 0;\n")
+    set ok to append_list(lines and "    }\n")
+    set ok to append_list(lines and "    ep_nogc_live_allocs++;\n")
+    set ok to append_list(lines and "    return (long long)map;\n")
+    set ok to append_list(lines and "}\n")
+    set ok to append_list(lines and "\n")
+    set ok to append_list(lines and "long long ep_nogc_drop_map(long long map_ptr) {\n")
+    set ok to append_list(lines and "    EpMap* map = (EpMap*)map_ptr;\n")
+    set ok to append_list(lines and "    if (!map) return 0;\n")
+    set ok to append_list(lines and "    for (long long i = 0; i < map->capacity; i++) {\n")
+    set ok to append_list(lines and "        if (map->entries[i].used && map->entries[i].key != NULL) {\n")
+    set ok to append_list(lines and "            free(map->entries[i].key);\n")
+    set ok to append_list(lines and "        }\n")
+    set ok to append_list(lines and "    }\n")
+    set ok to append_list(lines and "    free(map->entries);\n")
+    set ok to append_list(lines and "    free(map);\n")
+    set ok to append_list(lines and "    ep_nogc_live_allocs--;\n")
+    set ok to append_list(lines and "    return 0;\n")
+    set ok to append_list(lines and "}\n")
+    set ok to append_list(lines and "\n")
     set ok to append_list(lines and "typedef struct {\n")
     set ok to append_list(lines and "    long long* data;\n")
     set ok to append_list(lines and "    long long capacity;\n")
-    return join_strings(lines)
-
-define ep_rt_core_22:
-    set lines to create_list()
     set ok to append_list(lines and "    long long head;\n")
     set ok to append_list(lines and "    long long tail;\n")
     set ok to append_list(lines and "    long long size;\n")
@@ -3478,6 +3542,10 @@ define ep_rt_core_22:
     set ok to append_list(lines and "    free(dq->data);\n")
     set ok to append_list(lines and "    free(dq);\n")
     set ok to append_list(lines and "    return 0;\n")
+    return join_strings(lines)
+
+define ep_rt_core_23:
+    set lines to create_list()
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "/* Filesystem Operations */\n")
@@ -3542,10 +3610,6 @@ define ep_rt_core_22:
     set ok to append_list(lines and "    const char* path = (const char*)path_val;\n")
     set ok to append_list(lines and "    if (!path) return 0;\n")
     set ok to append_list(lines and "    struct stat st;\n")
-    return join_strings(lines)
-
-define ep_rt_core_23:
-    set lines to create_list()
     set ok to append_list(lines and "    return stat(path, &st) == 0 ? 1 : 0;\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
@@ -3632,6 +3696,10 @@ define ep_rt_core_23:
     set ok to append_list(lines and "        \"\\r\\n\",\n")
     set ok to append_list(lines and "        method, path, host, body_len,\n")
     set ok to append_list(lines and "        headers ? headers : \"\",\n")
+    return join_strings(lines)
+
+define ep_rt_core_24:
+    set lines to create_list()
     set ok to append_list(lines and "        (hdr_len > 0 && headers[hdr_len - 1] != '\\n') ? \"\\r\\n\" : \"\");\n")
     set ok to append_list(lines and "    if (req_len < 0 || (size_t)req_len >= sizeof(req)) {\n")
     set ok to append_list(lines and "        return (long long)ep_gc_own_string(strdup(\"Error: HTTP request headers exceed limit\"));\n")
@@ -3696,10 +3764,6 @@ define ep_rt_core_23:
     set ok to append_list(lines and "            return (long long)ep_gc_own_string(strdup(\"Error: HTTP receive failed\"));\n")
     set ok to append_list(lines and "        }\n")
     set ok to append_list(lines and "        if (nr == 0) break;\n")
-    return join_strings(lines)
-
-define ep_rt_core_24:
-    set lines to create_list()
     set ok to append_list(lines and "        size_t chunk = (size_t)nr;\n")
     set ok to append_list(lines and "#else\n")
     set ok to append_list(lines and "        ssize_t nr = recv(sockfd, recv_buf, sizeof(recv_buf), MSG_DONTWAIT);\n")
@@ -3786,6 +3850,10 @@ define ep_rt_core_24:
     set ok to append_list(lines and "        m[i] = SIG1(m[i - 2]) + m[i - 7] + SIG0(m[i - 15]) + m[i - 16];\n")
     set ok to append_list(lines and "    a = ctx->state[0]; b = ctx->state[1]; c = ctx->state[2]; d = ctx->state[3];\n")
     set ok to append_list(lines and "    e = ctx->state[4]; f = ctx->state[5]; g = ctx->state[6]; h = ctx->state[7];\n")
+    return join_strings(lines)
+
+define ep_rt_core_25:
+    set lines to create_list()
     set ok to append_list(lines and "    for (i = 0; i < 64; ++i) {\n")
     set ok to append_list(lines and "        t1 = h + EP1(e) + CH(e,f,g) + sha256_k[i] + m[i];\n")
     set ok to append_list(lines and "        t2 = EP0(a) + MAJ(a,b,c);\n")
@@ -3850,10 +3918,6 @@ define ep_rt_core_24:
     set ok to append_list(lines and "    unsigned char hash[32];\n")
     set ok to append_list(lines and "    ep_sha256_final(&ctx, hash);\n")
     set ok to append_list(lines and "    char* result = (char*)malloc(65);\n")
-    return join_strings(lines)
-
-define ep_rt_core_25:
-    set lines to create_list()
     set ok to append_list(lines and "    if (!result) return (char*)\"\";\n")
     set ok to append_list(lines and "    for (int i = 0; i < 32; i++) {\n")
     set ok to append_list(lines and "        snprintf(result + (i * 2), 3, \"%02x\", hash[i]);\n")
@@ -3940,6 +4004,10 @@ define ep_rt_core_25:
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "#define HH(a,b,c,d,x,s,ac) { \\\n")
     set ok to append_list(lines and "    (a) += H((b),(c),(d)) + (x) + (ac); \\\n")
+    return join_strings(lines)
+
+define ep_rt_core_26:
+    set lines to create_list()
     set ok to append_list(lines and "    (a) = ROTATE_LEFT((a),(s)); \\\n")
     set ok to append_list(lines and "    (a) += (b); \\\n")
     set ok to append_list(lines and "}\n")
@@ -4004,10 +4072,6 @@ define ep_rt_core_25:
     set ok to append_list(lines and "    unsigned char bits[8];\n")
     set ok to append_list(lines and "    bits[0] = ctx->count[0]; bits[1] = ctx->count[0] >> 8; bits[2] = ctx->count[0] >> 16; bits[3] = ctx->count[0] >> 24;\n")
     set ok to append_list(lines and "    bits[4] = ctx->count[1]; bits[5] = ctx->count[1] >> 8; bits[6] = ctx->count[1] >> 16; bits[7] = ctx->count[1] >> 24;\n")
-    return join_strings(lines)
-
-define ep_rt_core_26:
-    set lines to create_list()
     set ok to append_list(lines and "    unsigned int index = (ctx->count[0] >> 3) & 0x3F, pad_len = (index < 56) ? (56 - index) : (120 - index);\n")
     set ok to append_list(lines and "    unsigned char padding[64];\n")
     set ok to append_list(lines and "    memset(padding, 0, 64); padding[0] = 0x80;\n")
@@ -4094,6 +4158,10 @@ define ep_rt_core_26:
     set ok to append_list(lines and "    list->data = malloc(list->capacity * sizeof(long long));\n")
     set ok to append_list(lines and "    ep_gc_register(list, EP_OBJ_LIST);\n")
     set ok to append_list(lines and "    return (long long)list;\n")
+    return join_strings(lines)
+
+define ep_rt_core_27:
+    set lines to create_list()
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "long long get_list_data_ptr(long long list_ptr) {\n")
@@ -4150,6 +4218,29 @@ define ep_rt_core_26:
     set ok to append_list(lines and "    return 0;\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
+    set ok to append_list(lines and "long long ep_nogc_create_list(void) {\n")
+    set ok to append_list(lines and "    EpList* list = (EpList*)malloc(sizeof(EpList));\n")
+    set ok to append_list(lines and "    if (!list) return 0;\n")
+    set ok to append_list(lines and "    list->capacity = 4;\n")
+    set ok to append_list(lines and "    list->length = 0;\n")
+    set ok to append_list(lines and "    list->data = (long long*)malloc(list->capacity * sizeof(long long));\n")
+    set ok to append_list(lines and "    if (!list->data) {\n")
+    set ok to append_list(lines and "        free(list);\n")
+    set ok to append_list(lines and "        return 0;\n")
+    set ok to append_list(lines and "    }\n")
+    set ok to append_list(lines and "    ep_nogc_live_allocs++;\n")
+    set ok to append_list(lines and "    return (long long)list;\n")
+    set ok to append_list(lines and "}\n")
+    set ok to append_list(lines and "\n")
+    set ok to append_list(lines and "long long ep_nogc_drop_list(long long list_ptr) {\n")
+    set ok to append_list(lines and "    EpList* list = (EpList*)list_ptr;\n")
+    set ok to append_list(lines and "    if (!list) return 0;\n")
+    set ok to append_list(lines and "    free(list->data);\n")
+    set ok to append_list(lines and "    free(list);\n")
+    set ok to append_list(lines and "    ep_nogc_live_allocs--;\n")
+    set ok to append_list(lines and "    return 0;\n")
+    set ok to append_list(lines and "}\n")
+    set ok to append_list(lines and "\n")
     set ok to append_list(lines and "static int sqlite_list_callback(void* arg, int argc, char** argv, char** col_names) {\n")
     set ok to append_list(lines and "    (void)col_names;\n")
     set ok to append_list(lines and "    EpList* rows = (EpList*)arg;\n")
@@ -4158,10 +4249,6 @@ define ep_rt_core_26:
     set ok to append_list(lines and "        char* val = ep_gc_own_string(argv[i] ? strdup(argv[i]) : strdup(\"\"));\n")
     set ok to append_list(lines and "        append_list((long long)row, (long long)val);\n")
     set ok to append_list(lines and "    }\n")
-    return join_strings(lines)
-
-define ep_rt_core_27:
-    set lines to create_list()
     set ok to append_list(lines and "    append_list((long long)rows, (long long)row);\n")
     set ok to append_list(lines and "    return 0;\n")
     set ok to append_list(lines and "}\n")
@@ -4225,6 +4312,10 @@ define ep_rt_core_27:
     set ok to append_list(lines and "    return (long long)sqlite3_bind_int64((sqlite3_stmt*)stmt, (int)idx, value);\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
+    return join_strings(lines)
+
+define ep_rt_core_28:
+    set lines to create_list()
     set ok to append_list(lines and "long long ep_sqlite3_step(long long stmt) {\n")
     set ok to append_list(lines and "    return (long long)sqlite3_step((sqlite3_stmt*)stmt);\n")
     set ok to append_list(lines and "}\n")
@@ -4312,10 +4403,6 @@ define ep_rt_core_27:
     set ok to append_list(lines and "    if (start + len > total_len) {\n")
     set ok to append_list(lines and "        len = total_len - start;\n")
     set ok to append_list(lines and "    }\n")
-    return join_strings(lines)
-
-define ep_rt_core_28:
-    set lines to create_list()
     set ok to append_list(lines and "    char* sub = malloc(len + 1);\n")
     set ok to append_list(lines and "    if (!sub) {\n")
     set ok to append_list(lines and "        char* empty = malloc(1);\n")
@@ -4379,6 +4466,10 @@ define ep_rt_core_28:
     set ok to append_list(lines and "long long pop_list(long long list_ptr) {\n")
     set ok to append_list(lines and "    if (EP_BADPTR(list_ptr)) return 0;\n")
     set ok to append_list(lines and "    EpList* list = (EpList*)list_ptr;\n")
+    return join_strings(lines)
+
+define ep_rt_core_29:
+    set lines to create_list()
     set ok to append_list(lines and "    if (!list || list->length <= 0) return 0;\n")
     set ok to append_list(lines and "    list->length -= 1;\n")
     set ok to append_list(lines and "    return list->data[list->length];\n")
@@ -4466,10 +4557,6 @@ define ep_rt_core_28:
     set ok to append_list(lines and "    fclose(f);\n")
     set ok to append_list(lines and "    return 1;\n")
     set ok to append_list(lines and "}\n")
-    return join_strings(lines)
-
-define ep_rt_core_29:
-    set lines to create_list()
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "long long ep_append_file(long long path_ptr, long long content_ptr) {\n")
     set ok to append_list(lines and "    const char* path = (const char*)path_ptr;\n")
@@ -4533,6 +4620,10 @@ define ep_rt_core_29:
     set ok to append_list(lines and "long long ep_remove_directory(long long path_ptr) {\n")
     set ok to append_list(lines and "    const char* path = (const char*)path_ptr;\n")
     set ok to append_list(lines and "    return rmdir(path) == 0 ? 1 : 0;\n")
+    return join_strings(lines)
+
+define ep_rt_core_30:
+    set lines to create_list()
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "long long ep_rename_file(long long old_ptr, long long new_ptr) {\n")
@@ -4620,10 +4711,6 @@ define ep_rt_core_29:
     set ok to append_list(lines and "    struct tm* tm = ep_localtime_safe(&t, &tm_buf);\n")
     set ok to append_list(lines and "    return tm ? tm->tm_sec : 0;\n")
     set ok to append_list(lines and "}\n")
-    return join_strings(lines)
-
-define ep_rt_core_30:
-    set lines to create_list()
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "long long ep_time_weekday(long long ts) {\n")
     set ok to append_list(lines and "    time_t t = (time_t)ts;\n")
@@ -4687,6 +4774,10 @@ define ep_rt_core_30:
     set ok to append_list(lines and "    return (long long)\"windows\";\n")
     set ok to append_list(lines and "    #else\n")
     set ok to append_list(lines and "    return (long long)\"unknown\";\n")
+    return join_strings(lines)
+
+define ep_rt_core_31:
+    set lines to create_list()
     set ok to append_list(lines and "    #endif\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
@@ -4774,10 +4865,6 @@ define ep_rt_core_30:
     set ok to append_list(lines and "    return (long long)ep_gc_own_string(result);\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "#endif\n")
-    return join_strings(lines)
-
-define ep_rt_core_31:
-    set lines to create_list()
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "/* ========== HashMap helpers ========== */\n")
     set ok to append_list(lines and "\n")
@@ -4841,6 +4928,10 @@ define ep_rt_core_31:
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "long long ep_mutex_trylock(long long m) {\n")
+    return join_strings(lines)
+
+define ep_rt_core_32:
+    set lines to create_list()
     set ok to append_list(lines and "    return pthread_mutex_trylock((pthread_mutex_t*)m) == 0 ? 1 : 0;\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
@@ -4928,10 +5019,6 @@ define ep_rt_core_31:
     set ok to append_list(lines and "long long ep_atomic_cas(long long a, long long expected, long long desired) {\n")
     set ok to append_list(lines and "    long long old = InterlockedCompareExchange64((volatile long long*)a, desired, expected);\n")
     set ok to append_list(lines and "    return (old == expected) ? 1 : 0;\n")
-    return join_strings(lines)
-
-define ep_rt_core_32:
-    set lines to create_list()
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "#else\n")
     set ok to append_list(lines and "long long ep_atomic_create(long long initial) {\n")
@@ -4995,6 +5082,10 @@ define ep_rt_core_32:
     set ok to append_list(lines and "        return 1; /* serial thread */\n")
     set ok to append_list(lines and "    }\n")
     set ok to append_list(lines and "    while (gen == b->generation) {\n")
+    return join_strings(lines)
+
+define ep_rt_core_33:
+    set lines to create_list()
     set ok to append_list(lines and "        pthread_cond_wait(&b->cond, &b->mutex);\n")
     set ok to append_list(lines and "    }\n")
     set ok to append_list(lines and "    pthread_mutex_unlock(&b->mutex);\n")
@@ -5082,10 +5173,6 @@ define ep_rt_core_32:
     set ok to append_list(lines and "    return pthread_cond_broadcast((pthread_cond_t*)cv) == 0 ? 1 : 0;\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
-    return join_strings(lines)
-
-define ep_rt_core_33:
-    set lines to create_list()
     set ok to append_list(lines and "long long ep_condvar_destroy(long long cv) {\n")
     set ok to append_list(lines and "    pthread_cond_destroy((pthread_cond_t*)cv);\n")
     set ok to append_list(lines and "    free((void*)cv);\n")
@@ -5149,6 +5236,10 @@ define ep_rt_core_33:
     set ok to append_list(lines and "        memcpy(result, cursor + match.rm_so, len);\n")
     set ok to append_list(lines and "        result[len] = '\\0';\n")
     set ok to append_list(lines and "        char* owned = ep_gc_own_string_or_null(result);\n")
+    return join_strings(lines)
+
+define ep_rt_core_34:
+    set lines to create_list()
     set ok to append_list(lines and "        if (!owned) break;\n")
     set ok to append_list(lines and "        append_list(list, (long long)owned);\n")
     set ok to append_list(lines and "        cursor += match.rm_eo;\n")
@@ -5236,10 +5327,6 @@ define ep_rt_core_33:
     set ok to append_list(lines and "    if (!data) return (long long)\"\";\n")
     set ok to append_list(lines and "    size_t len = strlen((const char*)data);\n")
     set ok to append_list(lines and "    if (len > (SIZE_MAX / 4) - 3) return (long long)\"\";\n")
-    return join_strings(lines)
-
-define ep_rt_core_34:
-    set lines to create_list()
     set ok to append_list(lines and "    size_t out_len = 4 * ((len + 2) / 3);\n")
     set ok to append_list(lines and "    char* out = (char*)malloc(out_len + 1);\n")
     set ok to append_list(lines and "    if (!out) return (long long)\"\";\n")
@@ -5303,6 +5390,10 @@ define ep_rt_core_34:
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "long long file_exists(long long path_val) {\n")
+    return join_strings(lines)
+
+define ep_rt_core_35:
+    set lines to create_list()
     set ok to append_list(lines and "    const char* path = (const char*)path_val;\n")
     set ok to append_list(lines and "    if (!path) return 0;\n")
     set ok to append_list(lines and "    FILE* f = fopen(path, \"r\");\n")
@@ -5390,10 +5481,6 @@ define ep_rt_core_34:
     set ok to append_list(lines and "        out[0] = (char)(0xC0 | (cp >> 6));\n")
     set ok to append_list(lines and "        out[1] = (char)(0x80 | (cp & 0x3F));\n")
     set ok to append_list(lines and "        return 2;\n")
-    return join_strings(lines)
-
-define ep_rt_core_35:
-    set lines to create_list()
     set ok to append_list(lines and "    } else if (cp < 0x10000) {\n")
     set ok to append_list(lines and "        out[0] = (char)(0xE0 | (cp >> 12));\n")
     set ok to append_list(lines and "        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));\n")
@@ -5457,6 +5544,10 @@ define ep_rt_core_35:
     set ok to append_list(lines and "long long byte_length(long long s_val) {\n")
     set ok to append_list(lines and "    const char* s = (const char*)s_val;\n")
     set ok to append_list(lines and "    if (!s) return 0;\n")
+    return join_strings(lines)
+
+define ep_rt_core_36:
+    set lines to create_list()
     set ok to append_list(lines and "    return (long long)strlen(s);\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
@@ -5544,10 +5635,6 @@ define ep_rt_core_35:
     set ok to append_list(lines and "            size_t chunk = pos - before;\n")
     set ok to append_list(lines and "            memcpy(result + out_pos, s + before, chunk);\n")
     set ok to append_list(lines and "            out_pos += chunk;\n")
-    return join_strings(lines)
-
-define ep_rt_core_36:
-    set lines to create_list()
     set ok to append_list(lines and "        } else {\n")
     set ok to append_list(lines and "            out_pos += ep_utf8_encode_one(up, result + out_pos);\n")
     set ok to append_list(lines and "        }\n")
@@ -5611,6 +5698,10 @@ define ep_rt_core_36:
     set ok to append_list(lines and "    char* result = (char*)malloc(out_len + 1);\n")
     set ok to append_list(lines and "    if (!result) return (long long)\"\";\n")
     set ok to append_list(lines and "    if (out_len > 0) memcpy(result, s + start, out_len);\n")
+    return join_strings(lines)
+
+define ep_rt_core_37:
+    set lines to create_list()
     set ok to append_list(lines and "    result[out_len] = '\\0';\n")
     set ok to append_list(lines and "    ep_gc_register(result, EP_OBJ_STRING);\n")
     set ok to append_list(lines and "    return (long long)result;\n")
@@ -5698,10 +5789,6 @@ define ep_rt_core_36:
     set ok to append_list(lines and "    memcpy(&d, &bits, sizeof(double));\n")
     set ok to append_list(lines and "    char* buf = (char*)malloc(40);\n")
     set ok to append_list(lines and "    snprintf(buf, 40, \"%.15g\", d);\n")
-    return join_strings(lines)
-
-define ep_rt_core_37:
-    set lines to create_list()
     set ok to append_list(lines and "    ep_gc_register(buf, EP_OBJ_STRING);\n")
     set ok to append_list(lines and "    return (long long)buf;\n")
     set ok to append_list(lines and "}\n")
@@ -5765,6 +5852,10 @@ define ep_rt_core_37:
     set ok to append_list(lines and "    memcpy(out + la, cb, lb + 1);\n")
     set ok to append_list(lines and "    ep_gc_register(out, EP_OBJ_STRING);\n")
     set ok to append_list(lines and "    ep_gc_pop_roots(2);\n")
+    return join_strings(lines)
+
+define ep_rt_core_38:
+    set lines to create_list()
     set ok to append_list(lines and "    return (long long)out;\n")
     set ok to append_list(lines and "}\n")
     set ok to append_list(lines and "\n")
@@ -5852,10 +5943,6 @@ define ep_rt_core_37:
     set ok to append_list(lines and "                case '\"': result[di++] = '\"'; break;\n")
     set ok to append_list(lines and "                case '\\\\': result[di++] = '\\\\'; break;\n")
     set ok to append_list(lines and "                default: result[di++] = *si; break;\n")
-    return join_strings(lines)
-
-define ep_rt_core_38:
-    set lines to create_list()
     set ok to append_list(lines and "            }\n")
     set ok to append_list(lines and "        } else {\n")
     set ok to append_list(lines and "            result[di++] = *si;\n")
@@ -5919,6 +6006,10 @@ define ep_rt_core_38:
     set ok to append_list(lines and "            if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999; }\n")
     set ok to append_list(lines and "            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }\n")
     set ok to append_list(lines and "            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }\n")
+    return join_strings(lines)
+
+define ep_rt_core_39:
+    set lines to create_list()
     set ok to append_list(lines and "            else { f = b ^ c ^ d; k = 0xCA62C1D6; }\n")
     set ok to append_list(lines and "            unsigned int temp = sha1_left_rotate(a, 5) + f + e + k + w[i];\n")
     set ok to append_list(lines and "            e = d; d = c; c = sha1_left_rotate(b, 30); b = a; a = temp;\n")
@@ -6006,10 +6097,6 @@ define ep_rt_core_38:
     set ok to append_list(lines and "        }\n")
     set ok to append_list(lines and "        if (n == 0) {\n")
     set ok to append_list(lines and "            free(buf);\n")
-    return join_strings(lines)
-
-define ep_rt_core_39:
-    set lines to create_list()
     set ok to append_list(lines and "            return 0;\n")
     set ok to append_list(lines and "        }\n")
     set ok to append_list(lines and "        total += (size_t)n;\n")
@@ -6073,6 +6160,10 @@ define ep_rt_core_39:
     set ok to append_list(lines and "\n")
     set ok to append_list(lines and "        int is_last = (slash == NULL);\n")
     set ok to append_list(lines and "        int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC;\n")
+    return join_strings(lines)
+
+define ep_rt_core_40:
+    set lines to create_list()
     set ok to append_list(lines and "        if (!is_last || expect_dir) {\n")
     set ok to append_list(lines and "            flags |= O_DIRECTORY;\n")
     set ok to append_list(lines and "        }\n")
@@ -6160,10 +6251,6 @@ define ep_rt_core_39:
     set ok to append_list(lines and "                free(buf);\n")
     set ok to append_list(lines and "                close(fd);\n")
     set ok to append_list(lines and "                return 0;\n")
-    return join_strings(lines)
-
-define ep_rt_core_40:
-    set lines to create_list()
     set ok to append_list(lines and "            }\n")
     set ok to append_list(lines and "            break;\n")
     set ok to append_list(lines and "        }\n")
@@ -6227,6 +6314,10 @@ define ep_rt_core_40:
     set ok to append_list(lines and "            out[j++] = (char)c;\n")
     set ok to append_list(lines and "        }\n")
     set ok to append_list(lines and "    }\n")
+    return join_strings(lines)
+
+define ep_rt_core_41:
+    set lines to create_list()
     set ok to append_list(lines and "    out[j] = '\\0';\n")
     set ok to append_list(lines and "    return (long long)ep_gc_own_string(out);\n")
     set ok to append_list(lines and "}\n")
@@ -6592,6 +6683,7 @@ define get_shared_runtime_source:
     set ok to append_list(parts and ep_rt_core_38())
     set ok to append_list(parts and ep_rt_core_39())
     set ok to append_list(parts and ep_rt_core_40())
+    set ok to append_list(parts and ep_rt_core_41())
     set ok to append_list(parts and ep_rt_builtins_0())
     set ok to append_list(parts and ep_rt_builtins_1())
     return join_strings(parts)

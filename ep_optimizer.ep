@@ -71,6 +71,12 @@ define opt_fold_expr with expr:
     if t == 18 || t == 21 || t == 32 || t == 33 || t == 50: # RECEIVE/AWAIT/NOT/TRY/OLD
         set ok1c to set_list(expr and 1 and opt_fold_expr(get_list(expr and 1)))
         return expr
+    if t == 56 || t == 57: # FORALL / EXISTS
+        set okqa to set_list(expr and 3 and opt_fold_expr(get_list(expr and 3)))
+        if get_list(expr and 2) == 0:
+            set okqb to set_list(expr and 4 and opt_fold_expr(get_list(expr and 4)))
+        set okqc to set_list(expr and 5 and opt_fold_expr(get_list(expr and 5)))
+        return expr
     if t == 35: # LIST_LIT
         set elems to get_list(expr and 1)
         set en to length_list(elems)
@@ -87,10 +93,16 @@ define opt_fold_stmts with stmts:
     repeat while idx < n:
         set stmt to get_list(stmts and idx)
         set t to get_list(stmt and 0)
-        if t == 7: # SET
+        if t == 7 || t == 54: # SET / GHOST_SET
             set oks to set_list(stmt and 2 and opt_fold_expr(get_list(stmt and 2)))
-        if t == 8 || t == 9 || t == 36 || t == 46 || t == 47 || t == 48 || t == 49: # RETURN / DISPLAY / EXPR_STMT / CONTRACTS
+        if t == 8 || t == 9 || t == 36 || t == 46 || t == 47 || t == 48 || t == 49 || t == 53: # RETURN / DISPLAY / EXPR_STMT / CONTRACTS / ASSERT
             set okr to set_list(stmt and 1 and opt_fold_expr(get_list(stmt and 1)))
+        if t == 55: # USE_LEMMA
+            set largs to get_list(stmt and 2)
+            set li to 0
+            repeat while li < length_list(largs):
+                set okla to set_list(largs and li and opt_fold_expr(get_list(largs and li)))
+                set li to li + 1
         if t == 10: # IF
             set okc to set_list(stmt and 1 and opt_fold_expr(get_list(stmt and 1)))
             set okt to opt_fold_stmts(get_list(stmt and 2))

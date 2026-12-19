@@ -139,8 +139,17 @@ impl UseCollector {
             | StmtNode::Requires(expr)
             | StmtNode::Ensures(expr)
             | StmtNode::Invariant(expr)
-            | StmtNode::Decreases(expr) => {
+            | StmtNode::Decreases(expr)
+            | StmtNode::Assert(expr) => {
                 self.collect_expr(expr);
+            }
+            StmtNode::GhostSet(_, expr, _) => {
+                self.collect_expr(expr);
+            }
+            StmtNode::UseLemma(_, args) => {
+                for a in args {
+                    self.collect_expr(a);
+                }
             }
             StmtNode::Break | StmtNode::Continue => {}
         }
@@ -644,11 +653,12 @@ impl BorrowChecker {
             | StmtNode::MatchGuard(expr)
             | StmtNode::Requires(expr)
             | StmtNode::Invariant(expr)
-            | StmtNode::Decreases(expr) => {
+            | StmtNode::Decreases(expr)
+            | StmtNode::Assert(expr) => {
                 self.check_expr_reads(expr);
             }
-            StmtNode::Ensures(_) => {
-                // Postconditions run at return boundaries and reference `result`/`old(...)`
+            StmtNode::Ensures(_) | StmtNode::GhostSet(_, _, _) | StmtNode::UseLemma(_, _) => {
+                // Proof-only / boundary statements do not consume runtime ownership
             }
         }
     }

@@ -128,8 +128,13 @@ fn stmt_contains_non_primitive_usage(stmt: &Stmt, param_name: &str, prim_params:
         | StmtNode::Requires(expr)
         | StmtNode::Ensures(expr)
         | StmtNode::Invariant(expr)
-        | StmtNode::Decreases(expr) => {
+        | StmtNode::Decreases(expr)
+        | StmtNode::Assert(expr)
+        | StmtNode::GhostSet(_, expr, _) => {
             !is_primitive_op_expr(expr, param_name, prim_params)
+        }
+        StmtNode::UseLemma(_, args) => {
+            args.iter().any(|a| !is_primitive_op_expr(a, param_name, prim_params))
         }
         StmtNode::Send(expr, body) => {
             expr_contains_var(expr, param_name) || expr_contains_var(body, param_name)
@@ -210,6 +215,12 @@ pub struct Codegen {
     contract_counter: usize,
     /// When evaluating an `ensures` clause at a `return`, maps `"result"` to C temp var.
     ensures_result_var: Option<String>,
+    /// Zero-GC deterministic ownership mode (`--no-gc` or per-function `nogc`/`Without GC.`).
+    pub nogc_mode: bool,
+    pub check_nogc_leaks: bool,
+    pub drop_plans: HashMap<String, crate::ownership::FuncDropPlan>,
+    current_fn_nogc: bool,
+    current_fn_drop_plan: Option<crate::ownership::FuncDropPlan>,
 }
 
 impl Codegen {
@@ -246,6 +257,11 @@ impl Codegen {
             old_bindings: HashMap::new(),
             contract_counter: 0,
             ensures_result_var: None,
+            nogc_mode: false,
+            check_nogc_leaks: false,
+            drop_plans: HashMap::new(),
+            current_fn_nogc: false,
+            current_fn_drop_plan: None,
         }
     }
 
@@ -676,6 +692,7 @@ impl Codegen {
         self.func_return_types.insert("ep_gc_get_minor_count".to_string(), Type::Int);
         self.func_return_types.insert("ep_gc_get_major_count".to_string(), Type::Int);
         self.func_return_types.insert("ep_gc_get_nursery_count".to_string(), Type::Int);
+        self.func_return_types.insert("ep_nogc_live_count".to_string(), Type::Int);
 
         // Save the set of builtin C runtime names before externals/user funcs are added
         self.builtin_c_funcs = self.func_return_types.keys().cloned().collect();
@@ -866,8 +883,13 @@ impl Codegen {
                 | StmtNode::Requires(e)
                 | StmtNode::Ensures(e)
                 | StmtNode::Invariant(e)
-                | StmtNode::Decreases(e) => {
+                | StmtNode::Decreases(e)
+                | StmtNode::Assert(e)
+                | StmtNode::GhostSet(_, e, _) => {
                     self.collect_field_accesses_expr(param_name, e, fields);
+                }
+                StmtNode::UseLemma(_, args) => {
+                    for a in args { self.collect_field_accesses_expr(param_name, a, fields); }
                 }
                 StmtNode::Set(_, expr, _) => {
                     self.collect_field_accesses_expr(param_name, expr, fields);
@@ -1309,6 +1331,7 @@ impl Codegen {
             ExprNode::MapLiteral(_) => Type::Map,
             ExprNode::Old(inner) => self.infer_type(inner, var_types),
             ExprNode::Hole(_) => Type::Int,
+            ExprNode::ForAll { .. } | ExprNode::Exists { .. } => Type::Bool,
         }
     }
 
@@ -1410,6 +1433,18 @@ impl Codegen {
                 Ok(())
             }
             ExprNode::Hole(_) => Ok(()),
+            ExprNode::ForAll { domain, body, .. } | ExprNode::Exists { domain, body, .. } => {
+                match domain {
+                    crate::ast::QuantDomain::Range(lo, hi) => {
+                        self.check_expr_reads(lo, var_types, owner_states)?;
+                        self.check_expr_reads(hi, var_types, owner_states)?;
+                    }
+                    crate::ast::QuantDomain::List(xs) => {
+                        self.check_expr_reads(xs, var_types, owner_states)?;
+                    }
+                }
+                self.check_expr_reads(body, var_types, owner_states)
+            }
         }
     }
 
@@ -1435,8 +1470,13 @@ impl Codegen {
                 | StmtNode::Requires(e)
                 | StmtNode::Ensures(e)
                 | StmtNode::Invariant(e)
-                | StmtNode::Decreases(e) => {
+                | StmtNode::Decreases(e)
+                | StmtNode::Assert(e)
+                | StmtNode::GhostSet(_, e, _) => {
                     Self::nll_collect_reads_expr(e, cur, last_read);
+                }
+                StmtNode::UseLemma(_, args) => {
+                    for a in args { Self::nll_collect_reads_expr(a, cur, last_read); }
                 }
                 StmtNode::Send(c, v) => {
                     Self::nll_collect_reads_expr(c, cur, last_read);
@@ -1834,10 +1874,11 @@ impl Codegen {
                 | StmtNode::MatchGuard(expr)
                 | StmtNode::Requires(expr)
                 | StmtNode::Invariant(expr)
-                | StmtNode::Decreases(expr) => {
+                | StmtNode::Decreases(expr)
+                | StmtNode::Assert(expr) => {
                     self.check_expr_reads(expr, var_types, owner_states)?;
                 }
-                StmtNode::Ensures(_) => {}
+                StmtNode::Ensures(_) | StmtNode::GhostSet(_, _, _) | StmtNode::UseLemma(_, _) => {}
             }
         }
         Ok(())
@@ -1862,13 +1903,46 @@ impl Codegen {
                 }
                 let expr_str = self.gen_expr(expr, var_types)?;
 
-                // For all types: simple assignment.
-                // We intentionally do NOT pre-free lists/enums/structs here because
-                // the new value may alias the old value through another variable
-                // (e.g. set current_level to next_level; set next_level to create_list()
-                // would free the list that current_level still references).
-                // The GC handles the old allocations.
-                self.out.push_str(&format!("    {} = {};\n", safe_name, expr_str));
+                if self.current_fn_nogc {
+                    let owned_kind = self
+                        .current_fn_drop_plan
+                        .as_ref()
+                        .and_then(|p| p.owned_vars.get(name).copied());
+                    if let Some(kind) = owned_kind {
+                        let tmp_id = self.contract_counter;
+                        self.contract_counter += 1;
+                        let drop_fn = match kind {
+                            crate::ownership::OwnedKind::List => "ep_nogc_drop_list",
+                            crate::ownership::OwnedKind::Map => "ep_nogc_drop_map",
+                            crate::ownership::OwnedKind::Struct | crate::ownership::OwnedKind::Enum => "ep_nogc_drop_obj",
+                        };
+                        self.out.push_str(&format!(
+                            "    {{ long long _ng_new_{id} = {val}; if ({var} != 0 && {var} != _ng_new_{id}) {{ {drop}({var}); }} {var} = _ng_new_{id}; }}\n",
+                            id = tmp_id, val = expr_str, var = safe_name, drop = drop_fn
+                        ));
+                    } else {
+                        self.out.push_str(&format!("    {} = {};\n", safe_name, expr_str));
+                    }
+                    // If moving an owned local (`Set b to a`), null out `a` so L_cleanup won't double-free
+                    if let ExprNode::Identifier(src) = &expr.node {
+                        if src != name
+                            && self
+                                .current_fn_drop_plan
+                                .as_ref()
+                                .is_some_and(|p| p.owned_vars.contains_key(src))
+                        {
+                            self.out.push_str(&format!("    {} = 0;\n", Self::sanitize_c_name(src)));
+                        }
+                    }
+                } else {
+                    // For all types: simple assignment.
+                    // We intentionally do NOT pre-free lists/enums/structs here because
+                    // the new value may alias the old value through another variable
+                    // (e.g. set current_level to next_level; set next_level to create_list()
+                    // would free the list that current_level still references).
+                    // The GC handles the old allocations.
+                    self.out.push_str(&format!("    {} = {};\n", safe_name, expr_str));
+                }
 
                 // After free_list/free_map calls, null-out the freed variable to prevent
                 // double-free when the variable is later reassigned (pre-free pattern)
@@ -1904,10 +1978,13 @@ impl Codegen {
 
                     if let ExprNode::Identifier(name) = &expr.node {
                         let t = var_types.get(name);
-                        if t == Some(&Type::List) || t == Some(&Type::Map) {
-                            self.out.push_str(&format!("    {} = 0;\n", name));
-                        } else if matches!(t, Some(Type::Enum(_))) {
-                            self.out.push_str(&format!("    {} = 0;\n", name));
+                        let is_nogc_owned = self.current_fn_nogc
+                            && self
+                                .current_fn_drop_plan
+                                .as_ref()
+                                .is_some_and(|p| p.owned_vars.contains_key(name));
+                        if is_nogc_owned || t == Some(&Type::List) || t == Some(&Type::Map) || matches!(t, Some(Type::Enum(_))) {
+                            self.out.push_str(&format!("    {} = 0;\n", Self::sanitize_c_name(name)));
                         }
                     }
                     self.out.push_str("    goto L_cleanup;\n");
@@ -2035,13 +2112,17 @@ impl Codegen {
                         .is_some_and(|(_, ft, _)| matches!(ft, TypeAnnotation::Float));
                     self.out.push_str("    {\n");
                     self.out.push_str(&format!("        long long _fs_obj_{} = {};\n", fs_id, obj_str));
-                    self.out.push_str(&format!("        ep_gc_push_root(&_fs_obj_{});\n", fs_id));
+                    if !self.current_fn_nogc {
+                        self.out.push_str(&format!("        ep_gc_push_root(&_fs_obj_{});\n", fs_id));
+                    }
                     self.out.push_str(&format!("        long long _fs_val_{} = {};\n", fs_id, expr_str));
                     self.out.push_str(&format!("        ((EpStruct_{}*)(_fs_obj_{}))->{} = _fs_val_{};\n", Self::mangle_c_ident(&struct_name), fs_id, Self::mangle_c_ident(field_name), fs_id));
-                    if !is_float_field {
+                    if !self.current_fn_nogc && !is_float_field {
                         self.out.push_str(&format!("        ep_gc_write_barrier((void*)(_fs_obj_{}), _fs_val_{});\n", fs_id, fs_id));
                     }
-                    self.out.push_str("        ep_gc_pop_roots(1);\n");
+                    if !self.current_fn_nogc {
+                        self.out.push_str("        ep_gc_pop_roots(1);\n");
+                    }
                     self.out.push_str("    }\n");
                 } else {
                     // Fail loudly rather than silently dropping the assignment —
@@ -2378,6 +2459,22 @@ impl Codegen {
                     ));
                 }
             }
+            StmtNode::Assert(cond) => {
+                if self.proven_contract_spans.contains(&(stmt.span.line, stmt.span.col)) {
+                    self.out.push_str("    /* assert proven statically */\n");
+                } else {
+                    let cond_c = self.gen_expr(cond, var_types)?;
+                    let fn_esc = Self::c_escape_str(&self.current_fn_name);
+                    let expr_esc = Self::c_escape_str(&crate::mir::fmt_expr(cond));
+                    self.out.push_str(&format!(
+                        "    if (!({})) ep_contract_fail(\"assert\", \"{}\", \"{}\", {}LL);\n",
+                        cond_c, fn_esc, expr_esc, stmt.span.line
+                    ));
+                }
+            }
+            StmtNode::GhostSet(_, _, _) | StmtNode::UseLemma(_, _) => {
+                // Proof-only ghost statements are completely erased at runtime
+            }
             StmtNode::MatchGuard(_)
             | StmtNode::Requires(_)
             | StmtNode::Ensures(_)
@@ -2590,6 +2687,12 @@ impl Codegen {
                         } else {
                             let bid = self.contract_counter;
                             self.contract_counter += 1;
+                            if self.current_fn_nogc {
+                                return Ok(format!(
+                                    "({{ /* bounds proven statically (zero-GC) */ long long _bp_l_{id} = {lst}; long long _bp_i_{id} = {idx}; ((EpList*)_bp_l_{id})->data[_bp_i_{id}]; }})",
+                                    id = bid, lst = lst_c, idx = idx_c
+                                ));
+                            }
                             return Ok(format!(
                                 "({{ /* bounds proven statically */ long long _bp_l_{id} = {lst}; ep_gc_push_root(&_bp_l_{id}); long long _bp_i_{id} = {idx}; long long _bp_r_{id} = ((EpList*)_bp_l_{id})->data[_bp_i_{id}]; ep_gc_pop_roots(1); _bp_r_{id}; }})",
                                 id = bid, lst = lst_c, idx = idx_c
@@ -2601,10 +2704,34 @@ impl Codegen {
                         let val_c = self.gen_expr(&args[2], var_types)?;
                         let bid = self.contract_counter;
                         self.contract_counter += 1;
+                        if self.current_fn_nogc {
+                            return Ok(format!(
+                                "({{ /* bounds proven statically (zero-GC) */ long long _bp_l_{id} = {lst}; long long _bp_i_{id} = {idx}; long long _bp_v_{id} = {val}; ((EpList*)_bp_l_{id})->data[_bp_i_{id}] = _bp_v_{id}; _bp_v_{id}; }})",
+                                id = bid, lst = lst_c, idx = idx_c, val = val_c
+                            ));
+                        }
                         return Ok(format!(
                             "({{ /* bounds proven statically */ long long _bp_l_{id} = {lst}; ep_gc_push_root(&_bp_l_{id}); long long _bp_i_{id} = {idx}; long long _bp_v_{id} = {val}; ((EpList*)_bp_l_{id})->data[_bp_i_{id}] = _bp_v_{id}; ep_gc_write_barrier((void*)_bp_l_{id}, _bp_v_{id}); ep_gc_pop_roots(1); _bp_v_{id}; }})",
                             id = bid, lst = lst_c, idx = idx_c, val = val_c
                         ));
+                    }
+                }
+
+                // In zero-GC mode, route list/map allocators & frees directly to deterministic ep_nogc_*
+                if self.current_fn_nogc {
+                    if name == "create_list" && args.is_empty() {
+                        return Ok("ep_nogc_create_list()".to_string());
+                    }
+                    if name == "create_map" && args.is_empty() {
+                        return Ok("ep_nogc_create_map()".to_string());
+                    }
+                    if name == "free_list" && args.len() == 1 {
+                        let a0 = self.gen_expr(&args[0], var_types)?;
+                        return Ok(format!("ep_nogc_drop_list({})", a0));
+                    }
+                    if name == "free_map" && args.len() == 1 {
+                        let a0 = self.gen_expr(&args[0], var_types)?;
+                        return Ok(format!("ep_nogc_drop_map({})", a0));
                     }
                 }
 
@@ -2624,9 +2751,8 @@ impl Codegen {
                 }
 
                 // For multi-argument calls, evaluate arguments strictly left-to-right into
-                // GC-rooted temporaries so earlier heap results cannot be swept while later
-                // arguments evaluate (and side-effect order is deterministic).
-                let use_rooted_temps = args_str.len() >= 2;
+                // GC-rooted temporaries (skipped in zero-GC mode where GC is disabled).
+                let use_rooted_temps = args_str.len() >= 2 && !self.current_fn_nogc;
                 let call_id = if use_rooted_temps {
                     let id = self.spawn_index;
                     self.spawn_index += 1;
@@ -2714,6 +2840,16 @@ impl Codegen {
                     }
                 };
 
+                let moved_vars = if self.current_fn_nogc {
+                    self.current_fn_drop_plan
+                        .as_ref()
+                        .and_then(|p| p.moved_vars_at_call.get(&(expr.span.line, expr.span.col)))
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+
                 if use_rooted_temps {
                     let mut parts = Vec::new();
                     parts.push("({".to_string());
@@ -2722,6 +2858,17 @@ impl Codegen {
                     }
                     parts.push(format!(" long long _cr_{id} = {call}; ep_gc_pop_roots({n}); _cr_{id}; }})", id = call_id, call = final_call_expr, n = args_str.len()));
                     Ok(parts.join(""))
+                } else if !moved_vars.is_empty() {
+                    let mid = self.contract_counter;
+                    self.contract_counter += 1;
+                    let mut nulls = String::new();
+                    for mv in &moved_vars {
+                        nulls.push_str(&format!(" {} = 0;", Self::sanitize_c_name(mv)));
+                    }
+                    Ok(format!(
+                        "({{ long long _mcr_{id} = {call};{nulls} _mcr_{id}; }})",
+                        id = mid, call = final_call_expr, nulls = nulls
+                    ))
                 } else {
                     Ok(final_call_expr)
                 }
@@ -2756,13 +2903,18 @@ impl Codegen {
 
                 let mut lines = Vec::new();
                 lines.push("({".to_string());
-                // Zero-init and register with GC BEFORE evaluating field initializers,
-                // keeping the struct rooted on the shadow stack so earlier fields survive
-                // any GC triggered while evaluating later fields.
-                lines.push(format!("    {}* _s_{} = ({}*)calloc(1, sizeof({}));", c_name, sc_id, c_name, c_name));
-                lines.push(format!("    ep_gc_register_fields(_s_{}, EP_OBJ_STRUCT, {});", sc_id, total_fields));
-                lines.push(format!("    long long _sr_{} = (long long)_s_{};", sc_id, sc_id));
-                lines.push(format!("    ep_gc_push_root(&_sr_{});", sc_id));
+                if self.current_fn_nogc {
+                    lines.push(format!("    {}* _s_{} = ({}*)ep_nogc_alloc_obj(sizeof({}));", c_name, sc_id, c_name, c_name));
+                    lines.push(format!("    long long _sr_{} = (long long)_s_{};", sc_id, sc_id));
+                } else {
+                    // Zero-init and register with GC BEFORE evaluating field initializers,
+                    // keeping the struct rooted on the shadow stack so earlier fields survive
+                    // any GC triggered while evaluating later fields.
+                    lines.push(format!("    {}* _s_{} = ({}*)calloc(1, sizeof({}));", c_name, sc_id, c_name, c_name));
+                    lines.push(format!("    ep_gc_register_fields(_s_{}, EP_OBJ_STRUCT, {});", sc_id, total_fields));
+                    lines.push(format!("    long long _sr_{} = (long long)_s_{};", sc_id, sc_id));
+                    lines.push(format!("    ep_gc_push_root(&_sr_{});", sc_id));
+                }
                 
                 let provided: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
                 
@@ -2772,7 +2924,7 @@ impl Codegen {
                     let is_float = sd_opt.as_ref()
                         .and_then(|sd| sd.fields.iter().find(|(n, _, _)| n == fname))
                         .is_some_and(|(_, ft, _)| matches!(ft, TypeAnnotation::Float));
-                    if is_float {
+                    if self.current_fn_nogc || is_float {
                         lines.push(format!("    _s_{}->{} = {};", sc_id, c_fname, fval));
                     } else {
                         lines.push(format!("    {{ long long _fv = {}; _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", fval, sc_id, c_fname, sc_id));
@@ -2785,7 +2937,7 @@ impl Codegen {
                             let c_fname = Self::mangle_c_ident(fname);
                             if let Some(def_expr) = default_expr {
                                 let def_val = self.gen_expr(def_expr, var_types)?;
-                                if matches!(ftype, TypeAnnotation::Float) {
+                                if self.current_fn_nogc || matches!(ftype, TypeAnnotation::Float) {
                                     lines.push(format!("    _s_{}->{} = {};", sc_id, c_fname, def_val));
                                 } else {
                                     lines.push(format!("    {{ long long _fv = {}; _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", def_val, sc_id, c_fname, sc_id));
@@ -2796,7 +2948,11 @@ impl Codegen {
                                         lines.push(format!("    _s_{}->{} = (long long)\"\";", sc_id, c_fname));
                                     }
                                     TypeAnnotation::List => {
-                                        lines.push(format!("    {{ long long _fv = create_list(); _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", sc_id, c_fname, sc_id));
+                                        if self.current_fn_nogc {
+                                            lines.push(format!("    _s_{}->{} = ep_nogc_create_list();", sc_id, c_fname));
+                                        } else {
+                                            lines.push(format!("    {{ long long _fv = create_list(); _s_{}->{} = _fv; ep_gc_write_barrier(_s_{}, _fv); }}", sc_id, c_fname, sc_id));
+                                        }
                                     }
                                     _ => {
                                         lines.push(format!("    _s_{}->{} = 0;", sc_id, c_fname));
@@ -2807,7 +2963,9 @@ impl Codegen {
                     }
                 }
                 
-                lines.push("    ep_gc_pop_roots(1);".to_string());
+                if !self.current_fn_nogc {
+                    lines.push("    ep_gc_pop_roots(1);".to_string());
+                }
                 lines.push(format!("    _sr_{};", sc_id));
                 lines.push("})".to_string());
                 Ok(lines.join("\n"))
@@ -2822,7 +2980,7 @@ impl Codegen {
                 for arg in args {
                     args_str.push(self.gen_expr(arg, var_types)?);
                 }
-                if args_str.len() >= 2 {
+                if args_str.len() >= 2 && !self.current_fn_nogc {
                     let ec_id = self.spawn_index;
                     self.spawn_index += 1;
                     let mut parts = vec!["({".to_string()];
@@ -2857,7 +3015,7 @@ impl Codegen {
                 }
                 let c_sn = Self::mangle_c_ident(&struct_name);
                 let c_mn = Self::mangle_c_ident(method_name);
-                if all_args.len() >= 2 {
+                if all_args.len() >= 2 && !self.current_fn_nogc {
                     let mc_id = self.spawn_index;
                     self.spawn_index += 1;
                     let mut parts = vec!["({".to_string()];
@@ -3093,12 +3251,16 @@ impl Codegen {
                 Ok(create_parts.join(""))
             }
             ExprNode::ListLiteral(elements) => {
-                // Generate a uniquely named, GC-rooted list literal so nested literals
-                // never shadow each other and earlier elements survive GC during later ones.
+                // Generate a uniquely named list literal; zero-GC mode uses ep_nogc_create_list()
+                // with zero GC root pushes.
                 let ll_id = self.spawn_index;
                 self.spawn_index += 1;
                 let mut parts = Vec::new();
-                parts.push(format!("({{ long long _ll_{0} = create_list(); ep_gc_push_root(&_ll_{0});", ll_id));
+                if self.current_fn_nogc {
+                    parts.push(format!("({{ long long _ll_{0} = ep_nogc_create_list();", ll_id));
+                } else {
+                    parts.push(format!("({{ long long _ll_{0} = create_list(); ep_gc_push_root(&_ll_{0});", ll_id));
+                }
                 for elem in elements {
                     let elem_str = self.gen_expr(elem, var_types)?;
                     let elem_type = self.infer_type(elem, var_types);
@@ -3108,20 +3270,32 @@ impl Codegen {
                     };
                     parts.push(format!(" append_list(_ll_{}, {});", ll_id, cast));
                 }
-                parts.push(format!(" ep_gc_pop_roots(1); _ll_{}; }})", ll_id));
+                if self.current_fn_nogc {
+                    parts.push(format!(" _ll_{}; }})", ll_id));
+                } else {
+                    parts.push(format!(" ep_gc_pop_roots(1); _ll_{}; }})", ll_id));
+                }
                 Ok(parts.join(""))
             }
             ExprNode::MapLiteral(entries) => {
                 let ml_id = self.spawn_index;
                 self.spawn_index += 1;
                 let mut parts = Vec::new();
-                parts.push(format!("({{ long long _ml_{0} = create_map(); ep_gc_push_root(&_ml_{0});", ml_id));
+                if self.current_fn_nogc {
+                    parts.push(format!("({{ long long _ml_{0} = ep_nogc_create_map();", ml_id));
+                } else {
+                    parts.push(format!("({{ long long _ml_{0} = create_map(); ep_gc_push_root(&_ml_{0});", ml_id));
+                }
                 for (k, v) in entries {
                     let k_str = self.gen_expr(k, var_types)?;
                     let v_str = self.gen_expr(v, var_types)?;
                     parts.push(format!(" map_insert(_ml_{}, (long long)({}), (long long)({}));", ml_id, k_str, v_str));
                 }
-                parts.push(format!(" ep_gc_pop_roots(1); _ml_{}; }})", ml_id));
+                if self.current_fn_nogc {
+                    parts.push(format!(" _ml_{}; }})", ml_id));
+                } else {
+                    parts.push(format!(" ep_gc_pop_roots(1); _ml_{}; }})", ml_id));
+                }
                 Ok(parts.join(""))
             }
             ExprNode::Old(inner) => {
@@ -3133,6 +3307,41 @@ impl Codegen {
                 }
             }
             ExprNode::Hole(_) => Ok("0LL".to_string()),
+            ExprNode::ForAll { var, domain, body } | ExprNode::Exists { var, domain, body } => {
+                let is_forall = matches!(expr.node, ExprNode::ForAll { .. });
+                let qid = self.contract_counter;
+                self.contract_counter += 1;
+                let ok_var = format!("_ep_qok_{}", qid);
+                let qvar_c = Self::sanitize_c_name(var);
+                let mut inner_types = var_types.clone();
+                inner_types.insert(var.clone(), Type::Int);
+                let body_c = self.gen_expr(body, &inner_types)?;
+                let init = if is_forall { "1LL" } else { "0LL" };
+                let check = if is_forall {
+                    format!("if (!({})) {{ {} = 0LL; break; }}", body_c, ok_var)
+                } else {
+                    format!("if ({}) {{ {} = 1LL; break; }}", body_c, ok_var)
+                };
+                match domain {
+                    crate::ast::QuantDomain::Range(lo, hi) => {
+                        let lo_c = self.gen_expr(lo, var_types)?;
+                        let hi_c = self.gen_expr(hi, var_types)?;
+                        Ok(format!(
+                            "({{ long long {} = {}; for (long long {} = ({}); {} < ({}); {}++) {{ {} }} {}; }})",
+                            ok_var, init, qvar_c, lo_c, qvar_c, hi_c, qvar_c, check, ok_var
+                        ))
+                    }
+                    crate::ast::QuantDomain::List(xs) => {
+                        let xs_c = self.gen_expr(xs, var_types)?;
+                        let lvar = format!("_ep_ql_{}", qid);
+                        let ivar = format!("_ep_qi_{}", qid);
+                        Ok(format!(
+                            "({{ long long {} = {}; EpList* {} = (EpList*)({}); for (long long {} = 0; {} && {} < {}->length; {}++) {{ long long {} = {}->data[{}]; {} }} {}; }})",
+                            ok_var, init, lvar, xs_c, ivar, lvar, ivar, lvar, ivar, qvar_c, lvar, ivar, check, ok_var
+                        ))
+                    }
+                }
+            }
         }
     }
 }
@@ -3152,8 +3361,13 @@ impl Codegen {
                 | StmtNode::Requires(expr)
                 | StmtNode::Ensures(expr)
                 | StmtNode::Invariant(expr)
-                | StmtNode::Decreases(expr) => {
+                | StmtNode::Decreases(expr)
+                | StmtNode::Assert(expr)
+                | StmtNode::GhostSet(_, expr, _) => {
                     Self::collect_identifiers_in_expr(expr, callback);
+                }
+                StmtNode::UseLemma(_, args) => {
+                    for a in args { Self::collect_identifiers_in_expr(a, callback); }
                 }
                 StmtNode::FieldSet(obj, _, val) => {
                     Self::collect_identifiers_in_expr(obj, callback);
@@ -3333,6 +3547,8 @@ impl Codegen {
                 is_async: false,
                 is_private: false,
                 is_total: md.is_total,
+                is_ghost: false,
+                is_nogc: md.is_nogc,
                 doc_comment: None,
             };
             let mut borrows = HashMap::new();
@@ -3944,12 +4160,20 @@ impl Codegen {
                     }
                     let params_str = if params.is_empty() { "void".to_string() } else { params.join(", ") };
                     self.out.push_str(&format!("long long create_{}_{}({}) {{\n", c_ed, c_vn, params_str));
-                    self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)calloc(1, sizeof(EpEnum_{}));\n", c_ed, c_ed, c_ed));
-                    self.out.push_str(&format!("    e->tag = EP_TAG_{}_{};\n", c_ed, c_vn));
-                    for (j, _) in fields.iter().enumerate() {
-                        self.out.push_str(&format!("    e->data{} = arg{};\n", j, j));
+                    if self.nogc_mode {
+                        self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)ep_nogc_alloc_obj(sizeof(EpEnum_{}));\n", c_ed, c_ed, c_ed));
+                        self.out.push_str(&format!("    e->tag = EP_TAG_{}_{};\n", c_ed, c_vn));
+                        for (j, _) in fields.iter().enumerate() {
+                            self.out.push_str(&format!("    e->data{} = arg{};\n", j, j));
+                        }
+                    } else {
+                        self.out.push_str(&format!("    EpEnum_{}* e = (EpEnum_{}*)calloc(1, sizeof(EpEnum_{}));\n", c_ed, c_ed, c_ed));
+                        self.out.push_str(&format!("    e->tag = EP_TAG_{}_{};\n", c_ed, c_vn));
+                        for (j, _) in fields.iter().enumerate() {
+                            self.out.push_str(&format!("    e->data{} = arg{};\n", j, j));
+                        }
+                        self.out.push_str(&format!("    ep_gc_register_fields(e, EP_OBJ_ENUM, {});\n", max_fields));
                     }
-                    self.out.push_str(&format!("    ep_gc_register_fields(e, EP_OBJ_ENUM, {});\n", max_fields));
                     self.out.push_str("    return (long long)e;\n");
                     self.out.push_str("}\n\n");
                 }
@@ -3998,8 +4222,8 @@ impl Codegen {
 
         self.out.push_str("\n/* User Function Prototypes */\n");
         for func in &program.functions {
-            // Skip prototypes for functions that shadow C runtime builtins
-            if self.builtin_c_funcs.contains(&func.name) {
+            // Skip ghost/lemma functions (erased at runtime) and functions shadowing C runtime builtins
+            if func.is_ghost || self.builtin_c_funcs.contains(&func.name) {
                 continue;
             }
             let mut params_str = Vec::new();
@@ -4094,8 +4318,8 @@ impl Codegen {
         let closure_fwd_decls_placeholder = true; // marker for post-codegen generation
 
         for func in &program.functions {
-            // Skip user-defined functions that shadow C runtime builtins
-            if self.builtin_c_funcs.contains(&func.name) {
+            // Skip ghost/lemma functions (erased at runtime) and functions shadowing C runtime builtins
+            if func.is_ghost || self.builtin_c_funcs.contains(&func.name) {
                 continue;
             }
             self.gen_function(func)?;
@@ -4114,6 +4338,7 @@ impl Codegen {
                     return_type: m.return_type.clone(),
                     body: m.body.clone(),
                     is_total: m.is_total,
+                    is_nogc: m.is_nogc,
                     doc_comment: m.doc_comment.clone(),
                 };
                 self.gen_method(&md)?;
@@ -4165,9 +4390,19 @@ impl Codegen {
                 } else {
                     "    int result = (int)_main();\n    ep_async_loop_run();"
                 };
+                let main_epilogue = if self.nogc_mode {
+                    if self.check_nogc_leaks {
+                        "    ep_nogc_assert_zero_leaks();"
+                    } else {
+                        "    /* zero-GC mode: deterministic RAII cleanup complete */"
+                    }
+                } else {
+                    "    ep_gc_shutdown();"
+                };
+                let nogc_init = if self.nogc_mode { "    ep_gc_enabled = 0;\n" } else { "" };
                 self.out.push_str(&format!(r#"/* Bootstrapper C main */
 int main(int argc, char** argv) {{
-    {{
+{nogc_init}    {{
         unsigned int seed;
         FILE* urand = fopen("/dev/urandom", "rb");
         if (urand && fread(&seed, sizeof(seed), 1, urand) == 1) {{
@@ -4180,11 +4415,11 @@ int main(int argc, char** argv) {{
     }}
     init_ep_args(argc, argv);
     __ep_init_constants();
-{}
-    ep_gc_shutdown();
+{main_call}
+{main_epilogue}
     return result;
 }}
-"#, main_call));
+"#, nogc_init = nogc_init, main_call = main_call, main_epilogue = main_epilogue));
             } else {
                 let main_is_async = program.functions.iter().any(|f| f.name == "main" && f.is_async);
                 let main_call = if main_is_async {
@@ -4192,10 +4427,20 @@ int main(int argc, char** argv) {{
                 } else {
                     "    int result = (int)_main();\n    ep_async_loop_run();"
                 };
+                let main_epilogue = if self.nogc_mode {
+                    if self.check_nogc_leaks {
+                        "    ep_nogc_assert_zero_leaks();"
+                    } else {
+                        "    /* zero-GC mode: deterministic RAII cleanup complete */"
+                    }
+                } else {
+                    "    ep_gc_shutdown();"
+                };
+                let nogc_init = if self.nogc_mode { "    ep_gc_enabled = 0;\n" } else { "" };
                 self.out.push_str(&format!(r#"
 /* Bootstrapper C main */
 int main(int argc, char** argv) {{
-    {{
+{nogc_init}    {{
         unsigned int seed;
         FILE* urand = fopen("/dev/urandom", "rb");
         if (urand && fread(&seed, sizeof(seed), 1, urand) == 1) {{
@@ -4207,11 +4452,11 @@ int main(int argc, char** argv) {{
         srand(seed);
     }}
     init_ep_args(argc, argv);
-{}
-    ep_gc_shutdown();
+{main_call}
+{main_epilogue}
     return result;
 }}
-"#, main_call));
+"#, nogc_init = nogc_init, main_call = main_call, main_epilogue = main_epilogue));
             }
         }
 
@@ -4460,56 +4705,64 @@ int main(int argc, char** argv) {{
                 self.out.push_str(&format!("    long long {} = 0;\n", safe_var));
             }
         }
-        self.out.push_str("    long long ret_val = 0;\n    int _ep_saved_root_sp = ep_gc_root_sp;\n\n");
+        self.current_fn_nogc = self.nogc_mode || func.is_nogc;
+        self.current_fn_drop_plan = self.drop_plans.get(&func.name).cloned();
 
-        // Push GC roots for all locals
-        let mut gc_root_count = 0;
-        // Sorted iteration: HashMap order is nondeterministic and would make the
-        // emitted C differ run-to-run (breaks reproducible builds + the
-        // byte-identical parity gate between ernos and epc).
-        for var_name in { let mut _sv: Vec<&String> = var_types.keys().collect(); _sv.sort(); _sv } {
-            let is_param = func.params.iter().any(|p| &p.0 == var_name);
-            let is_global = self.global_constants.contains(var_name);
-            if !is_param && !is_global {
-                let t = var_types.get(var_name);
+        if self.current_fn_nogc {
+            self.out.push_str("    /* zero-GC deterministic ownership mode: 0 GC roots, deterministic RAII drops */\n");
+            self.out.push_str("    long long ret_val = 0;\n\n");
+        } else {
+            self.out.push_str("    long long ret_val = 0;\n    int _ep_saved_root_sp = ep_gc_root_sp;\n\n");
+
+            // Push GC roots for all locals
+            let mut gc_root_count = 0;
+            // Sorted iteration: HashMap order is nondeterministic and would make the
+            // emitted C differ run-to-run (breaks reproducible builds + the
+            // byte-identical parity gate between ernos and epc).
+            for var_name in { let mut _sv: Vec<&String> = var_types.keys().collect(); _sv.sort(); _sv } {
+                let is_param = func.params.iter().any(|p| &p.0 == var_name);
+                let is_global = self.global_constants.contains(var_name);
+                if !is_param && !is_global {
+                    let t = var_types.get(var_name);
+                    let should_root = t.map(|ty| {
+                        if !needs_gc_root(ty) {
+                            func.body.iter().any(|s| stmt_contains_non_primitive_usage(s, var_name, &self.prim_param_flags))
+                        } else {
+                            true
+                        }
+                    }).unwrap_or(true);
+                    if should_root {
+                        self.out.push_str(&format!("    ep_gc_push_root(&{});\n", Self::sanitize_c_name(var_name)));
+                        gc_root_count += 1;
+                    }
+                }
+            }
+            // Also push params as GC roots
+            for param in &func.params {
+                let t = var_types.get(&param.0);
                 let should_root = t.map(|ty| {
                     if !needs_gc_root(ty) {
-                        func.body.iter().any(|s| stmt_contains_non_primitive_usage(s, var_name, &self.prim_param_flags))
+                        func.body.iter().any(|s| stmt_contains_non_primitive_usage(s, &param.0, &self.prim_param_flags))
                     } else {
                         true
                     }
                 }).unwrap_or(true);
                 if should_root {
-                    self.out.push_str(&format!("    ep_gc_push_root(&{});\n", Self::sanitize_c_name(var_name)));
+                    self.out.push_str(&format!("    ep_gc_push_root(&{});\n", Self::sanitize_c_name(&param.0)));
                     gc_root_count += 1;
                 }
             }
-        }
-        // Also push params as GC roots
-        for param in &func.params {
-            let t = var_types.get(&param.0);
-            let should_root = t.map(|ty| {
-                if !needs_gc_root(ty) {
-                    func.body.iter().any(|s| stmt_contains_non_primitive_usage(s, &param.0, &self.prim_param_flags))
-                } else {
-                    true
-                }
-            }).unwrap_or(true);
-            if should_root {
-                self.out.push_str(&format!("    ep_gc_push_root(&{});\n", Self::sanitize_c_name(&param.0)));
-                gc_root_count += 1;
+            if gc_root_count > 0 {
+                self.out.push_str("\n");
             }
-        }
-        if gc_root_count > 0 {
-            self.out.push_str("\n");
-        }
 
-        // GC safe point: collect only if this function uses heap-allocated data
-        let needs_gc = gc_root_count > 0 || var_types.values().any(|t| 
-            matches!(t, Type::List | Type::Map | Type::DynStr | Type::Struct(_) | Type::Enum(_) | Type::RefList)
-        );
-        if needs_gc {
-            self.out.push_str("    ep_gc_maybe_collect();\n\n");
+            // GC safe point: collect only if this function uses heap-allocated data
+            let needs_gc = gc_root_count > 0 || var_types.values().any(|t| 
+                matches!(t, Type::List | Type::Map | Type::DynStr | Type::Struct(_) | Type::Enum(_) | Type::RefList)
+            );
+            if needs_gc {
+                self.out.push_str("    ep_gc_maybe_collect();\n\n");
+            }
         }
 
         self.setup_fn_contracts(&func.name, &func.body, &var_types)?;
@@ -4519,13 +4772,32 @@ int main(int argc, char** argv) {{
         }
 
         self.out.push_str("L_cleanup:\n");
-        // Restore GC root stack — unreachable locals are reclaimed by the tracing GC
-        // rather than eagerly freed here, matching ep_codegen.ep and avoiding UAF
-        // when locals escape via struct/enum fields, closures, or spawned threads.
-        self.out.push_str("    if (ep_gc_root_sp != _ep_saved_root_sp) ep_gc_restore_root_sp(_ep_saved_root_sp);\n");
+        if self.current_fn_nogc {
+            if let Some(ref plan) = self.current_fn_drop_plan {
+                for (var_name, kind) in plan.owned_vars.iter().rev() {
+                    let safe_v = Self::sanitize_c_name(var_name);
+                    let drop_fn = match kind {
+                        crate::ownership::OwnedKind::List => "ep_nogc_drop_list",
+                        crate::ownership::OwnedKind::Map => "ep_nogc_drop_map",
+                        crate::ownership::OwnedKind::Struct | crate::ownership::OwnedKind::Enum => "ep_nogc_drop_obj",
+                    };
+                    self.out.push_str(&format!(
+                        "    if ({0} != 0) {{ {1}({0}); {0} = 0; }}\n",
+                        safe_v, drop_fn
+                    ));
+                }
+            }
+        } else {
+            // Restore GC root stack — unreachable locals are reclaimed by the tracing GC
+            // rather than eagerly freed here, matching ep_codegen.ep and avoiding UAF
+            // when locals escape via struct/enum fields, closures, or spawned threads.
+            self.out.push_str("    if (ep_gc_root_sp != _ep_saved_root_sp) ep_gc_restore_root_sp(_ep_saved_root_sp);\n");
+        }
         let _ = &borrowed_vars;
         self.out.push_str("    return ret_val;\n}\n\n");
 
+        self.current_fn_nogc = false;
+        self.current_fn_drop_plan = None;
         self.current_fn_ensures.clear();
         self.old_bindings.clear();
         self.ensures_result_var = None;

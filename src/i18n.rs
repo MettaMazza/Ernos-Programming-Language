@@ -676,6 +676,8 @@ fn is_decl_intro_replacement(rep: &str) -> bool {
             | "implement"
             | "A"
             | "When"
+            | "forall"
+            | "exists"
     )
 }
 
@@ -784,12 +786,21 @@ fn rewrite_chunks_with_map(
                 after_comma = false;
                 match *p {
                     '.' => {
-                        let is_period = match chunks.get(i + 1) {
-                            None => true,
-                            Some(Chunk::Space(_) | Chunk::Comment(_)) => true,
-                            _ => false,
-                        };
-                        if is_period {
+                        let is_dotdot = matches!(chunks.get(i + 1), Some(Chunk::Punct('.')))
+                            || (i > 0 && matches!(chunks.get(i - 1), Some(Chunk::Punct('.'))));
+                        let is_period = !is_dotdot
+                            && match chunks.get(i + 1) {
+                                None => true,
+                                Some(Chunk::Space(_) | Chunk::Comment(_)) => true,
+                                _ => false,
+                            };
+                        if is_dotdot {
+                            after_dot = false;
+                            prev_was_value = false;
+                            at_stmt_start = false;
+                            after_inline_comma = false;
+                            in_type_pos = false;
+                        } else if is_period {
                             at_stmt_start = !expr_only;
                             after_inline_comma = false;
                             prev_was_value = false;
@@ -1014,7 +1025,10 @@ fn rewrite_chunks_with_map(
                     }
 
                     let was_stmt_start = at_stmt_start;
-                    at_stmt_start = matches!(rep, "private" | "trusted" | "total");
+                    at_stmt_start = matches!(
+                        rep,
+                        "private" | "trusted" | "total" | "ghost" | "lemma" | "nogc" | "deterministic"
+                    );
                     after_inline_comma = false;
                     after_comma = false;
                     if rule.mode == RuleMode::MyPrefix {

@@ -899,7 +899,7 @@ impl<'a> ProseEmitter<'a> {
             }
         }
 
-        self.emit_top_level_body(&md.body, md.is_total, &mut known);
+        self.emit_top_level_body(&md.body, md.is_total, false, &mut known);
 
         self.in_method = prev_in_method;
         self.untyped_params = prev_untyped;
@@ -923,6 +923,10 @@ impl<'a> ProseEmitter<'a> {
         // because `To start.` maps to `main`. Emit classic `define start ...:` instead.
         if f.is_private {
             self.out.push_str(e.private);
+            self.out.push(' ');
+        }
+        if f.is_ghost {
+            self.out.push_str(e.ghost);
             self.out.push(' ');
         }
         if f.name.eq_ignore_ascii_case("start") {
@@ -968,6 +972,12 @@ impl<'a> ProseEmitter<'a> {
             if f.is_total {
                 self.emit_indent(1);
                 self.out.push_str(e.it_always_finishes);
+                self.out.push_str(self.period());
+                self.out.push('\n');
+            }
+            if f.is_nogc {
+                self.emit_indent(1);
+                self.out.push_str(e.without_gc);
                 self.out.push_str(self.period());
                 self.out.push('\n');
             }
@@ -1018,7 +1028,7 @@ impl<'a> ProseEmitter<'a> {
             self.out.push_str(&self.fmt_type(rt));
         }
 
-        self.emit_top_level_body(&f.body, f.is_total, &mut known);
+        self.emit_top_level_body(&f.body, f.is_total, f.is_nogc, &mut known);
 
         self.in_method = prev_in_method;
         self.untyped_params = prev_untyped;
@@ -1075,10 +1085,10 @@ impl<'a> ProseEmitter<'a> {
         }
     }
 
-    fn emit_top_level_body(&mut self, body: &[Stmt], is_total: bool, known: &mut HashSet<String>) {
+    fn emit_top_level_body(&mut self, body: &[Stmt], is_total: bool, is_nogc: bool, known: &mut HashSet<String>) {
         let e = self.e();
         let per = self.period();
-        if !is_total && body.len() == 1 && is_simple_inline_stmt(&body[0]) {
+        if !is_total && !is_nogc && body.len() == 1 && is_simple_inline_stmt(&body[0]) {
             if let Some(inline) = self.try_format_inline_stmt(&body[0], known) {
                 if inline.len() <= 72 && !inline.contains('\n') {
                     self.out.push_str(self.comma());
@@ -1094,6 +1104,11 @@ impl<'a> ProseEmitter<'a> {
         self.out.push('\n');
         if is_total {
             self.out.push_str(e.it_always_finishes);
+            self.out.push_str(per);
+            self.out.push('\n');
+        }
+        if is_nogc {
+            self.out.push_str(e.without_gc);
             self.out.push_str(per);
             self.out.push('\n');
         }
@@ -1430,6 +1445,51 @@ impl<'a> ProseEmitter<'a> {
                 self.out.push_str(e.decreasing);
                 self.out.push(' ');
                 self.out.push_str(&expr_str);
+                self.out.push_str(per);
+                self.out.push('\n');
+            }
+            StmtNode::Assert(cond) => {
+                let cond_str = self.fmt_expr(cond, Prec::Lowest, ExprCtx::condition());
+                self.emit_indent(indent);
+                self.out.push_str(e.assert_that);
+                self.out.push(' ');
+                self.out.push_str(&cond_str);
+                self.out.push_str(per);
+                self.out.push('\n');
+            }
+            StmtNode::GhostSet(name, expr, ta) => {
+                let expr_str = self.fmt_expr(expr, Prec::Lowest, ExprCtx::normal());
+                self.emit_indent(indent);
+                self.out.push_str(e.ghost);
+                self.out.push(' ');
+                self.out.push_str(e.let_low);
+                self.out.push(' ');
+                self.out.push_str(name);
+                if let Some(t) = ta {
+                    self.out.push(' ');
+                    self.out.push_str(e.r#as);
+                    self.out.push(' ');
+                    self.out.push_str(&self.fmt_type(t));
+                }
+                self.out.push(' ');
+                self.out.push_str(e.be);
+                self.out.push(' ');
+                self.out.push_str(&expr_str);
+                self.out.push_str(per);
+                self.out.push('\n');
+            }
+            StmtNode::UseLemma(name, args) => {
+                self.emit_indent(indent);
+                self.out.push_str(e.by_lemma);
+                self.out.push(' ');
+                self.out.push_str(name);
+                self.out.push('(');
+                let rendered: Vec<String> = args
+                    .iter()
+                    .map(|a| self.fmt_expr(a, Prec::Lowest, ExprCtx::normal().call_arg()))
+                    .collect();
+                self.out.push_str(&rendered.join(&format!(" {} ", e.and)));
+                self.out.push(')');
                 self.out.push_str(per);
                 self.out.push('\n');
             }
@@ -2125,6 +2185,36 @@ impl<'a> ProseEmitter<'a> {
             }
             ExprNode::Hole(Some(hint)) => (format!("todo(\"{}\")", escape_string(hint)), Prec::Atom),
             ExprNode::Hole(None) => ("?".to_string(), Prec::Atom),
+            ExprNode::ForAll { var, domain, body } => {
+                let b = self.fmt_expr(body, Prec::Lowest, ExprCtx::condition());
+                let s = match domain {
+                    crate::ast::QuantDomain::Range(lo, hi) => {
+                        let l = self.fmt_expr(lo, Prec::Lowest, ExprCtx::normal());
+                        let h = self.fmt_expr(hi, Prec::Lowest, ExprCtx::normal());
+                        format!("{} {} {} {}..{} {} {}", e.for_every, var, e.r#in, l, h, e.satisfies, b)
+                    }
+                    crate::ast::QuantDomain::List(xs) => {
+                        let x = self.fmt_expr(xs, Prec::Lowest, ExprCtx::normal());
+                        format!("{} {} {} {} {} {}", e.for_every, var, e.r#in, x, e.satisfies, b)
+                    }
+                };
+                (s, Prec::Lowest)
+            }
+            ExprNode::Exists { var, domain, body } => {
+                let b = self.fmt_expr(body, Prec::Lowest, ExprCtx::condition());
+                let s = match domain {
+                    crate::ast::QuantDomain::Range(lo, hi) => {
+                        let l = self.fmt_expr(lo, Prec::Lowest, ExprCtx::normal());
+                        let h = self.fmt_expr(hi, Prec::Lowest, ExprCtx::normal());
+                        format!("{} {} {} {}..{} {} {}", e.there_exists, var, e.r#in, l, h, e.satisfies, b)
+                    }
+                    crate::ast::QuantDomain::List(xs) => {
+                        let x = self.fmt_expr(xs, Prec::Lowest, ExprCtx::normal());
+                        format!("{} {} {} {} {} {}", e.there_exists, var, e.r#in, x, e.satisfies, b)
+                    }
+                };
+                (s, Prec::Lowest)
+            }
             ExprNode::StructCreate(name, fields) => {
                 if fields.is_empty() {
                     return (format!("{} {}", e.a_new, name), Prec::Atom);
