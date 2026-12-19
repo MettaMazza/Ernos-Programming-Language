@@ -365,6 +365,11 @@ define i18n_match_utf8_special with line and i and n:
                 set ok2 to append_list(res and 59)
                 set ok3 to append_list(res and 3)
                 return res
+            if b3 == 159: # '？'
+                set ok1 to append_list(res and 2)
+                set ok2 to append_list(res and 63)
+                set ok3 to append_list(res and 3)
+                return res
             if b3 == 187: # '［'
                 set ok1 to append_list(res and 2)
                 set ok2 to append_list(res and 91)
@@ -1023,7 +1028,7 @@ define i18n_rewrite_chunks with chunk_kinds and chunk_texts and bucket_map and b
                                         else:
                                             set ok to append_list(parts and rep)
                                         set was_stmt to at_stmt_start
-                                        if rep equals "private":
+                                        if rep equals "private" || rep equals "trusted" || rep equals "total":
                                             set at_stmt_start to 1
                                         else:
                                             set at_stmt_start to 0
@@ -1047,7 +1052,7 @@ define i18n_rewrite_chunks with chunk_kinds and chunk_texts and bucket_map and b
                                             else:
                                                 set just_saw_let_var to 0
                                         set in_type_pos to 0
-                                        if rep equals "returning" || rep equals "as":
+                                        if rep equals "returning" || rep equals "as" || (in_sig_header == 1 && (rep equals "of" || rep equals "and")):
                                             set in_type_pos to 1
                                         if was_stmt == 1 && i18n_is_sig_header(rep) == 1:
                                             set in_sig_header to 1

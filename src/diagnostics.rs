@@ -77,6 +77,15 @@ impl ErrorCode {
     pub const SHADOWED_VARIABLE: &'static str = "W0042";
     pub const IMPLICIT_COERCION: &'static str = "W0043";
     pub const DEPRECATED: &'static str = "W0044";
+
+    // Verification, contracts, totality, and typed holes (E0050-E0059)
+    pub const TYPED_HOLE: &'static str = "E0050";
+    pub const CONTRACT_PRECONDITION: &'static str = "E0051";
+    pub const CONTRACT_POSTCONDITION: &'static str = "E0052";
+    pub const CONTRACT_INVARIANT: &'static str = "E0053";
+    pub const UNPROVEN_OBLIGATION: &'static str = "E0054";
+    pub const TERMINATION_ERROR: &'static str = "E0055";
+    pub const TOTALITY_VIOLATION: &'static str = "E0056";
 }
 
 // ──────────────────────────────────────────────
@@ -348,6 +357,120 @@ impl SourceCache {
             .and_then(|lines| lines.get(line.saturating_sub(1)))
             .map(|s| s.as_str())
     }
+}
+
+pub fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+pub struct JsonDiagItem {
+    pub severity: &'static str,
+    pub code: String,
+    pub phase: &'static str,
+    pub message: String,
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+    pub hint: Option<String>,
+    pub fn_name: Option<String>,
+    pub obligation: Option<String>,
+}
+
+/// Emit structured JSON diagnostics + typed holes + verification metrics for AI agents / IDEs.
+pub fn render_json_diagnostics(
+    file: &str,
+    ok: bool,
+    items: &[JsonDiagItem],
+    holes: &[crate::type_check::HoleInfo],
+    verify: Option<&crate::verifier::VerificationResult>,
+) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str("  \"schema_version\": 1,\n");
+    out.push_str(&format!("  \"file\": \"{}\",\n", json_escape(file)));
+    out.push_str(&format!("  \"ok\": {},\n", if ok { "true" } else { "false" }));
+
+    out.push_str("  \"diagnostics\": [");
+    for (i, d) in items.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str("\n    {");
+        out.push_str(&format!("\"severity\":\"{}\",", d.severity));
+        out.push_str(&format!("\"code\":\"{}\",", json_escape(&d.code)));
+        out.push_str(&format!("\"phase\":\"{}\",", d.phase));
+        out.push_str(&format!("\"message\":\"{}\",", json_escape(&d.message)));
+        out.push_str(&format!("\"file\":\"{}\",", json_escape(&d.file)));
+        out.push_str(&format!("\"line\":{},\"col\":{}", d.line, d.col));
+        if let Some(ref h) = d.hint {
+            out.push_str(&format!(",\"hint\":\"{}\"", json_escape(h)));
+        }
+        if let Some(ref f) = d.fn_name {
+            out.push_str(&format!(",\"function\":\"{}\"", json_escape(f)));
+        }
+        if let Some(ref ob) = d.obligation {
+            out.push_str(&format!(",\"obligation\":\"{}\"", json_escape(ob)));
+        }
+        out.push('}');
+    }
+    if !items.is_empty() { out.push_str("\n  "); }
+    out.push_str("],\n");
+
+    out.push_str("  \"holes\": [");
+    for (i, h) in holes.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str("\n    {");
+        out.push_str(&format!("\"function\":\"{}\",", json_escape(&h.fn_name)));
+        out.push_str(&format!("\"line\":{},\"col\":{},", h.span.line, h.span.col));
+        if let Some(ref hint) = h.hint {
+            out.push_str(&format!("\"hint\":\"{}\",", json_escape(hint)));
+        } else {
+            out.push_str("\"hint\":null,");
+        }
+        out.push_str(&format!("\"expected_type\":\"{}\",", json_escape(&h.expected_type)));
+        out.push_str("\"locals\":{");
+        let mut sorted_locals = h.locals.clone();
+        sorted_locals.sort_by(|a, b| a.0.cmp(&b.0));
+        for (j, (name, ty)) in sorted_locals.iter().enumerate() {
+            if j > 0 { out.push(','); }
+            out.push_str(&format!("\"{}\":\"{}\"", json_escape(name), json_escape(ty)));
+        }
+        out.push_str("},\"contracts\":[");
+        for (j, c) in h.contracts.iter().enumerate() {
+            if j > 0 { out.push(','); }
+            out.push_str(&format!("\"{}\"", json_escape(c)));
+        }
+        out.push_str("]}");
+    }
+    if !holes.is_empty() { out.push_str("\n  "); }
+    out.push_str("],\n");
+
+    if let Some(v) = verify {
+        out.push_str("  \"verification\": {\n");
+        out.push_str(&format!("    \"functions_verified\": {},\n", v.functions_verified));
+        out.push_str(&format!("    \"cache_hits\": {},\n", v.cache_hits));
+        out.push_str(&format!("    \"obligations_proven\": {},\n", v.obligations_proven));
+        out.push_str(&format!("    \"obligations_runtime_checked\": {},\n", v.obligations_runtime_checked));
+        out.push_str(&format!("    \"bounds_checks_elided\": {},\n", v.proven_bounds_spans.len()));
+        out.push_str(&format!("    \"div_checks_elided\": {},\n", v.proven_div_spans.len()));
+        out.push_str(&format!("    \"contracts_elided\": {}\n", v.proven_contract_spans.len()));
+        out.push_str("  }\n");
+    } else {
+        out.push_str("  \"verification\": null\n");
+    }
+    out.push_str("}\n");
+    out
 }
 
 #[cfg(test)]

@@ -435,6 +435,27 @@ fn unify(subst: &mut Substitution, t1: &MonoType, t2: &MonoType, span: Span) -> 
 // Type checker
 // ──────────────────────────────────────────────
 
+/// Structured goal metadata for a typed hole (`?`, `todo`, `to be decided`),
+/// inspired by Rattle/AnTT agent-friendly hole diagnostics.
+#[derive(Debug, Clone)]
+pub struct HoleInfo {
+    pub span: Span,
+    pub hint: Option<String>,
+    pub fn_name: String,
+    pub expected_type: String,
+    pub locals: Vec<(String, String)>,
+    pub contracts: Vec<String>,
+}
+
+struct PendingHole {
+    span: Span,
+    hint: Option<String>,
+    fn_name: String,
+    expected_var: MonoType,
+    locals: Vec<(String, MonoType)>,
+    contracts: Vec<String>,
+}
+
 pub struct TypeChecker {
     subst: Substitution,
     next_var: TypeVarId,
@@ -464,6 +485,14 @@ pub struct TypeChecker {
     pub errors: Vec<TypeError>,
     /// Collected warnings
     pub warnings: Vec<TypeError>,
+    /// Resolved typed holes (`?`, `todo`, `to be decided`) with inferred goal types
+    pub holes: Vec<HoleInfo>,
+    /// Holes recorded while checking the current function/method before substitution finishes
+    pending_holes: Vec<PendingHole>,
+    /// Name of the function or method currently being checked
+    current_fn_name: String,
+    /// Human-readable summary of active contracts in the current function/method
+    current_fn_contracts: Vec<String>,
     /// Variables bound to closures (for call resolution)
     closure_names: std::collections::HashSet<String>,
     /// Declared return type of the function/method currently being checked.
@@ -490,6 +519,10 @@ impl TypeChecker {
             trait_impls: std::collections::HashSet::new(),
             errors: Vec::new(),
             warnings: Vec::new(),
+            holes: Vec::new(),
+            pending_holes: Vec::new(),
+            current_fn_name: String::new(),
+            current_fn_contracts: Vec::new(),
             closure_names: std::collections::HashSet::new(),
             current_return_type: None,
         }
@@ -1322,9 +1355,91 @@ impl TypeChecker {
         }
     }
 
+    fn collect_contract_summaries(stmts: &[Stmt]) -> Vec<String> {
+        let mut out = Vec::new();
+        for s in stmts {
+            match &s.node {
+                StmtNode::Requires(e) => out.push(format!("requires {}", Self::brief_expr(e))),
+                StmtNode::Ensures(e) => out.push(format!("ensures {}", Self::brief_expr(e))),
+                StmtNode::Invariant(e) => out.push(format!("invariant {}", Self::brief_expr(e))),
+                StmtNode::Decreases(e) => out.push(format!("decreases {}", Self::brief_expr(e))),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn brief_expr(expr: &Expr) -> String {
+        match &expr.node {
+            ExprNode::Integer(n) => n.to_string(),
+            ExprNode::FloatLiteral(f) => format!("{}", f),
+            ExprNode::BoolLiteral(b) => b.to_string(),
+            ExprNode::StringLiteral(s) => format!("{:?}", s),
+            ExprNode::Identifier(n) => n.clone(),
+            ExprNode::Binary(l, op, r) => {
+                let s = match op { Op::Add => "+", Op::Sub => "-", Op::Mul => "*", Op::Div => "/", Op::Mod => "%" };
+                format!("({} {} {})", Self::brief_expr(l), s, Self::brief_expr(r))
+            }
+            ExprNode::Comparison(l, op, r) => {
+                let s = match op {
+                    CompOp::LessThan => "<",
+                    CompOp::GreaterThan => ">",
+                    CompOp::LessEqual => "<=",
+                    CompOp::GreaterEqual => ">=",
+                    CompOp::Equals => "==",
+                    CompOp::NotEquals => "!=",
+                };
+                format!("{} {} {}", Self::brief_expr(l), s, Self::brief_expr(r))
+            }
+            ExprNode::Logical(l, op, r) => {
+                let s = match op { LogicalOp::And => "and", LogicalOp::Or => "or" };
+                format!("({} {} {})", Self::brief_expr(l), s, Self::brief_expr(r))
+            }
+            ExprNode::Call(f, args) => {
+                let a: Vec<String> = args.iter().map(Self::brief_expr).collect();
+                format!("{}({})", f, a.join(", "))
+            }
+            ExprNode::FieldAccess(o, f) => format!("{}.{}", Self::brief_expr(o), f),
+            ExprNode::Old(inner) => format!("old({})", Self::brief_expr(inner)),
+            ExprNode::UnaryNot(inner) => format!("not {}", Self::brief_expr(inner)),
+            ExprNode::UnaryNeg(inner) => format!("-{}", Self::brief_expr(inner)),
+            ExprNode::Hole(Some(h)) => format!("todo({:?})", h),
+            ExprNode::Hole(None) => "?".to_string(),
+            _ => "<expr>".to_string(),
+        }
+    }
+
+    fn flush_pending_holes(&mut self) {
+        let pending = std::mem::take(&mut self.pending_holes);
+        for ph in pending {
+            let resolved = self.subst.apply(&ph.expected_var);
+            let expected_str = match resolved {
+                MonoType::Var(_) => "Any (unconstrained)".to_string(),
+                other => other.display_name(),
+            };
+            let mut locals_resolved: Vec<(String, String)> = ph
+                .locals
+                .into_iter()
+                .filter(|(k, _)| !k.starts_with("_ep_"))
+                .map(|(k, t)| (k, self.subst.apply(&t).display_name()))
+                .collect();
+            locals_resolved.sort_by(|a, b| a.0.cmp(&b.0));
+            self.holes.push(HoleInfo {
+                span: ph.span,
+                hint: ph.hint,
+                fn_name: ph.fn_name,
+                expected_type: expected_str,
+                locals: locals_resolved,
+                contracts: ph.contracts,
+            });
+        }
+    }
+
     fn check_function(&mut self, func: &Function) {
         self.push_scope();
         let saved_tps = std::mem::replace(&mut self.active_type_params, func.type_params.clone());
+        let saved_fn_name = std::mem::replace(&mut self.current_fn_name, func.name.clone());
+        let saved_contracts = std::mem::replace(&mut self.current_fn_contracts, Self::collect_contract_summaries(&func.body));
 
         // Bind parameters
         if let Some((param_types, _)) = self.func_types.get(&func.name).cloned() {
@@ -1344,13 +1459,18 @@ impl TypeChecker {
             self.check_stmt(stmt);
         }
 
+        self.flush_pending_holes();
         self.current_return_type = saved_ret;
+        self.current_fn_name = saved_fn_name;
+        self.current_fn_contracts = saved_contracts;
         self.active_type_params = saved_tps;
         self.pop_scope();
     }
 
     fn check_method(&mut self, md: &MethodDef) {
         self.push_scope();
+        let saved_fn_name = std::mem::replace(&mut self.current_fn_name, format!("{}.{}", md.struct_name, md.name));
+        let saved_contracts = std::mem::replace(&mut self.current_fn_contracts, Self::collect_contract_summaries(&md.body));
 
         // Bind `self` parameter
         // Type self correctly based on whether the target is an enum or struct
@@ -1376,7 +1496,10 @@ impl TypeChecker {
             self.check_stmt(stmt);
         }
 
+        self.flush_pending_holes();
         self.current_return_type = saved_ret;
+        self.current_fn_name = saved_fn_name;
+        self.current_fn_contracts = saved_contracts;
         self.pop_scope();
     }
 
@@ -1705,6 +1828,58 @@ impl TypeChecker {
             }
             StmtNode::MatchGuard(cond) => {
                 let _t = self.check_expr(cond);
+            }
+            StmtNode::Requires(cond) | StmtNode::Invariant(cond) => {
+                let cond_type = self.check_expr(cond);
+                let is_bool_like = matches!(
+                    self.subst.apply(&cond_type),
+                    MonoType::Int | MonoType::Bool | MonoType::Var(_) | MonoType::Any
+                );
+                if !is_bool_like {
+                    self.error(
+                        format!(
+                            "Contract condition must be Bool or Int, found {}",
+                            self.subst.apply(&cond_type).display_name()
+                        ),
+                        cond.span,
+                    );
+                }
+            }
+            StmtNode::Ensures(cond) => {
+                self.push_scope();
+                let ret_ty = self
+                    .current_return_type
+                    .clone()
+                    .unwrap_or_else(|| self.fresh_var());
+                self.define("result".to_string(), ret_ty);
+                let cond_type = self.check_expr(cond);
+                let is_bool_like = matches!(
+                    self.subst.apply(&cond_type),
+                    MonoType::Int | MonoType::Bool | MonoType::Var(_) | MonoType::Any
+                );
+                if !is_bool_like {
+                    self.error(
+                        format!(
+                            "Postcondition must be Bool or Int, found {}",
+                            self.subst.apply(&cond_type).display_name()
+                        ),
+                        cond.span,
+                    );
+                }
+                self.pop_scope();
+            }
+            StmtNode::Decreases(expr) => {
+                let t = self.check_expr(expr);
+                let applied = self.subst.apply(&t);
+                if !matches!(applied, MonoType::Int | MonoType::Var(_) | MonoType::Any) {
+                    self.error(
+                        format!(
+                            "Termination measure (`decreases`) must be Int, found {}",
+                            applied.display_name()
+                        ),
+                        expr.span,
+                    );
+                }
             }
         }
     }
@@ -2296,6 +2471,30 @@ impl TypeChecker {
                     Box::new(self.subst.apply(&val_var)),
                 )
             }
+            ExprNode::Old(inner) => self.check_expr(inner),
+            ExprNode::Hole(hint) => {
+                let expected_var = self.fresh_var();
+                let mut locals_map: HashMap<String, MonoType> = HashMap::new();
+                for scope in &self.env {
+                    for (k, v) in scope {
+                        locals_map.insert(k.clone(), v.clone());
+                    }
+                }
+                let locals: Vec<(String, MonoType)> = locals_map.into_iter().collect();
+                self.pending_holes.push(PendingHole {
+                    span: expr.span,
+                    hint: hint.clone(),
+                    fn_name: if self.current_fn_name.is_empty() {
+                        "<top-level>".to_string()
+                    } else {
+                        self.current_fn_name.clone()
+                    },
+                    expected_var: expected_var.clone(),
+                    locals,
+                    contracts: self.current_fn_contracts.clone(),
+                });
+                expected_var
+            }
         }
     }
 
@@ -2315,6 +2514,13 @@ impl TypeChecker {
         let mut checker = TypeChecker::new();
         checker.check_program(program);
         (checker.errors, checker.warnings)
+    }
+
+    /// Run type checking, returning errors, warnings, and resolved typed holes (`?`)
+    pub fn check_full_with_holes(program: &Program) -> (Vec<TypeError>, Vec<TypeError>, Vec<HoleInfo>) {
+        let mut checker = TypeChecker::new();
+        checker.check_program(program);
+        (checker.errors, checker.warnings, checker.holes)
     }
 }
 

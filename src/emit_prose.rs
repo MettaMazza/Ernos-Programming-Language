@@ -577,6 +577,10 @@ impl<'a> ProseEmitter<'a> {
 
     fn emit_external(&mut self, ext: &ExternalFunction) {
         let e = self.e();
+        if ext.is_trusted {
+            self.out.push_str(e.trusted);
+            self.out.push(' ');
+        }
         self.out.push_str(e.external_define);
         self.out.push(' ');
         self.out.push_str(&ext.name);
@@ -619,7 +623,16 @@ impl<'a> ProseEmitter<'a> {
                 self.out.push_str(&self.fmt_type(rt));
             }
         }
-        self.out.push('\n');
+        if !ext.contracts.is_empty() {
+            self.out.push_str(":\n");
+            let mut known = HashSet::new();
+            for (pname, _, _) in &ext.params {
+                known.insert(pname.clone());
+            }
+            self.emit_stmts(&ext.contracts, 1, &mut known);
+        } else {
+            self.out.push('\n');
+        }
     }
 
     fn emit_struct_def(&mut self, sd: &StructDef) {
@@ -886,7 +899,7 @@ impl<'a> ProseEmitter<'a> {
             }
         }
 
-        self.emit_top_level_body(&md.body, &mut known);
+        self.emit_top_level_body(&md.body, md.is_total, &mut known);
 
         self.in_method = prev_in_method;
         self.untyped_params = prev_untyped;
@@ -952,6 +965,12 @@ impl<'a> ProseEmitter<'a> {
                 self.out.push_str(&self.fmt_type(rt));
             }
             self.out.push_str(":\n");
+            if f.is_total {
+                self.emit_indent(1);
+                self.out.push_str(e.it_always_finishes);
+                self.out.push_str(self.period());
+                self.out.push('\n');
+            }
             self.emit_stmts(&f.body, 1, &mut known);
             self.in_method = prev_in_method;
             self.untyped_params = prev_untyped;
@@ -999,7 +1018,7 @@ impl<'a> ProseEmitter<'a> {
             self.out.push_str(&self.fmt_type(rt));
         }
 
-        self.emit_top_level_body(&f.body, &mut known);
+        self.emit_top_level_body(&f.body, f.is_total, &mut known);
 
         self.in_method = prev_in_method;
         self.untyped_params = prev_untyped;
@@ -1056,10 +1075,10 @@ impl<'a> ProseEmitter<'a> {
         }
     }
 
-    fn emit_top_level_body(&mut self, body: &[Stmt], known: &mut HashSet<String>) {
+    fn emit_top_level_body(&mut self, body: &[Stmt], is_total: bool, known: &mut HashSet<String>) {
         let e = self.e();
         let per = self.period();
-        if body.len() == 1 && is_simple_inline_stmt(&body[0]) {
+        if !is_total && body.len() == 1 && is_simple_inline_stmt(&body[0]) {
             if let Some(inline) = self.try_format_inline_stmt(&body[0], known) {
                 if inline.len() <= 72 && !inline.contains('\n') {
                     self.out.push_str(self.comma());
@@ -1073,6 +1092,11 @@ impl<'a> ProseEmitter<'a> {
 
         self.out.push_str(per);
         self.out.push('\n');
+        if is_total {
+            self.out.push_str(e.it_always_finishes);
+            self.out.push_str(per);
+            self.out.push('\n');
+        }
         self.emit_stmts(body, 0, known);
         self.out.push_str(e.done);
         self.out.push_str(per);
@@ -1373,6 +1397,42 @@ impl<'a> ProseEmitter<'a> {
                 self.emit_expr_stmt(expr, indent);
             }
             StmtNode::MatchGuard(_) => {}
+            StmtNode::Requires(cond) => {
+                let cond_str = self.fmt_expr(cond, Prec::Lowest, ExprCtx::condition());
+                self.emit_indent(indent);
+                self.out.push_str(e.it_requires);
+                self.out.push(' ');
+                self.out.push_str(&cond_str);
+                self.out.push_str(per);
+                self.out.push('\n');
+            }
+            StmtNode::Ensures(cond) => {
+                let cond_str = self.fmt_expr(cond, Prec::Lowest, ExprCtx::condition());
+                self.emit_indent(indent);
+                self.out.push_str(e.it_guarantees);
+                self.out.push(' ');
+                self.out.push_str(&cond_str);
+                self.out.push_str(per);
+                self.out.push('\n');
+            }
+            StmtNode::Invariant(cond) => {
+                let cond_str = self.fmt_expr(cond, Prec::Lowest, ExprCtx::condition());
+                self.emit_indent(indent);
+                self.out.push_str(e.maintaining);
+                self.out.push(' ');
+                self.out.push_str(&cond_str);
+                self.out.push_str(per);
+                self.out.push('\n');
+            }
+            StmtNode::Decreases(expr) => {
+                let expr_str = self.fmt_expr(expr, Prec::Lowest, ExprCtx::normal());
+                self.emit_indent(indent);
+                self.out.push_str(e.decreasing);
+                self.out.push(' ');
+                self.out.push_str(&expr_str);
+                self.out.push_str(per);
+                self.out.push('\n');
+            }
         }
     }
 
@@ -2059,6 +2119,12 @@ impl<'a> ProseEmitter<'a> {
                     .collect();
                 (format!("{{{}}}", parts.join(", ")), Prec::Atom)
             }
+            ExprNode::Old(inner) => {
+                let s = self.fmt_expr(inner, Prec::Lowest, ExprCtx::normal());
+                (format!("old({})", s), Prec::Atom)
+            }
+            ExprNode::Hole(Some(hint)) => (format!("todo(\"{}\")", escape_string(hint)), Prec::Atom),
+            ExprNode::Hole(None) => ("?".to_string(), Prec::Atom),
             ExprNode::StructCreate(name, fields) => {
                 if fields.is_empty() {
                     return (format!("{} {}", e.a_new, name), Prec::Atom);

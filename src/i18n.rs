@@ -251,6 +251,7 @@ fn map_localized_punct(c: char) -> Option<char> {
         '）' => Some(')'),
         '【' | '［' => Some('['),
         '】' | '］' => Some(']'),
+        '？' => Some('?'),
         _ => None,
     }
 }
@@ -1013,7 +1014,7 @@ fn rewrite_chunks_with_map(
                     }
 
                     let was_stmt_start = at_stmt_start;
-                    at_stmt_start = rep == "private";
+                    at_stmt_start = matches!(rep, "private" | "trusted" | "total");
                     after_inline_comma = false;
                     after_comma = false;
                     if rule.mode == RuleMode::MyPrefix {
@@ -1034,7 +1035,8 @@ fn rewrite_chunks_with_map(
                     } else {
                         just_saw_let_var = false;
                     }
-                    in_type_pos = matches!(rep, "returning" | "as");
+                    in_type_pos = matches!(rep, "returning" | "as")
+                        || (in_sig_header && matches!(rep, "of" | "and"));
                     if was_stmt_start && is_sig_header_replacement(rep) {
                         in_sig_header = true;
                     }

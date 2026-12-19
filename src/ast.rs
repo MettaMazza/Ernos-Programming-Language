@@ -2,7 +2,7 @@ use std::ops::Deref;
 
 pub use crate::token::Span;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Op {
     Add,
     Sub,
@@ -11,7 +11,7 @@ pub enum Op {
     Mod,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CompOp {
     LessThan,
     GreaterThan,
@@ -21,7 +21,7 @@ pub enum CompOp {
     NotEquals,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LogicalOp {
     And,
     Or,
@@ -82,6 +82,10 @@ pub enum ExprNode {
     Await(Box<Expr>),
     ListLiteral(Vec<Expr>),
     MapLiteral(Vec<(Expr, Expr)>),
+    /// Entry-state capture inside an `ensures` / `guarantees` postcondition: `old(expr)` / `the old expr`
+    Old(Box<Expr>),
+    /// Typed hole for agent/interactive development: `?`, `???`, `todo`, `todo("hint")`, `to be decided`
+    Hole(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +127,14 @@ pub enum StmtNode {
     Continue,
     ExprStmt(Expr),
     MatchGuard(Expr),
+    /// Function precondition: `requires <cond>` / `It requires <cond>.`
+    Requires(Expr),
+    /// Function postcondition: `ensures <cond>` / `It guarantees <cond>.`
+    Ensures(Expr),
+    /// Loop invariant: `invariant <cond>` / `Maintaining <cond>.`
+    Invariant(Expr),
+    /// Termination measure for loops or recursive functions: `decreases <expr>` / `Decreasing <expr>.`
+    Decreases(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -157,6 +169,7 @@ pub struct Function {
     pub body: Vec<Stmt>,
     pub is_async: bool,
     pub is_private: bool,
+    pub is_total: bool,
     pub doc_comment: Option<String>,
 }
 
@@ -165,6 +178,8 @@ pub struct ExternalFunction {
     pub name: String,
     pub params: Vec<(String, bool, Option<TypeAnnotation>)>, // (name, is_borrowed, optional_type)
     pub return_type: Option<TypeAnnotation>,
+    pub is_trusted: bool,
+    pub contracts: Vec<Stmt>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -174,6 +189,7 @@ pub struct MethodDef {
     pub params: Vec<(String, bool, Option<TypeAnnotation>)>,
     pub return_type: Option<TypeAnnotation>,
     pub body: Vec<Stmt>,
+    pub is_total: bool,
     pub doc_comment: Option<String>,
 }
 

@@ -299,7 +299,11 @@ fn emit_stmt(out: &mut String, stmt: &StmtNode, depth: usize) {
             emit_expr(out, &expr.node);
             out.push_str(";\n");
         }
-        StmtNode::MatchGuard(_) => {}
+        StmtNode::MatchGuard(_)
+        | StmtNode::Requires(_)
+        | StmtNode::Ensures(_)
+        | StmtNode::Invariant(_)
+        | StmtNode::Decreases(_) => {}
 
         StmtNode::FieldSet(obj, field, val) => {
             indent(out, depth);
@@ -559,6 +563,8 @@ fn emit_expr(out: &mut String, expr: &ExprNode) {
                 out.push_str("_ml; })");
             }
         }
+        ExprNode::Old(inner) => emit_expr(out, &inner.node),
+        ExprNode::Hole(_) => out.push_str("0 /* ? */"),
 
         ExprNode::Closure(params, _body) => {
             out.push_str(&format!("/* closure({}) */", params.join(", ")));

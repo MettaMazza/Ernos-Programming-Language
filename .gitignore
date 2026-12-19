@@ -1,5 +1,6 @@
 # === Build output ===
 /target
+.ernos_cache/
 
 # === Generated / compiled artifacts (by extension) ===
 *_compiled.c
@@ -113,8 +114,9 @@ tests/*
 # Bootstrap build output (keep the frozen C, not the binary)
 /epc-bootstrapped
 
-# Debug bundles under tests/ (the !tests/*/ negation would otherwise re-include them)
+# Debug bundles & verification caches under tests/ (the !tests/*/ negation would otherwise re-include them)
 tests/**/*.dSYM/
+**/.ernos_cache/
 /epc_stage1
 bakery_report.txt
 examples/bakery

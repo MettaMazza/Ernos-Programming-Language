@@ -6074,3 +6074,27 @@ long long ep_get_args(void) {
     }
     return list_ptr;
 }
+
+/* Runtime contract assertion failure handler (requires/ensures/invariant/decreases) */
+static void ep_contract_fail(const char* kind, const char* fn_name, const char* expr_text, long long line) {
+    fprintf(stderr, "Contract Error [%s] in '%s' (line %lld): %s failed\n",
+        kind ? kind : "contract",
+        fn_name ? fn_name : "<unknown>",
+        line,
+        expr_text ? expr_text : "<condition>");
+    exit(1);
+}
+
+/* Statically-proven-nonzero division/modulo helpers (skip zero-divisor branch, guard LLONG_MIN / -1) */
+#ifndef LLONG_MIN
+#define LLONG_MIN (-9223372036854775807LL - 1LL)
+#endif
+static inline long long ep_div_nonzero(long long a, long long b) {
+    if (a == LLONG_MIN && b == -1) return LLONG_MIN;
+    return a / b;
+}
+
+static inline long long ep_mod_nonzero(long long a, long long b) {
+    if (a == LLONG_MIN && b == -1) return 0;
+    return a % b;
+}

@@ -178,6 +178,13 @@ define ep_pe_fmt_expr with prof and expr and prec:
         return string_concat(get_list(expr and 1) and "")
     if t == 17: # CHANNEL
         return ep_pe_word(prof and "channel")
+    if t == 50: # OLD
+        return string_concat("old(" and string_concat(ep_pe_fmt_expr(prof and get_list(expr and 1) and 0) and ")"))
+    if t == 51: # HOLE
+        set htxt to string_concat(get_list(expr and 1) and "")
+        if string_length(htxt) > 0:
+            return string_concat("todo(\"" and string_concat(ep_pe_escape_str(htxt) and "\")"))
+        return "?"
     if t == 18: # RECEIVE
         return string_concat(ep_pe_word(prof and "receive_from") and string_concat(" " and ep_pe_fmt_expr(prof and get_list(expr and 1) and 5)))
     if t == 20: # BORROW
@@ -543,6 +550,18 @@ define ep_pe_emit_stmts with prof and stmts and indent and out and known:
                     else:
                         set ok2 to ep_pe_emit_stmts(prof and abody and indent + 2 and out and known)
                 set ai to ai + 1
+        if t == 46: # REQUIRES
+            set cstr to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set ok to append_list(out and string_concat(ind and string_concat(ep_pe_word(prof and "it_requires") and string_concat(" " and string_concat(cstr and string_concat(per and "\n"))))))
+        if t == 47: # ENSURES
+            set cstr to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set ok to append_list(out and string_concat(ind and string_concat(ep_pe_word(prof and "it_guarantees") and string_concat(" " and string_concat(cstr and string_concat(per and "\n"))))))
+        if t == 48: # INVARIANT
+            set cstr to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set ok to append_list(out and string_concat(ind and string_concat(ep_pe_word(prof and "maintaining") and string_concat(" " and string_concat(cstr and string_concat(per and "\n"))))))
+        if t == 49: # DECREASES
+            set cstr to ep_pe_fmt_expr(prof and get_list(stmt and 1) and 0)
+            set ok to append_list(out and string_concat(ind and string_concat(ep_pe_word(prof and "decreasing") and string_concat(" " and string_concat(cstr and string_concat(per and "\n"))))))
         set i to i + 1
     return 0
 
@@ -560,6 +579,10 @@ define ep_pe_emit_func with prof and func and out:
     set is_priv to 0
     if length_list(func) > 7:
         set is_priv to get_list(func and 7)
+    set is_tot to 0
+    if length_list(func) > 8:
+        set is_tot to get_list(func and 8)
+    set per to ep_pe_word(prof and "_period")
 
     set hdr to ""
     if is_priv == 1:
@@ -584,6 +607,8 @@ define ep_pe_emit_func with prof and func and out:
     if string_length(ret_t) > 0:
         set hdr to string_concat(hdr and string_concat(" " and string_concat(ep_pe_word(prof and "returning") and string_concat(" " and ep_pe_fmt_type(prof and ret_t)))))
     set ok to append_list(out and string_concat(hdr and ":\n"))
+    if is_tot == 1:
+        set ok_tot to append_list(out and string_concat("    " and string_concat(ep_pe_word(prof and "it_always_finishes") and string_concat(per and "\n"))))
 
     set known to create_map()
     set pi to 0
@@ -623,14 +648,22 @@ define ep_emit_prose_program with program and target_lang:
     set i to 0
     repeat while i < length_list(exts):
         set ex to get_list(exts and i)
-        set line to string_concat(ep_pe_word(prof and "external_define") and string_concat(" " and string_concat(get_list(ex and 1) and "")))
+        set line to ""
+        if length_list(ex) > 4 && get_list(ex and 4) == 1:
+            set line to string_concat(ep_pe_word(prof and "trusted") and " ")
+        set line to string_concat(line and string_concat(ep_pe_word(prof and "external_define") and string_concat(" " and string_concat(get_list(ex and 1) and ""))))
         set eparams to get_list(ex and 2)
         if length_list(eparams) > 0:
             set line to string_concat(line and string_concat(" " and string_concat(ep_pe_word(prof and "with") and string_concat(" " and ep_pe_fmt_params(prof and eparams)))))
         set ert to string_concat(get_list(ex and 3) and "")
         if string_length(ert) > 0:
             set line to string_concat(line and string_concat(" " and string_concat(ep_pe_word(prof and "returning") and string_concat(" " and ep_pe_fmt_type(prof and ert)))))
-        set ok to append_list(out and string_concat(line and "\n"))
+        if length_list(ex) > 5 && length_list(get_list(ex and 5)) > 0:
+            set ok to append_list(out and string_concat(line and ":\n"))
+            set ek to create_map()
+            set oke to ep_pe_emit_stmts(prof and get_list(ex and 5) and 1 and out and ek)
+        else:
+            set ok to append_list(out and string_concat(line and "\n"))
         set i to i + 1
     if length_list(exts) > 0:
         set ok to append_list(out and "\n")
@@ -766,6 +799,8 @@ define ep_emit_prose_program with program and target_lang:
         if string_length(mrt) > 0:
             set mhdr to string_concat(mhdr and string_concat(" " and string_concat(ep_pe_word(prof and "returning") and string_concat(" " and ep_pe_fmt_type(prof and mrt)))))
         set ok to append_list(out and string_concat(mhdr and ":\n"))
+        if length_list(md) > 6 && get_list(md and 6) == 1:
+            set okmt to append_list(out and string_concat("    " and string_concat(ep_pe_word(prof and "it_always_finishes") and string_concat(per and "\n"))))
         set mk to create_map()
         set okm to map_insert(mk and "self" and 1)
         set pi to 0

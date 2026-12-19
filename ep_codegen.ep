@@ -410,7 +410,127 @@ define create_codegen_state:
     set ok to append_list(state and (create_list() + 0)) # prim_param_flags (23): per-function list of per-param "declared Int/Float/Bool" flags
     set ok to append_list(state and (create_list() + 0)) # global_names (24): declared top-level constant names
     set ok to append_list(state and (create_list() + 0)) # global_types (25): inferred type code per global constant
+    set ok to append_list(state and "")                  # current_fn_name (26)
+    set ok to append_list(state and (create_list() + 0)) # current_fn_ensures (27)
+    set ok to append_list(state and (create_list() + 0)) # old_keys (28)
+    set ok to append_list(state and (create_list() + 0)) # old_vars (29)
+    set ok to append_list(state and 0)                   # contract_counter (30)
+    set ok to append_list(state and "")                  # ensures_ret_var (31)
     return state
+
+define cg_collect_old_exprs with expr and keys and exprs:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 50: # NODE_OLD
+        set inner to get_list(expr and 1)
+        set k to cv_fmt_expr(inner)
+        if contains_string_val(keys and k) == 0:
+            set ok1 to append_list(keys and k)
+            set ok2 to append_list(exprs and inner)
+        return 0
+    if t == 4 || t == 5 || t == 14:
+        set ok1 to cg_collect_old_exprs(get_list(expr and 1) and keys and exprs)
+        set ok2 to cg_collect_old_exprs(get_list(expr and 3) and keys and exprs)
+        return 0
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43:
+        return cg_collect_old_exprs(get_list(expr and 1) and keys and exprs)
+    if t == 6 || t == 26:
+        set args to get_list(expr and 2)
+        set ai to 0
+        repeat while ai < length_list(args):
+            set oka to cg_collect_old_exprs(get_list(args and ai) and keys and exprs)
+            set ai to ai + 1
+        return 0
+    return 0
+
+define cg_setup_fn_contracts with state and fn_name and body and var_keys and var_values:
+    set ok0 to set_list(state and 26 and string_concat(fn_name and ""))
+    set reqs to create_list()
+    set enss to create_list()
+    set n to length_list(body)
+    set i to 0
+    repeat while i < n:
+        set s to get_list(body and i)
+        set st to get_list(s and 0)
+        if st == 46: # REQUIRES
+            set okr to append_list(reqs and s)
+        if st == 47: # ENSURES
+            set oke to append_list(enss and s)
+        set i to i + 1
+    set ok1 to set_list(state and 27 and (enss + 0))
+    set okeys to create_list() + 0
+    set ovars to create_list() + 0
+    set ok2 to set_list(state and 28 and okeys)
+    set ok3 to set_list(state and 29 and ovars)
+    set ok4 to set_list(state and 31 and "")
+    if length_list(reqs) == 0 && length_list(enss) == 0:
+        return 0
+    set fn_esc to escape_string(fn_name)
+    set ri to 0
+    repeat while ri < length_list(reqs):
+        set rq to get_list(reqs and ri)
+        set rcond to get_list(rq and 1)
+        set rline to get_list(rq and 2)
+        set cond_c to gen_expr(state and rcond and var_keys and var_values)
+        set expr_esc to escape_string(cv_fmt_expr(rcond))
+        set cl to string_concat("    if (!(" and string_concat(cond_c and string_concat(")) ep_contract_fail(\"requires\", \"" and string_concat(fn_esc and string_concat("\", \"" and string_concat(expr_esc and string_concat("\", " and string_concat(cg_int_to_str(rline) and "LL);\n"))))))))
+        set oke to emit(state and cl)
+        set ri to ri + 1
+    # Snapshot old(...) expressions referenced in unproven ensures
+    set seen_old to create_list()
+    set old_exprs to create_list()
+    set ei to 0
+    repeat while ei < length_list(enss):
+        set en to get_list(enss and ei)
+        set is_pr to 0
+        if length_list(en) > 3 && get_list(en and 3) == 1:
+            set is_pr to 1
+        if is_pr == 0:
+            set okc to cg_collect_old_exprs(get_list(en and 1) and seen_old and old_exprs)
+        set ei to ei + 1
+    set oi to 0
+    repeat while oi < length_list(seen_old):
+        set cid to get_list(state and 30)
+        set okinc to set_list(state and 30 and cid + 1)
+        set ovar to string_concat("_ep_old_" and cg_int_to_str(cid))
+        set oval_c to gen_expr(state and get_list(old_exprs and oi) and var_keys and var_values)
+        set dl to string_concat("    long long " and string_concat(ovar and string_concat(" = " and string_concat(oval_c and ";\n"))))
+        set oke to emit(state and dl)
+        set okk to append_list(okeys and get_list(seen_old and oi))
+        set okv to append_list(ovars and ovar)
+        set oi to oi + 1
+    return 0
+
+define cg_emit_ensures with state and ret_var and var_keys and var_values:
+    set enss to get_list(state and 27)
+    if length_list(enss) == 0:
+        return 0
+    set prev_rv to get_list(state and 31)
+    set okset to set_list(state and 31 and string_concat(ret_var and ""))
+    set fn_esc to escape_string(get_list(state and 26))
+    set ei to 0
+    repeat while ei < length_list(enss):
+        set en to get_list(enss and ei)
+        set econd to get_list(en and 1)
+        set eline to get_list(en and 2)
+        if length_list(en) > 3 && get_list(en and 3) == 1:
+            set oke to emit(state and "    /* ensures proven statically */\n")
+        else:
+            set cond_c to gen_expr(state and econd and var_keys and var_values)
+            set expr_esc to escape_string(cv_fmt_expr(econd))
+            set cl to string_concat("    if (!(" and string_concat(cond_c and string_concat(")) ep_contract_fail(\"ensures\", \"" and string_concat(fn_esc and string_concat("\", \"" and string_concat(expr_esc and string_concat("\", " and string_concat(cg_int_to_str(eline) and "LL);\n"))))))))
+            set oke to emit(state and cl)
+        set ei to ei + 1
+    set okr to set_list(state and 31 and prev_rv)
+    return 0
+
+define cg_clear_fn_contracts with state:
+    set ok1 to set_list(state and 27 and (create_list() + 0))
+    set ok2 to set_list(state and 28 and (create_list() + 0))
+    set ok3 to set_list(state and 29 and (create_list() + 0))
+    set ok4 to set_list(state and 31 and "")
+    return 0
 
 # Count await expressions in a statement list / expression (each becomes a
 # state in the coroutine step machine, with a persisted awaited_fut_N slot).
@@ -1895,6 +2015,7 @@ define gen_function with state and func:
         set p_i to p_i + 1
         
     set ok to emit(state and "    ep_gc_maybe_collect();\n\n")
+    set okc to cg_setup_fn_contracts(state and get_list(func and 1) and body and var_types_keys and var_types_values)
     
     # Generate statements
     set body_len to length_list(body)
@@ -1931,6 +2052,7 @@ define gen_function with state and func:
     # roots are popped, which is both correct and simpler than escape analysis.
 
     set ok to emit(state and "    return ret_val;\n}\n\n")
+    set okcl to cg_clear_fn_contracts(state)
     return 0
 
 define gen_statement with state and stmt and var_keys and var_values:
@@ -1986,6 +2108,7 @@ define gen_statement with state and stmt and var_keys and var_values:
         set line to string_concat(line and expr_str)
         set line to string_concat(line and ";\n")
         set ok to emit(state and line)
+        set oke to cg_emit_ensures(state and "ret_val" and var_keys and var_values)
         
         # Ownership transfer: null out local variables being returned
         set expr_type to get_list(expr and 0)
@@ -2092,11 +2215,33 @@ define gen_statement with state and stmt and var_keys and var_values:
         set body to get_list(stmt and 2)
         
         set cond_str to gen_expr(state and cond and var_keys and var_values)
-        
-        set line to "    while ("
-        set line to string_concat(line and cond_str)
-        set line to string_concat(line and ") {\n")
-        set ok to emit(state and line)
+        set dec_node to 0
+        set di to 0
+        repeat while di < length_list(body):
+            set bs to get_list(body and di)
+            if get_list(bs and 0) == 49 && dec_node == 0:
+                set dec_node to bs
+            set di to di + 1
+        if dec_node != 0:
+            set did to get_list(state and 30)
+            set okinc to set_list(state and 30 and did + 1)
+            set dids to cg_int_to_str(did)
+            set dpre to string_concat("    long long _ep_dec_has_" and string_concat(dids and string_concat(" = 0, _ep_dec_prev_" and string_concat(dids and " = 0;\n"))))
+            set ok to emit(state and dpre)
+            set line to string_concat("    while (" and string_concat(cond_str and ") {\n"))
+            set ok to emit(state and line)
+            set dec_e to get_list(dec_node and 1)
+            set dec_ln to get_list(dec_node and 2)
+            set dec_c to gen_expr(state and dec_e and var_keys and var_values)
+            set fn_esc to escape_string(get_list(state and 26))
+            set dec_esc to escape_string(cv_fmt_expr(dec_e))
+            set dchk to string_concat("        { long long _ep_dec_cur_" and string_concat(dids and string_concat(" = (" and string_concat(dec_c and string_concat("); if (_ep_dec_cur_" and string_concat(dids and string_concat(" < 0) ep_contract_fail(\"decreases (>= 0)\", \"" and string_concat(fn_esc and string_concat("\", \"" and string_concat(dec_esc and string_concat("\", " and string_concat(cg_int_to_str(dec_ln) and string_concat("LL); if (_ep_dec_has_" and string_concat(dids and string_concat(" && _ep_dec_cur_" and string_concat(dids and string_concat(" >= _ep_dec_prev_" and string_concat(dids and string_concat(") ep_contract_fail(\"decreases (strictly decreasing)\", \"" and string_concat(fn_esc and string_concat("\", \"" and string_concat(dec_esc and string_concat("\", " and string_concat(cg_int_to_str(dec_ln) and string_concat("LL); _ep_dec_prev_" and string_concat(dids and string_concat(" = _ep_dec_cur_" and string_concat(dids and string_concat("; _ep_dec_has_" and string_concat(dids and " = 1; }\n"))))))))))))))))))))))))))))))
+            set ok to emit(state and dchk)
+        else:
+            set line to "    while ("
+            set line to string_concat(line and cond_str)
+            set line to string_concat(line and ") {\n")
+            set ok to emit(state and line)
         
         set b_len to length_list(body)
         set b_idx to 0
@@ -2388,6 +2533,22 @@ define gen_statement with state and stmt and var_keys and var_values:
     if type == 45: # NODE_MATCH_GUARD (handled inline by NODE_MATCH)
         return 0
 
+    if type == 46 || type == 47 || type == 49: # REQUIRES / ENSURES / DECREASES (handled at entry / return / loop)
+        return 0
+
+    if type == 48: # NODE_INVARIANT
+        if length_list(stmt) > 3 && get_list(stmt and 3) == 1:
+            set ok to emit(state and "    /* invariant proven statically */\n")
+            return 0
+        set icond to get_list(stmt and 1)
+        set iline to get_list(stmt and 2)
+        set cond_c to gen_expr(state and icond and var_keys and var_values)
+        set fn_esc to escape_string(get_list(state and 26))
+        set expr_esc to escape_string(cv_fmt_expr(icond))
+        set cl to string_concat("    if (!(" and string_concat(cond_c and string_concat(")) ep_contract_fail(\"invariant\", \"" and string_concat(fn_esc and string_concat("\", \"" and string_concat(expr_esc and string_concat("\", " and string_concat(cg_int_to_str(iline) and "LL);\n"))))))))
+        set ok to emit(state and cl)
+        return 0
+
     if type == 36: # NODE_EXPR_STMT
         set expr to get_list(stmt and 1)
         set expr_str to gen_expr(state and expr and var_keys and var_values)
@@ -2439,6 +2600,10 @@ define gen_expr with state and expr and var_keys and var_values:
         
     if type == 3: # NODE_IDENT
         set name to get_list(expr and 1)
+        if "result" equals string_concat(name and ""):
+            set erv to string_concat(get_list(state and 31) and "")
+            if string_length(erv) > 0:
+                return erv
         # Inside an async step body, params and locals live in the args struct.
         if get_list(state and 19) == 1:
             if contains_string_val(get_list(state and 21) and name) == 1:
@@ -2504,6 +2669,13 @@ define gen_expr with state and expr and var_keys and var_values:
             return fr2
 
         if op == 4:
+            if length_list(expr) > 4 && get_list(expr and 4) == 1:
+                set dres to "(/* nonzero proven statically */ ep_div_nonzero("
+                set dres to string_concat(dres and left_str)
+                set dres to string_concat(dres and ", ")
+                set dres to string_concat(dres and right_str)
+                set dres to string_concat(dres and "))")
+                return dres
             set dres to "ep_div("
             set dres to string_concat(dres and left_str)
             set dres to string_concat(dres and ", ")
@@ -2511,6 +2683,13 @@ define gen_expr with state and expr and var_keys and var_values:
             set dres to string_concat(dres and ")")
             return dres
         if op == 5:
+            if length_list(expr) > 4 && get_list(expr and 4) == 1:
+                set mres to "(/* nonzero proven statically */ ep_mod_nonzero("
+                set mres to string_concat(mres and left_str)
+                set mres to string_concat(mres and ", ")
+                set mres to string_concat(mres and right_str)
+                set mres to string_concat(mres and "))")
+                return mres
             set mres to "ep_mod("
             set mres to string_concat(mres and left_str)
             set mres to string_concat(mres and ", ")
@@ -2691,6 +2870,21 @@ define gen_expr with state and expr and var_keys and var_values:
     if type == 6: # NODE_CALL
         set name to get_list(expr and 1)
         set args to get_list(expr and 2)
+
+        # Static bounds-check elimination on proven in-bounds get_list / set_list
+        if length_list(expr) > 3 && get_list(expr and 3) == 1:
+            if "get_list" equals name && length_list(args) == 2:
+                set gl_l to gen_expr(state and get_list(args and 0) and var_keys and var_values)
+                set gl_i to gen_expr(state and get_list(args and 1) and var_keys and var_values)
+                return string_concat("(/* bounds proven statically */ ((EpList*)(" and string_concat(gl_l and string_concat("))->data[" and string_concat(gl_i and "])"))))
+            if "set_list" equals name && length_list(args) == 3:
+                set sl_l to gen_expr(state and get_list(args and 0) and var_keys and var_values)
+                set sl_i to gen_expr(state and get_list(args and 1) and var_keys and var_values)
+                set sl_v to gen_expr(state and get_list(args and 2) and var_keys and var_values)
+                set bid to get_list(state and 30)
+                set okinc to set_list(state and 30 and bid + 1)
+                set bids to cg_int_to_str(bid)
+                return string_concat("({ /* bounds proven statically */ long long _bp_l_" and string_concat(bids and string_concat(" = " and string_concat(sl_l and string_concat("; ep_gc_push_root(&_bp_l_" and string_concat(bids and string_concat("); long long _bp_i_" and string_concat(bids and string_concat(" = " and string_concat(sl_i and string_concat("; long long _bp_v_" and string_concat(bids and string_concat(" = " and string_concat(sl_v and string_concat("; ((EpList*)_bp_l_" and string_concat(bids and string_concat(")->data[_bp_i_" and string_concat(bids and string_concat("] = _bp_v_" and string_concat(bids and string_concat("; ep_gc_write_barrier((void*)_bp_l_" and string_concat(bids and string_concat(", _bp_v_" and string_concat(bids and string_concat("); ep_gc_pop_roots(1); _bp_v_" and string_concat(bids and "; })"))))))))))))))))))))))))))
 
         # F-string interpolation of a Float: ep_auto_to_string would print the
         # double's raw bits as an integer, so route to the float formatter
@@ -3393,6 +3587,21 @@ define gen_expr with state and expr and var_keys and var_values:
         set res to string_concat(res and mids)
         set res to string_concat(res and "; })")
         return res
+
+    if type == 50: # NODE_OLD
+        set inner to get_list(expr and 1)
+        set okey to cv_fmt_expr(inner)
+        set okeys to get_list(state and 28)
+        set ovars to get_list(state and 29)
+        set oi to 0
+        repeat while oi < length_list(okeys):
+            if okey equals get_list(okeys and oi):
+                return get_list(ovars and oi)
+            set oi to oi + 1
+        return gen_expr(state and inner and var_keys and var_values)
+
+    if type == 51: # NODE_HOLE
+        return "0LL"
             
     return ""
 
@@ -3549,7 +3758,7 @@ define clone_list with lst:
 
 define check_expr_reads with expr and var_keys and var_values and state_keys and state_values:
     set type to get_list(expr and 0)
-    if type == 1 || type == 2 || type == 17: # NODE_INT, NODE_STR, NODE_CHANNEL
+    if type == 1 || type == 2 || type == 17 || type == 51: # NODE_INT, NODE_STR, NODE_CHANNEL, NODE_HOLE
         return 1
         
     if type == 3: # NODE_IDENT
@@ -3598,7 +3807,7 @@ define check_expr_reads with expr and var_keys and var_values and state_keys and
             set idx to idx + 1
         return 1
         
-    if type == 18 || type == 22 || type == 32 || type == 33 || type == 43: # RECEIVE / FIELD_ACCESS / NOT / TRY / NEG
+    if type == 18 || type == 22 || type == 32 || type == 33 || type == 43 || type == 50: # RECEIVE / FIELD_ACCESS / NOT / TRY / NEG / OLD
         set inner to get_list(expr and 1)
         return check_expr_reads(inner and var_keys and var_values and state_keys and state_values)
 

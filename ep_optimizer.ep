@@ -68,7 +68,7 @@ define opt_fold_expr with expr:
             set okca to set_list(args and ai and opt_fold_expr(get_list(args and ai)))
             set ai to ai + 1
         return expr
-    if t == 18 || t == 21 || t == 32 || t == 33: # RECEIVE/AWAIT/NOT/TRY
+    if t == 18 || t == 21 || t == 32 || t == 33 || t == 50: # RECEIVE/AWAIT/NOT/TRY/OLD
         set ok1c to set_list(expr and 1 and opt_fold_expr(get_list(expr and 1)))
         return expr
     if t == 35: # LIST_LIT
@@ -89,7 +89,7 @@ define opt_fold_stmts with stmts:
         set t to get_list(stmt and 0)
         if t == 7: # SET
             set oks to set_list(stmt and 2 and opt_fold_expr(get_list(stmt and 2)))
-        if t == 8 || t == 9 || t == 36: # RETURN / DISPLAY / EXPR_STMT
+        if t == 8 || t == 9 || t == 36 || t == 46 || t == 47 || t == 48 || t == 49: # RETURN / DISPLAY / EXPR_STMT / CONTRACTS
             set okr to set_list(stmt and 1 and opt_fold_expr(get_list(stmt and 1)))
         if t == 10: # IF
             set okc to set_list(stmt and 1 and opt_fold_expr(get_list(stmt and 1)))

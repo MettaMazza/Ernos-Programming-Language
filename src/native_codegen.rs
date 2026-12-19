@@ -373,7 +373,11 @@ impl NativeCodegen {
             StmtNode::ExprStmt(expr) => {
                 self.gen_expr(expr, "x0", frame_size)?;
             }
-            StmtNode::MatchGuard(_) => {}
+            StmtNode::MatchGuard(_)
+            | StmtNode::Requires(_)
+            | StmtNode::Ensures(_)
+            | StmtNode::Invariant(_)
+            | StmtNode::Decreases(_) => {}
 
             StmtNode::Break => {
                 if let Some(ref lbl) = self.loop_break_label {
@@ -670,6 +674,14 @@ impl NativeCodegen {
                 if bits > 0xFFFFFFFFFFFF {
                     self.emit(&format!("    movk {}, #{}, lsl #48", dest, (bits >> 48) & 0xFFFF));
                 }
+            }
+
+            ExprNode::Old(inner) => {
+                self.gen_expr(inner, dest, frame_size)?;
+            }
+
+            ExprNode::Hole(_) => {
+                self.emit(&format!("    mov {}, #0", dest));
             }
 
             _ => {

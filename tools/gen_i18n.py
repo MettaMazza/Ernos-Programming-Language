@@ -32,6 +32,7 @@ EMIT_FIELDS = [
     "spawn", "send", "send_low", "to_chan", "channel", "receive_from",
     "borrow", "await", "try", "given",
     "define_trait", "define", "implement", "for_trait", "external_define",
+    "it_requires", "it_guarantees", "maintaining", "decreasing", "it_always_finishes", "trusted",
     "yes", "no", "not",
     "is", "equals", "is_not", "is_less_than", "is_greater_than", "is_at_most", "is_at_least",
     "and", "and_also", "or", "or_else",
@@ -330,7 +331,9 @@ def gen_tmlanguage(spec: dict) -> str:
     latin_ctrl = {
         "if", "else", "otherwise", "return", "give back", "repeat", "loop", "while",
         "for", "each", "every", "in", "range", "break", "stop", "continue", "skip",
-        "check", "when", "try", "async", "await", "spawn", "done", "unless", "until", "where"
+        "check", "when", "try", "async", "await", "spawn", "done", "unless", "until", "where",
+        "requires", "ensures", "guarantees", "invariant", "maintaining", "decreases", "decreasing",
+        "always finishes", "never crashes", "to be decided"
     }
     nonlatin_ctrl = set()
     latin_other = {
@@ -339,11 +342,12 @@ def gen_tmlanguage(spec: dict) -> str:
         "from", "external", "borrow", "is", "create", "on", "of", "given", "private",
         "increase", "decrease", "append", "remove", "write", "ask", "my", "me", "structure",
         "choice", "trait", "variant", "field", "as", "returning", "returns", "implement",
-        "has", "can be", "a new", "an empty list", "an empty map"
+        "has", "can be", "a new", "an empty list", "an empty map",
+        "total", "trusted", "old", "todo"
     }
     nonlatin_other = set()
 
-    ctrl_reps = {"If", "Otherwise if", "Otherwise", "Give back", "Repeat while", "Repeat", "For each", "Stop", "Skip", "Check", "When", "Done", "try", "await", "Spawn", "Async", "Async To", "async define"}
+    ctrl_reps = {"If", "Otherwise if", "Otherwise", "Give back", "Repeat while", "Repeat", "For each", "Stop", "Skip", "Check", "When", "Done", "try", "await", "Spawn", "Async", "Async To", "async define", "It requires", "It guarantees", "Maintaining", "Decreasing", "It always finishes", "trusted"}
     bool_reps = {"yes", "no", "channel"}
 
     for lang in spec["languages"]:

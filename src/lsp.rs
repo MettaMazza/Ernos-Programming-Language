@@ -512,6 +512,19 @@ fn get_keywords() -> Vec<(&'static str, &'static str)> {
         ("try", "Try expression for error handling"),
         ("from", "Source in receive: `receive from channel`"),
         ("range", "Range expression: `range(1 and 10)`"),
+        ("requires", "Function precondition contract: `requires x > 0` / `It requires x > 0.`"),
+        ("ensures", "Function postcondition contract: `ensures result >= 0`"),
+        ("guarantees", "Plain-prose postcondition contract: `It guarantees result >= 0.`"),
+        ("invariant", "Loop invariant contract: `invariant i >= 0`"),
+        ("maintaining", "Plain-prose loop invariant: `Maintaining i >= 0.`"),
+        ("decreases", "Termination measure for loops/recursion: `decreases n`"),
+        ("decreasing", "Plain-prose termination measure: `Decreasing n.`"),
+        ("total", "Mark a function as total (always terminates, never panics): `total define ...`"),
+        ("always finishes", "Plain-prose totality clause: `It always finishes.`"),
+        ("trusted", "Mark an FFI declaration as a trusted axiom: `trusted external define ...`"),
+        ("old", "Reference entry-state value inside `ensures`: `old(x)`"),
+        ("todo", "Typed hole placeholder inspected by type checker & LSP: `todo(\"hint\")`"),
+        ("to be decided", "Plain-prose typed hole placeholder"),
     ]
 }
 
@@ -667,8 +680,8 @@ fn publish_diagnostics(uri: &str, content: &str) {
         }
     };
 
-    // Phase 3: Type check
-    let (type_errors, type_warnings) = TypeChecker::check_full(&program);
+    // Phase 3: Type check + typed holes
+    let (type_errors, type_warnings, holes) = TypeChecker::check_full_with_holes(&program);
     for e in &type_errors {
         let line = if e.span.line > 0 { e.span.line - 1 } else { 0 };
         let col = if e.span.col > 0 { e.span.col - 1 } else { 0 };
@@ -686,6 +699,42 @@ fn publish_diagnostics(uri: &str, content: &str) {
         let line = if w.span.line > 0 { w.span.line - 1 } else { 0 };
         let col = if w.span.col > 0 { w.span.col - 1 } else { 0 };
         let msg = crate::i18n::localize_diagnostic(lang, &w.message);
+        diagnostics.push(make_diagnostic(line, col, line, col + 1, 2, &msg));
+    }
+
+    // Phase 4: Static contract, totality & termination verification (in-memory, no cache writes)
+    let mir_mod = crate::mir::MirModule::lower_program(&program);
+    let verifier = crate::verifier::ContractVerifier::new(&program, false, std::path::Path::new("."), false);
+    let verify_res = verifier.verify_program(&program, &mir_mod);
+    for ve in &verify_res.errors {
+        let line = if ve.span.line > 0 { ve.span.line - 1 } else { 0 };
+        let col = if ve.span.col > 0 { ve.span.col - 1 } else { 0 };
+        let msg = if let Some(ref hint) = ve.hint {
+            format!("[{}] {}\nhint: {}", ve.code, ve.message, hint)
+        } else {
+            format!("[{}] {}", ve.code, ve.message)
+        };
+        diagnostics.push(make_diagnostic(line, col, line, col + 1, 1, &msg));
+    }
+
+    // Phase 5: Typed hole goals (`?`, `todo`, `to be decided`)
+    for h in &holes {
+        let line = if h.span.line > 0 { h.span.line - 1 } else { 0 };
+        let col = if h.span.col > 0 { h.span.col - 1 } else { 0 };
+        let mut sorted = h.locals.clone();
+        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        let locals_s: Vec<String> = sorted.iter().map(|(k, v)| format!("{}: {}", k, v)).collect();
+        let label = match &h.hint {
+            Some(txt) => format!("Typed hole `{}` — expected {}", txt, h.expected_type),
+            None => format!("Typed hole `?` — expected {}", h.expected_type),
+        };
+        let mut msg = format!("[E0050] {}", label);
+        if !locals_s.is_empty() {
+            msg.push_str(&format!("\nlocals: {}", locals_s.join(", ")));
+        }
+        if !h.contracts.is_empty() {
+            msg.push_str(&format!("\ncontracts: {}", h.contracts.join("; ")));
+        }
         diagnostics.push(make_diagnostic(line, col, line, col + 1, 2, &msg));
     }
 

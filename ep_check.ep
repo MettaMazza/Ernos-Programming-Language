@@ -164,7 +164,7 @@ define check_expr with expr and errs and in_spawn_arg and bvars:
             set okea to check_expr(get_list(eargs and eai) and errs and 0 and bvars)
             set eai to eai + 1
         return 0
-    if t == 18 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43: # RECEIVE / AWAIT / FIELD_ACCESS / NOT / TRY / NEG
+    if t == 18 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50: # RECEIVE / AWAIT / FIELD_ACCESS / NOT / TRY / NEG / OLD
         return check_expr(get_list(expr and 1) and errs and 0 and bvars)
     return 0
 
@@ -596,7 +596,7 @@ define en_check_expr with expr and errs and vk and vo and vf and fk and fp and v
             set okmv to en_check_expr(get_list(pair and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
             set mi to mi + 1
         return 0
-    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43:
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50:
         return en_check_expr(get_list(expr and 1) and errs and vk and vo and vf and fk and fp and var_k and var_v and fn_rk and fn_rv and tp_map)
     return 0
 
@@ -959,3 +959,1291 @@ define check_program with program:
         display concat("Type Error: " and get_list(errs and ei))
         set ei to ei + 1
     return 0
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Modular Static Contract, Totality, Bounds-Check & Typed-Hole Verifier (epc)
+# Mirrors src/verifier.rs + TypeChecker::holes for full self-hosted parity.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+define cv_json_escape with s:
+    set raw to string_concat(s and "")
+    set n to string_length(raw)
+    set out to create_list()
+    set i to 0
+    repeat while i < n:
+        set c to get_character(raw and i)
+        if c == 34: # '"'
+            set ok1 to append_list(out and 92)
+            set ok2 to append_list(out and 34)
+        else:
+            if c == 92: # '\\'
+                set ok1 to append_list(out and 92)
+                set ok2 to append_list(out and 92)
+            else:
+                if c == 10:
+                    set ok1 to append_list(out and 92)
+                    set ok2 to append_list(out and 110)
+                else:
+                    if c == 13:
+                        set ok1 to append_list(out and 92)
+                        set ok2 to append_list(out and 114)
+                    else:
+                        if c == 9:
+                            set ok1 to append_list(out and 92)
+                            set ok2 to append_list(out and 116)
+                        else:
+                            set ok to append_list(out and c)
+        set i to i + 1
+    return string_from_list(out)
+
+define cv_fmt_expr with e:
+    if e == 0:
+        return "0"
+    set t to get_list(e and 0)
+    if t == 1: # INT
+        return int_to_string(get_list(e and 1))
+    if t == 2: # STR
+        return string_concat("\"" and string_concat(get_list(e and 1) and "\""))
+    if t == 3: # IDENT
+        return string_concat(get_list(e and 1) and "")
+    if t == 31: # BOOL
+        if get_list(e and 1) == 1:
+            return "true"
+        return "false"
+    if t == 42: # FLOAT
+        return string_concat(get_list(e and 1) and "")
+    if t == 43: # NEG
+        return string_concat("-" and cv_fmt_expr(get_list(e and 1)))
+    if t == 32: # NOT
+        return string_concat("not " and cv_fmt_expr(get_list(e and 1)))
+    if t == 50: # OLD
+        return string_concat("old(" and string_concat(cv_fmt_expr(get_list(e and 1)) and ")"))
+    if t == 51: # HOLE
+        set h to string_concat(get_list(e and 1) and "")
+        if string_length(h) > 0:
+            return string_concat("todo(\"" and string_concat(h and "\")"))
+        return "?"
+    if t == 4: # BINARY
+        set op to get_list(e and 2)
+        set os to "+"
+        if op == 2:
+            set os to "-"
+        if op == 3:
+            set os to "*"
+        if op == 4:
+            set os to "/"
+        if op == 5:
+            set os to "%"
+        return string_concat("(" and string_concat(cv_fmt_expr(get_list(e and 1)) and string_concat(" " and string_concat(os and string_concat(" " and string_concat(cv_fmt_expr(get_list(e and 3)) and ")"))))))
+    if t == 5: # COMP
+        set op to get_list(e and 2)
+        set os to "=="
+        if op == 1:
+            set os to "<"
+        if op == 2:
+            set os to ">"
+        if op == 3:
+            set os to "=="
+        if op == 4:
+            set os to "!="
+        if op == 5:
+            set os to "<="
+        if op == 6:
+            set os to ">="
+        return string_concat(cv_fmt_expr(get_list(e and 1)) and string_concat(" " and string_concat(os and string_concat(" " and cv_fmt_expr(get_list(e and 3))))))
+    if t == 14: # LOGICAL
+        set op to get_list(e and 2)
+        set os to "and"
+        if op == 2:
+            set os to "or"
+        return string_concat("(" and string_concat(cv_fmt_expr(get_list(e and 1)) and string_concat(" " and string_concat(os and string_concat(" " and string_concat(cv_fmt_expr(get_list(e and 3)) and ")"))))))
+    if t == 6: # CALL
+        set nm to string_concat(get_list(e and 1) and "")
+        set args to get_list(e and 2)
+        set s to string_concat(nm and "(")
+        set ai to 0
+        repeat while ai < length_list(args):
+            if ai > 0:
+                set s to string_concat(s and ", ")
+            set s to string_concat(s and cv_fmt_expr(get_list(args and ai)))
+            set ai to ai + 1
+        return string_concat(s and ")")
+    if t == 22: # FIELD_ACCESS
+        return string_concat(cv_fmt_expr(get_list(e and 1)) and string_concat("." and get_list(e and 2)))
+    return "<expr>"
+
+# Env layout: [min_k, min_v, max_k, max_v, nz_list, ltlen_k, ltlen_v, oldrel_k, oldrel_v]
+# All parallel lists (cloneable cleanly for branch/loop scoping).
+define cv_env_new:
+    set env to create_list() + 0
+    set ok0 to append_list(env and (create_list() + 0)) # 0: min_k
+    set ok1 to append_list(env and (create_list() + 0)) # 1: min_v
+    set ok2 to append_list(env and (create_list() + 0)) # 2: max_k
+    set ok3 to append_list(env and (create_list() + 0)) # 3: max_v
+    set ok4 to append_list(env and (create_list() + 0)) # 4: nz_list
+    set ok5 to append_list(env and (create_list() + 0)) # 5: ltlen_k (var name)
+    set ok6 to append_list(env and (create_list() + 0)) # 6: ltlen_v (list name)
+    set ok7 to append_list(env and (create_list() + 0)) # 7: oldrel_k (var name)
+    set ok8 to append_list(env and (create_list() + 0)) # 8: oldrel_v (delta vs old(var): +k or -k; 999999 = unknown)
+    return env
+
+define cv_copy_list with src:
+    set dst to create_list() + 0
+    set n to length_list(src)
+    set i to 0
+    repeat while i < n:
+        set ok to append_list(dst and get_list(src and i))
+        set i to i + 1
+    return dst
+
+define cv_env_clone with env:
+    set res to create_list() + 0
+    set i to 0
+    repeat while i < 9:
+        set ok to append_list(res and (cv_copy_list(get_list(env and i)) + 0))
+        set i to i + 1
+    return res
+
+define cv_kv_find with ks and key:
+    set k to string_concat(key and "")
+    set n to length_list(ks)
+    set i to 0
+    repeat while i < n:
+        if k equals get_list(ks and i):
+            return i
+        set i to i + 1
+    return 0 - 1
+
+define cv_set_min with env and key and lo:
+    set ks to get_list(env and 0)
+    set vs to get_list(env and 1)
+    set idx to cv_kv_find(ks and key)
+    if idx >= 0:
+        if lo > get_list(vs and idx):
+            set ok to set_list(vs and idx and lo)
+    else:
+        set ok1 to append_list(ks and string_concat(key and ""))
+        set ok2 to append_list(vs and lo)
+    if lo > 0:
+        if ck_list_has(get_list(env and 4) and key) == 0:
+            set ok3 to append_list(get_list(env and 4) and string_concat(key and ""))
+    return 0
+
+define cv_set_max with env and key and hi:
+    set ks to get_list(env and 2)
+    set vs to get_list(env and 3)
+    set idx to cv_kv_find(ks and key)
+    if idx >= 0:
+        if hi < get_list(vs and idx):
+            set ok to set_list(vs and idx and hi)
+    else:
+        set ok1 to append_list(ks and string_concat(key and ""))
+        set ok2 to append_list(vs and hi)
+    if hi < 0:
+        if ck_list_has(get_list(env and 4) and key) == 0:
+            set ok3 to append_list(get_list(env and 4) and string_concat(key and ""))
+    return 0
+
+define cv_set_nz with env and key:
+    if ck_list_has(get_list(env and 4) and key) == 0:
+        set ok to append_list(get_list(env and 4) and string_concat(key and ""))
+    return 0
+
+define cv_set_ltlen with env and vname and lname:
+    set ks to get_list(env and 5)
+    set vs to get_list(env and 6)
+    set ok1 to append_list(ks and string_concat(vname and ""))
+    set ok2 to append_list(vs and string_concat(lname and ""))
+    return 0
+
+define cv_has_ltlen with env and vname and lname:
+    set ks to get_list(env and 5)
+    set vs to get_list(env and 6)
+    set vk to string_concat(vname and "")
+    set lk to string_concat(lname and "")
+    set n to length_list(ks)
+    set i to 0
+    repeat while i < n:
+        if vk equals get_list(ks and i):
+            if lk equals get_list(vs and i):
+                return 1
+        set i to i + 1
+    return 0
+
+define cv_set_old_delta with env and key and delta:
+    set ks to get_list(env and 7)
+    set vs to get_list(env and 8)
+    set idx to cv_kv_find(ks and key)
+    if idx >= 0:
+        set ok to set_list(vs and idx and delta)
+    else:
+        set ok1 to append_list(ks and string_concat(key and ""))
+        set ok2 to append_list(vs and delta)
+    return 0
+
+define cv_get_old_delta with env and key:
+    set ks to get_list(env and 7)
+    set vs to get_list(env and 8)
+    set idx to cv_kv_find(ks and key)
+    if idx >= 0:
+        return get_list(vs and idx)
+    return 999999
+
+define cv_invalidate with env and key:
+    set k to string_concat(key and "")
+    set i0 to cv_kv_find(get_list(env and 0) and k)
+    if i0 >= 0:
+        set ok to set_list(get_list(env and 0) and i0 and "")
+    set i2 to cv_kv_find(get_list(env and 2) and k)
+    if i2 >= 0:
+        set ok to set_list(get_list(env and 2) and i2 and "")
+    set okz to ck_list_remove(get_list(env and 4) and k)
+    set lk to get_list(env and 5)
+    set li to 0
+    repeat while li < length_list(lk):
+        if k equals get_list(lk and li):
+            set ok to set_list(lk and li and "")
+        set li to li + 1
+    return 0
+
+# Interval result: [has_min, min_v, has_max, max_v, is_nz]
+define cv_iv_top:
+    set r to create_list() + 0
+    set ok0 to append_list(r and 0)
+    set ok1 to append_list(r and 0)
+    set ok2 to append_list(r and 0)
+    set ok3 to append_list(r and 0)
+    set ok4 to append_list(r and 0)
+    return r
+
+define cv_iv_exact with v:
+    set r to create_list() + 0
+    set ok0 to append_list(r and 1)
+    set ok1 to append_list(r and v)
+    set ok2 to append_list(r and 1)
+    set ok3 to append_list(r and v)
+    set nz to 0
+    if v != 0:
+        set nz to 1
+    set ok4 to append_list(r and nz)
+    return r
+
+define cv_eval_iv with env and expr:
+    if expr == 0:
+        return cv_iv_top()
+    set t to get_list(expr and 0)
+    if t == 1: # INT
+        return cv_iv_exact(get_list(expr and 1))
+    if t == 43: # NEG
+        set inner to cv_eval_iv(env and get_list(expr and 1)) + 0
+        set r to cv_iv_top() + 0
+        if get_list(inner and 2) == 1:
+            set ok1 to set_list(r and 0 and 1)
+            set ok2 to set_list(r and 1 and 0 - get_list(inner and 3))
+        if get_list(inner and 0) == 1:
+            set ok3 to set_list(r and 2 and 1)
+            set ok4 to set_list(r and 3 and 0 - get_list(inner and 1))
+        set ok5 to set_list(r and 4 and get_list(inner and 4))
+        return r
+    if t == 3: # IDENT
+        set nm to string_concat(get_list(expr and 1) and "")
+        set r to cv_iv_top() + 0
+        set i0 to cv_kv_find(get_list(env and 0) and nm)
+        if i0 >= 0:
+            set lo to get_list(get_list(env and 1) and i0)
+            set ok1 to set_list(r and 0 and 1)
+            set ok2 to set_list(r and 1 and lo)
+            if lo > 0:
+                set ok3 to set_list(r and 4 and 1)
+        set i2 to cv_kv_find(get_list(env and 2) and nm)
+        if i2 >= 0:
+            set hi to get_list(get_list(env and 3) and i2)
+            set ok1 to set_list(r and 2 and 1)
+            set ok2 to set_list(r and 3 and hi)
+            if hi < 0:
+                set ok3 to set_list(r and 4 and 1)
+        if ck_list_has(get_list(env and 4) and nm) == 1:
+            set ok4 to set_list(r and 4 and 1)
+        return r
+    if t == 6: # CALL length_list / ep_len
+        set cn to string_concat(get_list(expr and 1) and "")
+        if cn equals "length_list" || cn equals "ep_len":
+            set r to cv_iv_top() + 0
+            set ok1 to set_list(r and 0 and 1)
+            set ok2 to set_list(r and 1 and 0)
+            set args to get_list(expr and 2)
+            if length_list(args) == 1:
+                set a0 to get_list(args and 0)
+                if get_list(a0 and 0) == 35: # LIST_LIT
+                    return cv_iv_exact(length_list(get_list(a0 and 1)))
+                if get_list(a0 and 0) == 3: # IDENT
+                    set lkey to string_concat("__len__" and get_list(a0 and 1))
+                    set li0 to cv_kv_find(get_list(env and 0) and lkey)
+                    if li0 >= 0:
+                        set llo to get_list(get_list(env and 1) and li0)
+                        if llo > 0:
+                            set ok3 to set_list(r and 1 and llo)
+                            set ok4 to set_list(r and 4 and 1)
+                    set li2 to cv_kv_find(get_list(env and 2) and lkey)
+                    if li2 >= 0:
+                        set lhi to get_list(get_list(env and 3) and li2)
+                        set ok5 to set_list(r and 2 and 1)
+                        set ok6 to set_list(r and 3 and lhi)
+            return r
+        return cv_iv_top()
+    if t == 4: # BINARY
+        set a to cv_eval_iv(env and get_list(expr and 1)) + 0
+        set b to cv_eval_iv(env and get_list(expr and 3)) + 0
+        set op to get_list(expr and 2)
+        set r to cv_iv_top() + 0
+        if op == 1: # +
+            if get_list(a and 0) == 1 && get_list(b and 0) == 1:
+                set lo to get_list(a and 1) + get_list(b and 1)
+                set ok1 to set_list(r and 0 and 1)
+                set ok2 to set_list(r and 1 and lo)
+                if lo > 0:
+                    set ok3 to set_list(r and 4 and 1)
+            if get_list(a and 2) == 1 && get_list(b and 2) == 1:
+                set hi to get_list(a and 3) + get_list(b and 3)
+                set ok1 to set_list(r and 2 and 1)
+                set ok2 to set_list(r and 3 and hi)
+                if hi < 0:
+                    set ok3 to set_list(r and 4 and 1)
+        if op == 2: # -
+            if get_list(a and 0) == 1 && get_list(b and 2) == 1:
+                set lo to get_list(a and 1) - get_list(b and 3)
+                set ok1 to set_list(r and 0 and 1)
+                set ok2 to set_list(r and 1 and lo)
+                if lo > 0:
+                    set ok3 to set_list(r and 4 and 1)
+            if get_list(a and 2) == 1 && get_list(b and 0) == 1:
+                set hi to get_list(a and 3) - get_list(b and 1)
+                set ok1 to set_list(r and 2 and 1)
+                set ok2 to set_list(r and 3 and hi)
+                if hi < 0:
+                    set ok3 to set_list(r and 4 and 1)
+        if op == 3: # *
+            if get_list(a and 0) == 1 && get_list(b and 0) == 1 && get_list(a and 1) >= 0 && get_list(b and 1) >= 0:
+                set lo to get_list(a and 1) * get_list(b and 1)
+                set ok1 to set_list(r and 0 and 1)
+                set ok2 to set_list(r and 1 and lo)
+                if lo > 0:
+                    set ok3 to set_list(r and 4 and 1)
+            if get_list(a and 2) == 1 && get_list(b and 2) == 1 && get_list(a and 0) == 1 && get_list(b and 0) == 1 && get_list(a and 1) >= 0 && get_list(b and 1) >= 0:
+                set hi to get_list(a and 3) * get_list(b and 3)
+                set ok1 to set_list(r and 2 and 1)
+                set ok2 to set_list(r and 3 and hi)
+        if op == 4: # /
+            if get_list(a and 0) == 1 && get_list(b and 0) == 1 && get_list(a and 1) >= 0 && get_list(b and 1) > 0:
+                set ok1 to set_list(r and 0 and 1)
+                set ok2 to set_list(r and 1 and 0)
+                if get_list(a and 2) == 1 && get_list(a and 3) >= 0:
+                    set hi to get_list(a and 3) / get_list(b and 1)
+                    set ok3 to set_list(r and 2 and 1)
+                    set ok4 to set_list(r and 3 and hi)
+        if op == 5: # %
+            if get_list(a and 0) == 1 && get_list(b and 0) == 1 && get_list(a and 1) >= 0 && get_list(b and 1) > 0:
+                set ok1 to set_list(r and 0 and 1)
+                set ok2 to set_list(r and 1 and 0)
+        return r
+    return cv_iv_top()
+
+define cv_len_arg_ident with e:
+    if e == 0:
+        return ""
+    if get_list(e and 0) == 6:
+        set cn to string_concat(get_list(e and 1) and "")
+        if cn equals "length_list" || cn equals "ep_len":
+            set args to get_list(e and 2)
+            if length_list(args) == 1:
+                set a0 to get_list(args and 0)
+                if get_list(a0 and 0) == 3:
+                    return string_concat(get_list(a0 and 1) and "")
+    return ""
+
+define cv_assume with env and cond:
+    if cond == 0:
+        return 0
+    set t to get_list(cond and 0)
+    if t == 14 && get_list(cond and 2) == 1: # AND
+        set ok1 to cv_assume(env and get_list(cond and 1))
+        set ok2 to cv_assume(env and get_list(cond and 3))
+        return 0
+    if t == 5: # COMP: 1=<, 2=>, 3===, 4=!=, 5=<=, 6=>=
+        set l to get_list(cond and 1)
+        set op to get_list(cond and 2)
+        set r to get_list(cond and 3)
+        set riv to cv_eval_iv(env and r) + 0
+        set liv to cv_eval_iv(env and l) + 0
+        if get_list(l and 0) == 3: # var op r
+            set vname to string_concat(get_list(l and 1) and "")
+            if op == 1: # v < r
+                if get_list(riv and 2) == 1:
+                    set ok to cv_set_max(env and vname and get_list(riv and 3) - 1)
+                set ln to cv_len_arg_ident(r)
+                if string_length(ln) > 0:
+                    set ok to cv_set_ltlen(env and vname and ln)
+            if op == 5: # v <= r
+                if get_list(riv and 2) == 1:
+                    set ok to cv_set_max(env and vname and get_list(riv and 3))
+            if op == 2: # v > r
+                if get_list(riv and 0) == 1:
+                    set ok to cv_set_min(env and vname and get_list(riv and 1) + 1)
+            if op == 6: # v >= r
+                if get_list(riv and 0) == 1:
+                    set ok to cv_set_min(env and vname and get_list(riv and 1))
+            if op == 3: # v == r
+                if get_list(riv and 0) == 1:
+                    set ok to cv_set_min(env and vname and get_list(riv and 1))
+                if get_list(riv and 2) == 1:
+                    set ok to cv_set_max(env and vname and get_list(riv and 3))
+            if op == 4: # v != 0
+                if get_list(riv and 0) == 1 && get_list(riv and 2) == 1 && get_list(riv and 1) == 0 && get_list(riv and 3) == 0:
+                    set ok to cv_set_nz(env and vname)
+        set l_len_nm to cv_len_arg_ident(l)
+        if string_length(l_len_nm) > 0:
+            set lkey to string_concat("__len__" and l_len_nm)
+            if op == 2 && get_list(riv and 0) == 1: # len(xs) > r
+                set ok to cv_set_min(env and lkey and get_list(riv and 1) + 1)
+            if op == 6 && get_list(riv and 0) == 1: # len(xs) >= r
+                set ok to cv_set_min(env and lkey and get_list(riv and 1))
+            if op == 3: # len(xs) == r
+                if get_list(riv and 0) == 1:
+                    set ok to cv_set_min(env and lkey and get_list(riv and 1))
+                if get_list(riv and 2) == 1:
+                    set ok to cv_set_max(env and lkey and get_list(riv and 3))
+            if op == 1 && get_list(riv and 2) == 1: # len(xs) < r
+                set ok to cv_set_max(env and lkey and get_list(riv and 3) - 1)
+            if op == 5 && get_list(riv and 2) == 1: # len(xs) <= r
+                set ok to cv_set_max(env and lkey and get_list(riv and 3))
+        if get_list(r and 0) == 3: # l op var
+            set rname to string_concat(get_list(r and 1) and "")
+            if op == 2: # l > v -> v < l
+                if get_list(liv and 2) == 1:
+                    set ok to cv_set_max(env and rname and get_list(liv and 3) - 1)
+                set ln to cv_len_arg_ident(l)
+                if string_length(ln) > 0:
+                    set ok to cv_set_ltlen(env and rname and ln)
+            if op == 6: # l >= v -> v <= l
+                if get_list(liv and 2) == 1:
+                    set ok to cv_set_max(env and rname and get_list(liv and 3))
+            if op == 1: # l < v -> v > l
+                if get_list(liv and 0) == 1:
+                    set ok to cv_set_min(env and rname and get_list(liv and 1) + 1)
+            if op == 5: # l <= v -> v >= l
+                if get_list(liv and 0) == 1:
+                    set ok to cv_set_min(env and rname and get_list(liv and 1))
+            if op == 4: # 0 != v
+                if get_list(liv and 0) == 1 && get_list(liv and 2) == 1 && get_list(liv and 1) == 0 && get_list(liv and 3) == 0:
+                    set ok to cv_set_nz(env and rname)
+    return 0
+
+define cv_assume_neg with env and cond:
+    if cond == 0:
+        return 0
+    if get_list(cond and 0) == 5:
+        set op to get_list(cond and 2)
+        set neg_op to 4
+        if op == 1: # < -> >=
+            set neg_op to 6
+        if op == 2: # > -> <=
+            set neg_op to 5
+        if op == 3: # == -> !=
+            set neg_op to 4
+        if op == 4: # != -> ==
+            set neg_op to 3
+        if op == 5: # <= -> >
+            set neg_op to 2
+        if op == 6: # >= -> <
+            set neg_op to 1
+        set nc to make_node_comp(get_list(cond and 1) and neg_op and get_list(cond and 3)) + 0
+        return cv_assume(env and nc)
+    return 0
+
+# Substitute param names -> actual arg AST nodes in a contract expression.
+define cv_subst_expr with expr and pnames and args:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 3: # IDENT
+        set nm to string_concat(get_list(expr and 1) and "")
+        set pi to 0
+        repeat while pi < length_list(pnames):
+            if pi < length_list(args):
+                if nm equals get_list(pnames and pi):
+                    return get_list(args and pi)
+            set pi to pi + 1
+        return expr
+    if t == 4:
+        return make_node_binary(cv_subst_expr(get_list(expr and 1) and pnames and args) + 0 and get_list(expr and 2) and cv_subst_expr(get_list(expr and 3) and pnames and args) + 0) + 0
+    if t == 5:
+        return make_node_comp(cv_subst_expr(get_list(expr and 1) and pnames and args) + 0 and get_list(expr and 2) and cv_subst_expr(get_list(expr and 3) and pnames and args) + 0) + 0
+    if t == 14:
+        return make_node_logical(cv_subst_expr(get_list(expr and 1) and pnames and args) + 0 and get_list(expr and 2) and cv_subst_expr(get_list(expr and 3) and pnames and args) + 0) + 0
+    if t == 32:
+        return make_node_unary_not(cv_subst_expr(get_list(expr and 1) and pnames and args) + 0) + 0
+    if t == 43:
+        return make_node_unary_neg(cv_subst_expr(get_list(expr and 1) and pnames and args) + 0) + 0
+    if t == 50:
+        return make_node_old(cv_subst_expr(get_list(expr and 1) and pnames and args) + 0) + 0
+    if t == 6:
+        set nargs to create_list() + 0
+        set oargs to get_list(expr and 2)
+        set ai to 0
+        repeat while ai < length_list(oargs):
+            set ok to append_list(nargs and (cv_subst_expr(get_list(oargs and ai) and pnames and args) + 0))
+            set ai to ai + 1
+        return make_node_call(get_list(expr and 1) and nargs) + 0
+    return expr
+
+# Check condition against `env`. Returns: 1=Proven, 2=Violated, 0=Unproven
+define cv_check_cond with env and cond and ret_expr:
+    if cond == 0:
+        return 0
+    set t to get_list(cond and 0)
+    if t == 31:
+        if get_list(cond and 1) == 1:
+            return 1
+        return 2
+    if t == 14:
+        set s1 to cv_check_cond(env and get_list(cond and 1) and ret_expr)
+        set s2 to cv_check_cond(env and get_list(cond and 3) and ret_expr)
+        if get_list(cond and 2) == 1: # AND
+            if s1 == 2 || s2 == 2:
+                return 2
+            if s1 == 1 && s2 == 1:
+                return 1
+            return 0
+        else: # OR
+            if s1 == 1 || s2 == 1:
+                return 1
+            if s1 == 2 && s2 == 2:
+                return 2
+            return 0
+    if t == 5: # COMP
+        set l to get_list(cond and 1)
+        set op to get_list(cond and 2)
+        set r to get_list(cond and 3)
+        # Check `result OP old(x)` using ret_expr or old_delta
+        if get_list(l and 0) == 3 && "result" equals string_concat(get_list(l and 1) and "") && get_list(r and 0) == 50:
+            set old_inner to get_list(r and 1)
+            if get_list(old_inner and 0) == 3:
+                set ox to string_concat(get_list(old_inner and 1) and "")
+                set delta to 999999
+                if ret_expr != 0:
+                    if get_list(ret_expr and 0) == 3 && ox equals string_concat(get_list(ret_expr and 1) and ""):
+                        set delta to cv_get_old_delta(env and ox)
+                    if get_list(ret_expr and 0) == 4:
+                        set rl to get_list(ret_expr and 1)
+                        set rop to get_list(ret_expr and 2)
+                        set rr to get_list(ret_expr and 3)
+                        if get_list(rl and 0) == 3 && ox equals string_concat(get_list(rl and 1) and "") && get_list(rr and 0) == 1:
+                            set base_d to cv_get_old_delta(env and ox)
+                            if base_d == 999999:
+                                set base_d to 0
+                            if rop == 1:
+                                set delta to base_d + get_list(rr and 1)
+                            if rop == 2:
+                                set delta to base_d - get_list(rr and 1)
+                if delta != 999999:
+                    if op == 2: # >
+                        if delta > 0:
+                            return 1
+                        return 2
+                    if op == 6: # >=
+                        if delta >= 0:
+                            return 1
+                        return 2
+                    if op == 1: # <
+                        if delta < 0:
+                            return 1
+                        return 2
+                    if op == 5: # <=
+                        if delta <= 0:
+                            return 1
+                        return 2
+                    if op == 3: # ==
+                        if delta == 0:
+                            return 1
+                        return 2
+                    if op == 4: # !=
+                        if delta != 0:
+                            return 1
+                        return 2
+        # Check `var < length_list(xs)`
+        if op == 1 && get_list(l and 0) == 3:
+            set ln to cv_len_arg_ident(r)
+            if string_length(ln) > 0:
+                if cv_has_ltlen(env and get_list(l and 1) and ln) == 1:
+                    return 1
+        # Interval decision
+        set a to cv_eval_iv(env and l) + 0
+        set b to cv_eval_iv(env and r) + 0
+        if op == 1: # <
+            if get_list(a and 2) == 1 && get_list(b and 0) == 1 && get_list(a and 3) < get_list(b and 1):
+                return 1
+            if get_list(a and 0) == 1 && get_list(b and 2) == 1 && get_list(a and 1) >= get_list(b and 3):
+                return 2
+        if op == 5: # <=
+            if get_list(a and 2) == 1 && get_list(b and 0) == 1 && get_list(a and 3) <= get_list(b and 1):
+                return 1
+            if get_list(a and 0) == 1 && get_list(b and 2) == 1 && get_list(a and 1) > get_list(b and 3):
+                return 2
+        if op == 2: # >
+            if get_list(a and 0) == 1 && get_list(b and 2) == 1 && get_list(a and 1) > get_list(b and 3):
+                return 1
+            if get_list(a and 2) == 1 && get_list(b and 0) == 1 && get_list(a and 3) <= get_list(b and 1):
+                return 2
+        if op == 6: # >=
+            if get_list(a and 0) == 1 && get_list(b and 2) == 1 && get_list(a and 1) >= get_list(b and 3):
+                return 1
+            if get_list(a and 2) == 1 && get_list(b and 0) == 1 && get_list(a and 3) < get_list(b and 1):
+                return 2
+        if op == 3: # ==
+            if get_list(a and 0) == 1 && get_list(a and 2) == 1 && get_list(b and 0) == 1 && get_list(b and 2) == 1:
+                if get_list(a and 1) == get_list(a and 3) && get_list(b and 1) == get_list(b and 3):
+                    if get_list(a and 1) == get_list(b and 1):
+                        return 1
+                    return 2
+            if get_list(a and 2) == 1 && get_list(b and 0) == 1 && get_list(a and 3) < get_list(b and 1):
+                return 2
+            if get_list(a and 0) == 1 && get_list(b and 2) == 1 && get_list(a and 1) > get_list(b and 3):
+                return 2
+            if get_list(a and 4) == 1 && get_list(b and 0) == 1 && get_list(b and 2) == 1 && get_list(b and 1) == 0 && get_list(b and 3) == 0:
+                return 2
+        if op == 4: # !=
+            if get_list(a and 4) == 1 && get_list(b and 0) == 1 && get_list(b and 2) == 1 && get_list(b and 1) == 0 && get_list(b and 3) == 0:
+                return 1
+            if get_list(b and 4) == 1 && get_list(a and 0) == 1 && get_list(a and 2) == 1 && get_list(a and 1) == 0 && get_list(a and 3) == 0:
+                return 1
+            if get_list(a and 2) == 1 && get_list(b and 0) == 1 && get_list(a and 3) < get_list(b and 1):
+                return 1
+            if get_list(a and 0) == 1 && get_list(b and 2) == 1 && get_list(a and 1) > get_list(b and 3):
+                return 1
+            if get_list(a and 0) == 1 && get_list(a and 2) == 1 && get_list(b and 0) == 1 && get_list(b and 2) == 1:
+                if get_list(a and 1) == get_list(a and 3) && get_list(b and 1) == get_list(b and 3) && get_list(a and 1) == get_list(b and 1):
+                    return 2
+    return 0
+
+define cv_is_pure_total_builtin with name:
+    set s to string_concat(name and "")
+    if s equals "get_list" || s equals "set_list" || s equals "length_list" || s equals "ep_len" || s equals "create_list" || s equals "append_list" || s equals "pop_list" || s equals "ep_list_last" || s equals "ep_abs" || s equals "int_to_string" || s equals "int_to_float" || s equals "float_to_int" || s equals "string_length" || s equals "utf8_length" || s equals "concat" || s equals "string_concat" || s equals "ep_join_text" || s equals "ep_auto_to_string" || s equals "substring" || s equals "string_upper" || s equals "string_lower" || s equals "string_trim" || s equals "string_contains" || s equals "string_index_of" || s equals "char_from_code" || s equals "get_character" || s equals "create_map" || s equals "map_insert" || s equals "map_get_val" || s equals "map_contains" || s equals "map_size":
+        return 1
+    return 0
+
+# Add a structured verification error: [code, fn_name, line, msg, hint]
+define cv_push_err with errs and code and fn_name and line and msg and hint:
+    set item to create_list() + 0
+    set ok0 to append_list(item and code)
+    set ok1 to append_list(item and fn_name)
+    set ok2 to append_list(item and line)
+    set ok3 to append_list(item and msg)
+    set ok4 to append_list(item and hint)
+    set ok5 to append_list(errs and item)
+    return 0
+
+# Add a typed hole record: [fn_name, line, hint, expected_type, locals_pairs, contracts_list]
+define cv_push_hole with holes and fn_name and line and hint and exp_type and locals and contracts:
+    set item to create_list() + 0
+    set ok0 to append_list(item and fn_name)
+    set ok1 to append_list(item and line)
+    set ok2 to append_list(item and hint)
+    set ok3 to append_list(item and exp_type)
+    set ok4 to append_list(item and locals)
+    set ok5 to append_list(item and contracts)
+    set ok6 to append_list(holes and item)
+    return 0
+
+# Stats: [0:fns, 1:proven, 2:runtime, 3:bounds_elided, 4:div_elided, 5:contracts_elided]
+define cv_inc_stat with stats and idx:
+    set ok to set_list(stats and idx and get_list(stats and idx) + 1)
+    return 0
+
+define cv_verify_expr with fn_name and is_total and strict and expr and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts:
+    if expr == 0:
+        return 0
+    set t to get_list(expr and 0)
+    if t == 51: # NODE_HOLE
+        set h_hint to string_concat(get_list(expr and 1) and "")
+        set h_line to get_list(expr and 2)
+        set exp_t to string_concat(ret_type and "")
+        if string_length(exp_t) == 0:
+            set exp_t to "Any (unconstrained)"
+        set okh to cv_push_hole(holes and fn_name and h_line and h_hint and exp_t and locals and contracts)
+        if is_total == 1:
+            set oke to cv_push_err(errs and "E0056" and fn_name and h_line and string_concat("Total function '" and string_concat(fn_name and "' cannot contain an unresolved hole (?)")) and "Fill in the hole before compiling.")
+        return 0
+    if t == 4: # BINARY
+        set l to get_list(expr and 1)
+        set op to get_list(expr and 2)
+        set r to get_list(expr and 3)
+        set ok1 to cv_verify_expr(fn_name and is_total and strict and l and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+        set ok2 to cv_verify_expr(fn_name and is_total and strict and r and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+        if op == 4 || op == 5: # / or %
+            set nz_c to make_node_comp(r and 4 and (make_node_int(0) + 0)) + 0
+            set st to cv_check_cond(env and nz_c and 0)
+            if st == 1:
+                set okp to cv_inc_stat(stats and 1)
+                set okd to cv_inc_stat(stats and 4)
+                # Annotate slot 4 = 1 (proven non-zero) on NODE_BINARY
+                if length_list(expr) == 4:
+                    set oka to append_list(expr and 1)
+                else:
+                    set oka to set_list(expr and 4 and 1)
+            else:
+                if st == 2:
+                    if is_total == 1 || strict == 1:
+                        set oke to cv_push_err(errs and "E0056" and fn_name and 1 and string_concat("Division/modulo by zero in '" and string_concat(fn_name and "'")) and "Guard against zero divisor or add a requires precondition.")
+                else:
+                    if is_total == 1:
+                        set oke to cv_push_err(errs and "E0056" and fn_name and 1 and string_concat("Total function '" and string_concat(fn_name and string_concat("' divides by '" and string_concat(cv_fmt_expr(r) and "' without proving it is non-zero")))) and "Add a requires divisor != 0 precondition or if guard.")
+        return 0
+    if t == 5 || t == 14:
+        set ok1 to cv_verify_expr(fn_name and is_total and strict and get_list(expr and 1) and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+        set ok2 to cv_verify_expr(fn_name and is_total and strict and get_list(expr and 3) and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+        return 0
+    if t == 6: # CALL
+        set callee to string_concat(get_list(expr and 1) and "")
+        set cargs to get_list(expr and 2)
+        set ai to 0
+        repeat while ai < length_list(cargs):
+            set oka to cv_verify_expr(fn_name and is_total and strict and get_list(cargs and ai) and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+            set ai to ai + 1
+        # Static bounds-check elimination on get_list / set_list
+        if (callee equals "get_list" || callee equals "set_list") && length_list(cargs) >= 2:
+            set lst_e to get_list(cargs and 0)
+            set idx_e to get_list(cargs and 1)
+            set ge0_c to make_node_comp(idx_e and 6 and (make_node_int(0) + 0)) + 0
+            set ge0_ok to cv_check_cond(env and ge0_c and 0)
+            set ltlen_ok to 0
+            if get_list(lst_e and 0) == 3 && get_list(idx_e and 0) == 3:
+                if cv_has_ltlen(env and get_list(idx_e and 1) and get_list(lst_e and 1)) == 1:
+                    set ltlen_ok to 1
+            if ge0_ok == 1 && ltlen_ok == 1:
+                set okp to cv_inc_stat(stats and 1)
+                set okb to cv_inc_stat(stats and 3)
+                # Annotate slot 3 = 1 (proven in-bounds) on NODE_CALL
+                if length_list(expr) == 3:
+                    set oka to append_list(expr and 1)
+                else:
+                    set oka to set_list(expr and 3 and 1)
+        # Check callee contract
+        set cslot to map_get_val(c_keys and callee)
+        if cslot > 0:
+            set cinfo to get_list(c_vals and cslot - 1)
+            set c_params to get_list(cinfo and 0)
+            set c_reqs to get_list(cinfo and 1)
+            set c_total to get_list(cinfo and 3)
+            set c_ext to get_list(cinfo and 4)
+            set c_trust to get_list(cinfo and 5)
+            if is_total == 1:
+                if c_ext == 1 && c_trust == 0:
+                    set oke to cv_push_err(errs and "E0056" and fn_name and 1 and string_concat("Total function '" and string_concat(fn_name and string_concat("' cannot call untrusted external FFI function '" and string_concat(callee and "'")))) and "Mark FFI as trusted external define with contracts.")
+                else:
+                    if c_ext == 0 && c_total == 0:
+                        set oke to cv_push_err(errs and "E0056" and fn_name and 1 and string_concat("Total function '" and string_concat(fn_name and string_concat("' cannot call non-total function '" and string_concat(callee and "'")))) and "Mark the callee total or add 'It always finishes.'")
+            set ri to 0
+            repeat while ri < length_list(c_reqs):
+                set rq to get_list(c_reqs and ri)
+                set rq_cond to get_list(rq and 1)
+                set inst to cv_subst_expr(rq_cond and c_params and cargs) + 0
+                set st to cv_check_cond(env and inst and 0)
+                if st == 1:
+                    set okp to cv_inc_stat(stats and 1)
+                else:
+                    if st == 2:
+                        set oke to cv_push_err(errs and "E0051" and fn_name and 1 and string_concat("Precondition '" and string_concat(cv_fmt_expr(rq_cond) and string_concat("' of '" and string_concat(callee and string_concat("' is violated at call site in '" and string_concat(fn_name and "'")))))) and string_concat("Caller must satisfy " and cv_fmt_expr(inst)))
+                    else:
+                        if strict == 1:
+                            set oke to cv_push_err(errs and "E0054" and fn_name and 1 and string_concat("Cannot statically prove precondition '" and string_concat(cv_fmt_expr(rq_cond) and string_concat("' for call to '" and string_concat(callee and string_concat("' in '" and string_concat(fn_name and "'")))))) and string_concat("Guard with if or add caller requires " and cv_fmt_expr(inst)))
+                        else:
+                            set okr to cv_inc_stat(stats and 2)
+                set ri to ri + 1
+        else:
+            if is_total == 1 && cv_is_pure_total_builtin(callee) == 0:
+                set oke to cv_push_err(errs and "E0056" and fn_name and 1 and string_concat("Total function '" and string_concat(fn_name and string_concat("' cannot call impure/unverified builtin '" and string_concat(callee and "'")))) and "Restrict total functions to pure operations, total helpers, or trusted external define.")
+        return 0
+    if t == 18 || t == 20 || t == 21 || t == 22 || t == 32 || t == 33 || t == 43 || t == 50:
+        return cv_verify_expr(fn_name and is_total and strict and get_list(expr and 1) and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+    if t == 35:
+        set elems to get_list(expr and 1)
+        set ei to 0
+        repeat while ei < length_list(elems):
+            set oke to cv_verify_expr(fn_name and is_total and strict and get_list(elems and ei) and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+            set ei to ei + 1
+        return 0
+    return 0
+
+define cv_verify_stmts with fn_name and is_total and strict and stmts and env and ensures and ens_all_ok and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts:
+    set n to length_list(stmts)
+    set i to 0
+    repeat while i < n:
+        set s to get_list(stmts and i)
+        set st to get_list(s and 0)
+        if st == 48: # INVARIANT
+            set icond to get_list(s and 1)
+            set iline to get_list(s and 2)
+            set ist to cv_check_cond(env and icond and 0)
+            if ist == 1:
+                set okp to cv_inc_stat(stats and 1)
+                set okc to cv_inc_stat(stats and 5)
+                if length_list(s) == 3:
+                    set oka to append_list(s and 1)
+                else:
+                    set oka to set_list(s and 3 and 1)
+            else:
+                if ist == 2:
+                    set oke to cv_push_err(errs and "E0053" and fn_name and iline and string_concat("Loop invariant '" and string_concat(cv_fmt_expr(icond) and string_concat("' is violated in '" and string_concat(fn_name and "'")))) and "Ensure invariant holds on loop entry and every iteration.")
+                else:
+                    if strict == 1:
+                        set oke to cv_push_err(errs and "E0054" and fn_name and iline and string_concat("Unproven loop invariant '" and string_concat(cv_fmt_expr(icond) and string_concat("' in '" and string_concat(fn_name and "'")))) and "Establish invariant before loop.")
+                    else:
+                        set okr to cv_inc_stat(stats and 2)
+            set oka2 to cv_assume(env and icond)
+        if st == 7: # SET
+            set dst to string_concat(get_list(s and 1) and "")
+            set rhs to get_list(s and 2)
+            set okv to cv_verify_expr(fn_name and is_total and strict and rhs and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+            set iv to cv_eval_iv(env and rhs) + 0
+            # Track delta relative to old(dst) when `dst = dst +/- k`
+            set new_delta to 999999
+            if get_list(rhs and 0) == 4:
+                set rl to get_list(rhs and 1)
+                set rop to get_list(rhs and 2)
+                set rr to get_list(rhs and 3)
+                if get_list(rl and 0) == 3 && dst equals string_concat(get_list(rl and 1) and "") && get_list(rr and 0) == 1:
+                    set prev_d to cv_get_old_delta(env and dst)
+                    if prev_d == 999999:
+                        set prev_d to 0
+                    if rop == 1:
+                        set new_delta to prev_d + get_list(rr and 1)
+                    if rop == 2:
+                        set new_delta to prev_d - get_list(rr and 1)
+            set callee_ens to 0
+            set callee_params to 0
+            set callee_args to 0
+            if get_list(rhs and 0) == 6:
+                set cn to string_concat(get_list(rhs and 1) and "")
+                set cs to map_get_val(c_keys and cn)
+                if cs > 0:
+                    set cinfo to get_list(c_vals and cs - 1)
+                    set callee_params to get_list(cinfo and 0)
+                    set callee_ens to get_list(cinfo and 2)
+                    set callee_args to get_list(rhs and 2)
+            set oki to cv_invalidate(env and dst)
+            if get_list(rhs and 0) == 35: # LIST_LIT -> track exact length
+                set lkey to string_concat("__len__" and dst)
+                set oki2 to cv_invalidate(env and lkey)
+                set llen to length_list(get_list(rhs and 1))
+                set okm0 to cv_set_min(env and lkey and llen)
+                set okx0 to cv_set_max(env and lkey and llen)
+            if new_delta != 999999:
+                set okd to cv_set_old_delta(env and dst and new_delta)
+            else:
+                set okd to cv_set_old_delta(env and dst and 999999)
+            if get_list(iv and 0) == 1:
+                set okm to cv_set_min(env and dst and get_list(iv and 1))
+            if get_list(iv and 2) == 1:
+                set okx to cv_set_max(env and dst and get_list(iv and 3))
+            if get_list(iv and 4) == 1:
+                set okn to cv_set_nz(env and dst)
+            if callee_ens != 0:
+                set ei to 0
+                repeat while ei < length_list(callee_ens):
+                    set enode to get_list(callee_ens and ei)
+                    set econd to get_list(enode and 1)
+                    set sub_p to cv_copy_list(callee_params) + 0
+                    set sub_a to cv_copy_list(callee_args) + 0
+                    set okp1 to append_list(sub_p and "result")
+                    set oka1 to append_list(sub_a and (make_node_ident(dst) + 0))
+                    set inst to cv_subst_expr(econd and sub_p and sub_a) + 0
+                    set okas to cv_assume(env and inst)
+                    set ei to ei + 1
+            # Record local in locals list for typed hole diagnostics
+            if ck_list_has(locals and dst) == 0:
+                set okl to append_list(locals and dst)
+        if st == 8: # RETURN
+            set rexpr to get_list(s and 1)
+            set okv to cv_verify_expr(fn_name and is_total and strict and rexpr and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+            if length_list(ensures) > 0:
+                set renv to cv_env_clone(env) + 0
+                set riv to cv_eval_iv(renv and rexpr) + 0
+                set oki to cv_invalidate(renv and "result")
+                if get_list(riv and 0) == 1:
+                    set okm to cv_set_min(renv and "result" and get_list(riv and 1))
+                if get_list(riv and 2) == 1:
+                    set okx to cv_set_max(renv and "result" and get_list(riv and 3))
+                if get_list(riv and 4) == 1:
+                    set okn to cv_set_nz(renv and "result")
+                set ei to 0
+                repeat while ei < length_list(ensures):
+                    set enode to get_list(ensures and ei)
+                    set econd to get_list(enode and 1)
+                    set eline to get_list(enode and 2)
+                    set est to cv_check_cond(renv and econd and rexpr)
+                    if est == 1:
+                        set okp to cv_inc_stat(stats and 1)
+                    else:
+                        set okf to set_list(ens_all_ok and ei and 0)
+                        if est == 2:
+                            set oke to cv_push_err(errs and "E0052" and fn_name and eline and string_concat("Postcondition '" and string_concat(cv_fmt_expr(econd) and string_concat("' violated at return in '" and string_concat(fn_name and "'")))) and string_concat("Return value fails ensures " and cv_fmt_expr(econd)))
+                        else:
+                            if strict == 1:
+                                set oke to cv_push_err(errs and "E0054" and fn_name and eline and string_concat("Cannot statically prove postcondition '" and string_concat(cv_fmt_expr(econd) and string_concat("' in '" and string_concat(fn_name and "'")))) and "Strengthen requires or guard before return.")
+                            else:
+                                set okr to cv_inc_stat(stats and 2)
+                    set ei to ei + 1
+        if st == 9 || st == 36: # DISPLAY / EXPR_STMT
+            set okv to cv_verify_expr(fn_name and is_total and strict and get_list(s and 1) and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+        if st == 10: # IF
+            set cond to get_list(s and 1)
+            set okv to cv_verify_expr(fn_name and is_total and strict and cond and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+            set tenv to cv_env_clone(env) + 0
+            set oka to cv_assume(tenv and cond)
+            set okt to cv_verify_stmts(fn_name and is_total and strict and get_list(s and 2) and tenv and ensures and ens_all_ok and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+            set eb to get_list(s and 3)
+            if eb != 0:
+                set eenv to cv_env_clone(env) + 0
+                set okan to cv_assume_neg(eenv and cond)
+                set oke to cv_verify_stmts(fn_name and is_total and strict and eb and eenv and ensures and ens_all_ok and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+        if st == 11: # REPEAT_WHILE
+            set cond to get_list(s and 1)
+            set body to get_list(s and 2)
+            set okv to cv_verify_expr(fn_name and is_total and strict and cond and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+            set has_dec to 0
+            set bi to 0
+            repeat while bi < length_list(body):
+                if get_list(get_list(body and bi) and 0) == 49:
+                    set has_dec to 1
+                set bi to bi + 1
+            if is_total == 1 && has_dec == 0:
+                set oke to cv_push_err(errs and "E0055" and fn_name and 1 and string_concat("Loop in total function '" and string_concat(fn_name and "' requires a termination measure (`decreases` / `Decreasing ...`)")) and "Add `Decreasing <non-negative expr>.` inside the loop.")
+            set lenv to cv_env_clone(env) + 0
+            # Check loop invariants on entry and assume them + loop condition inside loop
+            set bi2 to 0
+            repeat while bi2 < length_list(body):
+                set bs to get_list(body and bi2)
+                if get_list(bs and 0) == 48:
+                    set oka_i to cv_assume(lenv and get_list(bs and 1))
+                set bi2 to bi2 + 1
+            set oka_c to cv_assume(lenv and cond)
+            set okb to cv_verify_stmts(fn_name and is_total and strict and body and lenv and ensures and ens_all_ok and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+        if st == 28: # FOR_EACH
+            set okv to cv_verify_expr(fn_name and is_total and strict and get_list(s and 2) and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+            set lenv to cv_env_clone(env) + 0
+            set okb to cv_verify_stmts(fn_name and is_total and strict and get_list(s and 3) and lenv and ensures and ens_all_ok and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+        if st == 27: # MATCH
+            set okv to cv_verify_expr(fn_name and is_total and strict and get_list(s and 1) and env and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+            set arms to get_list(s and 2)
+            set ai to 0
+            repeat while ai < length_list(arms):
+                set aenv to cv_env_clone(env) + 0
+                set okb to cv_verify_stmts(fn_name and is_total and strict and get_list(get_list(arms and ai) and 2) and aenv and ensures and ens_all_ok and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts)
+                set ai to ai + 1
+        set i to i + 1
+    return 0
+
+define cv_verify_one_callable with fn_name and params and body and ret_type and is_total and strict and c_keys and c_vals and errs and holes and stats:
+    set env to cv_env_new() + 0
+    set ensures to create_list()
+    set contracts_txt to create_list() + 0
+    set locals to create_list() + 0
+    set pi to 0
+    repeat while pi < length_list(params):
+        set pnm to string_concat(get_list(get_list(params and pi) and 0) and "")
+        set okp to append_list(locals and pnm)
+        set okd to cv_set_old_delta(env and pnm and 0)
+        set pi to pi + 1
+    set bi to 0
+    repeat while bi < length_list(body):
+        set s to get_list(body and bi)
+        set st to get_list(s and 0)
+        if st == 46: # REQUIRES
+            set oka to cv_assume(env and get_list(s and 1))
+            set okc to append_list(contracts_txt and string_concat("requires " and cv_fmt_expr(get_list(s and 1))))
+        if st == 47: # ENSURES
+            set oke to append_list(ensures and s)
+            set okc to append_list(contracts_txt and string_concat("ensures " and cv_fmt_expr(get_list(s and 1))))
+        set bi to bi + 1
+    set ens_all_ok to create_list() + 0
+    set ei to 0
+    repeat while ei < length_list(ensures):
+        set ok1 to append_list(ens_all_ok and 1)
+        set ei to ei + 1
+    set okv to cv_verify_stmts(fn_name and is_total and strict and body and env and ensures and ens_all_ok and c_keys and c_vals and errs and holes and stats and ret_type and locals and contracts_txt)
+    set ei2 to 0
+    repeat while ei2 < length_list(ensures):
+        if get_list(ens_all_ok and ei2) == 1:
+            set enode to get_list(ensures and ei2)
+            if length_list(enode) == 3:
+                set okm to append_list(enode and 1)
+            else:
+                set okm to set_list(enode and 3 and 1)
+            set okc to cv_inc_stat(stats and 5)
+        set ei2 to ei2 + 1
+    set okf to cv_inc_stat(stats and 0)
+    return 0
+
+define cv_join_chunks with parts:
+    set chars to create_list()
+    set n to length_list(parts)
+    set i to 0
+    repeat while i < n:
+        set s to string_concat(get_list(parts and i) and "")
+        set slen to string_length(s)
+        set j to 0
+        repeat while j < slen:
+            set okc to append_list(chars and get_character(s and j))
+            set j to j + 1
+        set i to i + 1
+    return string_from_list(chars)
+
+define ep_emit_json_diags with input_path and ok_flag and errs and holes and stats:
+    set sb to create_list()
+    set d to append_list(sb and "{\n  \"schema_version\": 1,\n  \"file\": \"")
+    set d to append_list(sb and cv_json_escape(input_path))
+    set d to append_list(sb and "\",\n  \"ok\": ")
+    if ok_flag == 1:
+        set d to append_list(sb and "true")
+    else:
+        set d to append_list(sb and "false")
+    set d to append_list(sb and ",\n  \"diagnostics\": [")
+    set total_d to 0
+    set ei to 0
+    repeat while ei < length_list(errs):
+        set e to get_list(errs and ei)
+        if total_d > 0:
+            set d to append_list(sb and ",")
+        set d to append_list(sb and "\n    {\"severity\":\"error\",\"code\":\"")
+        set d to append_list(sb and cv_json_escape(get_list(e and 0)))
+        set d to append_list(sb and "\",\"phase\":\"verify\",\"message\":\"")
+        set d to append_list(sb and cv_json_escape(get_list(e and 3)))
+        set d to append_list(sb and "\",\"file\":\"")
+        set d to append_list(sb and cv_json_escape(input_path))
+        set d to append_list(sb and "\",\"line\":")
+        set d to append_list(sb and int_to_string(get_list(e and 2)))
+        set d to append_list(sb and ",\"col\":1,\"function\":\"")
+        set d to append_list(sb and cv_json_escape(get_list(e and 1)))
+        set d to append_list(sb and "\"}")
+        set total_d to total_d + 1
+        set ei to ei + 1
+    set hi to 0
+    repeat while hi < length_list(holes):
+        set h to get_list(holes and hi)
+        if total_d > 0:
+            set d to append_list(sb and ",")
+        set d to append_list(sb and "\n    {\"severity\":\"error\",\"code\":\"E0050\",\"phase\":\"hole\",\"message\":\"unresolved hole (expected ")
+        set d to append_list(sb and cv_json_escape(get_list(h and 3)))
+        set d to append_list(sb and ")\",\"file\":\"")
+        set d to append_list(sb and cv_json_escape(input_path))
+        set d to append_list(sb and "\",\"line\":")
+        set d to append_list(sb and int_to_string(get_list(h and 1)))
+        set d to append_list(sb and ",\"col\":1,\"function\":\"")
+        set d to append_list(sb and cv_json_escape(get_list(h and 0)))
+        set d to append_list(sb and "\"}")
+        set total_d to total_d + 1
+        set hi to hi + 1
+    if total_d > 0:
+        set d to append_list(sb and "\n  ")
+    set d to append_list(sb and "],\n  \"holes\": [")
+    set hi2 to 0
+    repeat while hi2 < length_list(holes):
+        set h to get_list(holes and hi2)
+        if hi2 > 0:
+            set d to append_list(sb and ",")
+        set d to append_list(sb and "\n    {\"function\":\"")
+        set d to append_list(sb and cv_json_escape(get_list(h and 0)))
+        set d to append_list(sb and "\",\"line\":")
+        set d to append_list(sb and int_to_string(get_list(h and 1)))
+        set d to append_list(sb and ",\"col\":1,\"hint\":")
+        set hh to string_concat(get_list(h and 2) and "")
+        if string_length(hh) > 0:
+            set d to append_list(sb and "\"")
+            set d to append_list(sb and cv_json_escape(hh))
+            set d to append_list(sb and "\"")
+        else:
+            set d to append_list(sb and "null")
+        set d to append_list(sb and ",\"expected_type\":\"")
+        set d to append_list(sb and cv_json_escape(get_list(h and 3)))
+        set d to append_list(sb and "\",\"locals\":{")
+        set hlocs to get_list(h and 4)
+        set li to 0
+        repeat while li < length_list(hlocs):
+            if li > 0:
+                set d to append_list(sb and ",")
+            set d to append_list(sb and "\"")
+            set d to append_list(sb and cv_json_escape(get_list(hlocs and li)))
+            set d to append_list(sb and "\":\"Any\"")
+            set li to li + 1
+        set d to append_list(sb and "},\"contracts\":[")
+        set hcs to get_list(h and 5)
+        set ci to 0
+        repeat while ci < length_list(hcs):
+            if ci > 0:
+                set d to append_list(sb and ",")
+            set d to append_list(sb and "\"")
+            set d to append_list(sb and cv_json_escape(get_list(hcs and ci)))
+            set d to append_list(sb and "\"")
+            set ci to ci + 1
+        set d to append_list(sb and "]}")
+        set hi2 to hi2 + 1
+    if length_list(holes) > 0:
+        set d to append_list(sb and "\n  ")
+    set d to append_list(sb and "],\n  \"verification\": {\n    \"functions_verified\": ")
+    set d to append_list(sb and int_to_string(get_list(stats and 0)))
+    set d to append_list(sb and ",\n    \"cache_hits\": 0,\n    \"obligations_proven\": ")
+    set d to append_list(sb and int_to_string(get_list(stats and 1)))
+    set d to append_list(sb and ",\n    \"obligations_runtime_checked\": ")
+    set d to append_list(sb and int_to_string(get_list(stats and 2)))
+    set d to append_list(sb and ",\n    \"bounds_checks_elided\": ")
+    set d to append_list(sb and int_to_string(get_list(stats and 3)))
+    set d to append_list(sb and ",\n    \"div_checks_elided\": ")
+    set d to append_list(sb and int_to_string(get_list(stats and 4)))
+    set d to append_list(sb and ",\n    \"contracts_elided\": ")
+    set d to append_list(sb and int_to_string(get_list(stats and 5)))
+    set d to append_list(sb and "\n  }\n}\n")
+    set out_s to cv_join_chunks(sb)
+    set okd to display_string(out_s)
+    return 0
+
+# Entry point called from epc.ep. Returns 1 if clean, 0 if verification errors or holes found.
+define ep_verify_contracts with program and strict_verify and json_diags and input_path and show_report:
+    set c_keys to create_map()
+    set c_vals to create_list()
+    # 1. Register function contracts
+    set funcs to get_list(program and 3)
+    set fi to 0
+    repeat while fi < length_list(funcs):
+        set fn to get_list(funcs and fi)
+        set fname to string_concat(get_list(fn and 1) and "")
+        set fparams to get_list(fn and 2)
+        set fbody to get_list(fn and 3)
+        set ftotal to 0
+        if length_list(fn) > 8:
+            set ftotal to get_list(fn and 8)
+        set pnames to create_list() + 0
+        set pi to 0
+        repeat while pi < length_list(fparams):
+            set okp to append_list(pnames and string_concat(get_list(get_list(fparams and pi) and 0) and ""))
+            set pi to pi + 1
+        set reqs to create_list() + 0
+        set enss to create_list() + 0
+        set bi to 0
+        repeat while bi < length_list(fbody):
+            set bs to get_list(fbody and bi)
+            if get_list(bs and 0) == 46:
+                set okr to append_list(reqs and bs)
+            if get_list(bs and 0) == 47:
+                set oke to append_list(enss and bs)
+            set bi to bi + 1
+        set info to create_list() + 0
+        set ok0 to append_list(info and pnames)
+        set ok1 to append_list(info and reqs)
+        set ok2 to append_list(info and enss)
+        set ok3 to append_list(info and ftotal)
+        set ok4 to append_list(info and 0) # is_external
+        set ok5 to append_list(info and 0) # is_trusted
+        set oka to append_list(c_vals and info)
+        set okm to map_insert(c_keys and fname and length_list(c_vals))
+        set fi to fi + 1
+
+    # 2. Register external FFI contracts
+    set exts to get_list(program and 2)
+    set xi to 0
+    repeat while xi < length_list(exts):
+        set ext to get_list(exts and xi)
+        set ename to string_concat(get_list(ext and 1) and "")
+        set eparams to get_list(ext and 2)
+        set etrust to 0
+        if length_list(ext) > 4:
+            set etrust to get_list(ext and 4)
+        set econtracts to create_list() + 0
+        if length_list(ext) > 5:
+            set econtracts to get_list(ext and 5)
+        set pnames to create_list() + 0
+        set pi to 0
+        repeat while pi < length_list(eparams):
+            set okp to append_list(pnames and string_concat(get_list(get_list(eparams and pi) and 0) and ""))
+            set pi to pi + 1
+        set reqs to create_list() + 0
+        set enss to create_list() + 0
+        set ci to 0
+        repeat while ci < length_list(econtracts):
+            set cs to get_list(econtracts and ci)
+            if get_list(cs and 0) == 46:
+                set okr to append_list(reqs and cs)
+            if get_list(cs and 0) == 47:
+                set oke to append_list(enss and cs)
+            set ci to ci + 1
+        set info to create_list() + 0
+        set ok0 to append_list(info and pnames)
+        set ok1 to append_list(info and reqs)
+        set ok2 to append_list(info and enss)
+        set ok3 to append_list(info and etrust)
+        set ok4 to append_list(info and 1) # is_external
+        set ok5 to append_list(info and etrust)
+        set oka to append_list(c_vals and info)
+        set okm to map_insert(c_keys and ename and length_list(c_vals))
+        set xi to xi + 1
+
+    # 3. Verify every function and method
+    set errs to create_list()
+    set holes to create_list()
+    set stats to create_list() + 0
+    set si to 0
+    repeat while si < 6:
+        set oks to append_list(stats and 0)
+        set si to si + 1
+
+    set fi2 to 0
+    repeat while fi2 < length_list(funcs):
+        set fn to get_list(funcs and fi2)
+        set fname to string_concat(get_list(fn and 1) and "")
+        set frt to ""
+        if length_list(fn) > 5:
+            set frt to string_concat(get_list(fn and 5) and "")
+        set ftotal to 0
+        if length_list(fn) > 8:
+            set ftotal to get_list(fn and 8)
+        set okv to cv_verify_one_callable(fname and get_list(fn and 2) and get_list(fn and 3) and frt and ftotal and strict_verify and c_keys and c_vals and errs and holes and stats)
+        set fi2 to fi2 + 1
+
+    if length_list(program) > 6:
+        set methods to get_list(program and 6)
+        set mi to 0
+        repeat while mi < length_list(methods):
+            set md to get_list(methods and mi)
+            set mname to string_concat(get_list(md and 2) and string_concat("." and get_list(md and 1)))
+            set mrt to ""
+            if length_list(md) > 5:
+                set mrt to string_concat(get_list(md and 5) and "")
+            set mtotal to 0
+            if length_list(md) > 6:
+                set mtotal to get_list(md and 6)
+            set okv to cv_verify_one_callable(mname and get_list(md and 3) and get_list(md and 4) and mrt and mtotal and strict_verify and c_keys and c_vals and errs and holes and stats)
+            set mi to mi + 1
+
+    set ok_flag to 1
+    if length_list(errs) > 0 || length_list(holes) > 0:
+        set ok_flag to 0
+
+    if json_diags == 1:
+        set okj to ep_emit_json_diags(input_path and ok_flag and errs and holes and stats)
+        return ok_flag
+
+    if ok_flag == 0:
+        set ei to 0
+        repeat while ei < length_list(errs):
+            set e to get_list(errs and ei)
+            display string_concat("error[" and string_concat(get_list(e and 0) and string_concat("]: " and get_list(e and 3))))
+            set ei to ei + 1
+        set hi to 0
+        repeat while hi < length_list(holes):
+            set h to get_list(holes and hi)
+            display string_concat("error[E0050]: unresolved hole in '" and string_concat(get_list(h and 0) and string_concat("' (expected " and string_concat(get_list(h and 3) and ")"))))
+            set hi to hi + 1
+        return 0
+
+    if show_report == 1:
+        display string_concat("  verify: " and string_concat(int_to_string(get_list(stats and 0)) and string_concat(" fn(s) verified, " and string_concat(int_to_string(get_list(stats and 1)) and string_concat(" obligation(s) proven, " and string_concat(int_to_string(get_list(stats and 3)) and string_concat(" bounds check(s) elided, " and string_concat(int_to_string(get_list(stats and 4)) and " div check(s) elided"))))))))
+    return 1

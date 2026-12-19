@@ -356,6 +356,70 @@ define make_node_trait_impl with trait_name and type_name and methods:
     set ok to append_list(node and methods)
     return node
 
+# Contract, Totality, and Typed Hole AST Constructors (46..52)
+define make_node_requires with cond and line:
+    set node to create_list() + 0
+    set ok to append_list(node and 46)
+    set ok to append_list(node and cond)
+    set ok to append_list(node and line)
+    return node
+
+define make_node_ensures with cond and line:
+    set node to create_list() + 0
+    set ok to append_list(node and 47)
+    set ok to append_list(node and cond)
+    set ok to append_list(node and line)
+    return node
+
+define make_node_invariant with cond and line:
+    set node to create_list() + 0
+    set ok to append_list(node and 48)
+    set ok to append_list(node and cond)
+    set ok to append_list(node and line)
+    return node
+
+define make_node_decreases with expr and line:
+    set node to create_list() + 0
+    set ok to append_list(node and 49)
+    set ok to append_list(node and expr)
+    set ok to append_list(node and line)
+    return node
+
+define make_node_old with inner:
+    set node to create_list() + 0
+    set ok to append_list(node and 50)
+    set ok to append_list(node and inner)
+    return node
+
+define make_node_hole with hint and line:
+    set node to create_list() + 0
+    set ok to append_list(node and 51)
+    set ok to append_list(node and hint)
+    set ok to append_list(node and line)
+    return node
+
+define make_node_total_marker:
+    set node to create_list() + 0
+    set ok to append_list(node and 52)
+    return node
+
+define ep_extract_total_marker with body:
+    set out to create_list() + 0
+    set found to 0
+    set n to length_list(body)
+    set i to 0
+    repeat while i < n:
+        set s to get_list(body and i)
+        if get_list(s and 0) == 52:
+            set found to 1
+        else:
+            set ok to append_list(out and s)
+        set i to i + 1
+    set pair to create_list() + 0
+    set ok1 to append_list(pair and out)
+    set ok2 to append_list(pair and found)
+    return pair
+
 # Parser State Helpers
 define create_parser_state with tokens:
     set state to create_list()
@@ -366,6 +430,7 @@ define create_parser_state with tokens:
     set ok to append_list(state and 0)   # call_depth   (slot 4): inside function-call arguments
     set ok to append_list(state and 0)   # synth_counter (slot 5): synthetic loop temp counter
     set ok to append_list(state and 0)   # in_method    (slot 6): inside a struct/trait method
+    set ok to append_list(state and 0)   # in_contract  (slot 7): inside requires/ensures/invariant/decreases
     return state
 
 define get_in_method with state:
@@ -373,6 +438,12 @@ define get_in_method with state:
 
 define set_in_method with state and value:
     return set_list(state and 6 and value)
+
+define get_in_contract with state:
+    return get_list(state and 7)
+
+define set_in_contract with state and value:
+    return set_list(state and 7 and value)
 
 define describe_tok_type with t:
     if t == 22:
@@ -1272,16 +1343,21 @@ define parse_prose_to_def with state and is_async:
         set ok to set_in_method(state and 0)
     set body to parse_clause_body(state and 1 and 0) + 0
     set ok to set_in_method(state and prev_m)
+    set tm to ep_extract_total_marker(body) + 0
+    set body to get_list(tm and 0)
+    set body_total to get_list(tm and 1)
     set res to create_list() + 0
     if string_length(method_struct) > 0:
         set mnode to make_node_method_def(name and method_struct and params and body) + 0
         set ok to append_list(mnode and ret_type)
+        set mnode to ep_set_private_flag(mnode and 6 and body_total) + 0
         set ok to append_list(res and 1)
         set ok to append_list(res and mnode)
         return res
     set fnode to make_node_func(name and params and body and is_async) + 0
     set ok to append_list(fnode and ret_type)
     set ok_tp to append_list(fnode and type_params)
+    set fnode to ep_set_private_flag(fnode and 8 and body_total) + 0
     set ok to append_list(res and 0)
     set ok to append_list(res and fnode)
     return res
@@ -1347,6 +1423,12 @@ define parse_program with state:
                         display get_token_line(tok_path)
                         set loop to 0
                 else:
+                    set is_trusted_ext to 0
+                    if is_ident_word(state and "trusted") == 1 && get_token_type(peek_token_at(state and 1)) == 38:
+                        set dt to advance_token(state)
+                        set is_trusted_ext to 1
+                        set tok to peek_token(state)
+                        set t to get_token_type(tok)
                     if t == 38: # external
                         set dummy to advance_token(state)
                         set ok to expect_token_type(state and 1) # define
@@ -1358,31 +1440,59 @@ define parse_program with state:
                         if get_token_type(next_tok) == 43: # returning
                             set dummy to advance_token(state)
                             set ret_type to parse_type_name(state)
+                        set ext_contracts to create_list() + 0
+                        set had_colon to 0
                         set next_tok to peek_token(state)
-                        if get_token_type(next_tok) == 22 || get_token_type(next_tok) == 73: # : or .
+                        if get_token_type(next_tok) == 22: # :
+                            set had_colon to 1
                             set dummy to advance_token(state)
+                        else:
+                            if get_token_type(next_tok) == 73: # .
+                                set dummy to advance_token(state)
                         set ok to skip_newlines(state)
+                        if had_colon == 1 && get_token_type(peek_token(state)) == 29: # INDENT contracts
+                            set ext_contracts to parse_block(state) + 0
                         set ext_node to make_node_external(name and params and ret_type) + 0
+                        set ok to append_list(ext_node and is_trusted_ext)
+                        set ok to append_list(ext_node and ext_contracts)
                         set ok to append_list(externals and ext_node)
                     else:
                         set is_private to 0
-                        if t == 79: # private
-                            set dpriv to advance_token(state)
-                            set is_private to 1
-                            set tok to peek_token(state)
-                            set t to get_token_type(tok)
+                        set is_total to 0
+                        set mod_loop to 1
+                        repeat while mod_loop == 1:
+                            if t == 79: # private
+                                set dpriv to advance_token(state)
+                                set is_private to 1
+                                set tok to peek_token(state)
+                                set t to get_token_type(tok)
+                            else:
+                                if is_ident_word(state and "total") == 1 && (get_token_type(peek_token_at(state and 1)) == 1 || get_token_type(peek_token_at(state and 1)) == 65 || get_token_type(peek_token_at(state and 1)) == 79 || is_word_at(state and 1 and "to") == 1):
+                                    set dtot to advance_token(state)
+                                    set is_total to 1
+                                    set tok to peek_token(state)
+                                    set t to get_token_type(tok)
+                                else:
+                                    set mod_loop to 0
                         if t == 65: # async
                             set dummy to advance_token(state)
                             if is_word(state and "to") == 1:
                                 set ptres to parse_prose_to_def(state and 1) + 0
                                 if get_list(ptres and 0) == 1:
-                                    set ok to append_list(method_defs and get_list(ptres and 1))
+                                    set mn_p to get_list(ptres and 1)
+                                    if is_total == 1:
+                                        set mn_p to ep_set_private_flag(mn_p and 6 and 1) + 0
+                                    set ok to append_list(method_defs and mn_p)
                                 else:
                                     set fn_p to ep_set_private_flag(get_list(ptres and 1) and 7 and is_private) + 0
+                                    if is_total == 1:
+                                        set fn_p to ep_set_private_flag(fn_p and 8 and 1) + 0
                                     set ok to append_list(funcs and fn_p)
                             else:
                                 set func to parse_function_async(state and 1) + 0
                                 set func to ep_set_private_flag(func and 7 and is_private) + 0
+                                if is_total == 1:
+                                    set func to ep_set_private_flag(func and 8 and 1) + 0
                                 set ok to append_list(funcs and func)
                         else:
                             set a_off to skip_type_params_at(state and 2)
@@ -1399,9 +1509,14 @@ define parse_program with state:
                                     if is_word(state and "to") == 1 && get_token_type(peek_token_at(state and 1)) != 23:
                                         set ptres to parse_prose_to_def(state and 0) + 0
                                         if get_list(ptres and 0) == 1:
-                                            set ok to append_list(method_defs and get_list(ptres and 1))
+                                            set mn_p to get_list(ptres and 1)
+                                            if is_total == 1:
+                                                set mn_p to ep_set_private_flag(mn_p and 6 and 1) + 0
+                                            set ok to append_list(method_defs and mn_p)
                                         else:
                                             set fn_p to ep_set_private_flag(get_list(ptres and 1) and 7 and is_private) + 0
+                                            if is_total == 1:
+                                                set fn_p to ep_set_private_flag(fn_p and 8 and 1) + 0
                                             set ok to append_list(funcs and fn_p)
                                     else:
                                         if t == 1: # define
@@ -1425,10 +1540,14 @@ define parse_program with state:
                                                         set t3 to get_token_type(tok3)
                                                         if t3 == 56: # on
                                                             set method_def to parse_method_def(state) + 0
+                                                            if is_total == 1:
+                                                                set method_def to ep_set_private_flag(method_def and 6 and 1) + 0
                                                             set ok to append_list(method_defs and method_def)
                                                         else:
                                                             set func to parse_function_async(state and 0) + 0
                                                             set func to ep_set_private_flag(func and 7 and is_private) + 0
+                                                            if is_total == 1:
+                                                                set func to ep_set_private_flag(func and 8 and 1) + 0
                                                             set ok to append_list(funcs and func)
                                         else:
                                             if t == 58: # implement
@@ -1626,8 +1745,12 @@ define parse_method_def with state:
     set ok to set_in_method(state and 1)
     set body to parse_clause_body(state and 1 and 0) + 0
     set ok to set_in_method(state and prev_m)
+    set tm to ep_extract_total_marker(body) + 0
+    set body to get_list(tm and 0)
+    set body_total to get_list(tm and 1)
     set mnode to make_node_method_def(method_name and struct_name and params and body) + 0
     set ok to append_list(mnode and ret_type)
+    set mnode to ep_set_private_flag(mnode and 6 and body_total) + 0
     return mnode
 
 # define trait Name:
@@ -1729,10 +1852,14 @@ define parse_function_async with state and is_async:
         set ret_type to parse_type_name(state)
 
     set body to parse_clause_body(state and 1 and 0) + 0
+    set tm to ep_extract_total_marker(body) + 0
+    set body to get_list(tm and 0)
+    set body_total to get_list(tm and 1)
 
     set fnode to make_node_func(name and params and body and is_async) + 0
     set ok to append_list(fnode and ret_type) # index 5: declared return type name
     set ok_tp to append_list(fnode and type_params) # index 6: generic type params
+    set fnode to ep_set_private_flag(fnode and 8 and body_total) + 0
     return fnode
 
 define parse_inline_prose_body with state:
@@ -1811,6 +1938,12 @@ define is_top_level_decl_at_idx with tokens and tlen and idx:
     if t == 27 && t1 == 26:
         set lw to string_lower(get_token_value(tok))
         if lw equals "use" || lw equals "include":
+            return 1
+    if t == 27:
+        set lw to string_lower(get_token_value(tok))
+        if lw equals "trusted" && t1 == 38:
+            return 1
+        if lw equals "total" && (t1 == 1 || t1 == 65 || t1 == 79 || "to" equals tok_lower_word(tok1)):
             return 1
     return 0
 
@@ -2254,10 +2387,135 @@ define parse_statement_into with state and out and inline_mode:
         set ok to append_list(out and (make_node_continue() + 0))
         return 0
 
+    if t == 50 && is_ident_word_at(state and 1 and "that") == 1: # Given that <cond>
+        set cln to get_token_line(tok)
+        set d1 to advance_token(state)
+        set d2 to advance_token(state)
+        set prev_ic to get_in_contract(state)
+        set prev_cond to get_in_condition(state)
+        set ok1 to set_in_contract(state and 1)
+        set ok2 to set_in_condition(state and 1)
+        set cond to parse_expr(state and 0) + 0
+        set ok3 to set_in_contract(state and prev_ic)
+        set ok4 to set_in_condition(state and prev_cond)
+        set ok to consume_stmt_end(state and inline_mode)
+        set ok to append_list(out and (make_node_requires(cond and cln) + 0))
+        return 0
+
     if t == 27: # Contextual prose verbs (only when not followed by (, ., or 's)
         set t1 to get_token_type(peek_token_at(state and 1))
         if t1 != 23 && t1 != 40 && t1 != 75:
             set lw to string_lower(get_token_value(tok))
+            set cln to get_token_line(tok)
+            # Contracts & Totality (classic + plain-English prose)
+            if lw equals "requires":
+                set d to advance_token(state)
+                if is_ident_word(state and "that") == 1:
+                    set d2 to advance_token(state)
+                set prev_ic to get_in_contract(state)
+                set prev_cond to get_in_condition(state)
+                set ok1 to set_in_contract(state and 1)
+                set ok2 to set_in_condition(state and 1)
+                set cond to parse_expr(state and 0) + 0
+                set ok3 to set_in_contract(state and prev_ic)
+                set ok4 to set_in_condition(state and prev_cond)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_requires(cond and cln) + 0))
+                return 0
+            if lw equals "ensures" || lw equals "guarantees":
+                set d to advance_token(state)
+                if is_ident_word(state and "that") == 1:
+                    set d2 to advance_token(state)
+                set prev_ic to get_in_contract(state)
+                set prev_cond to get_in_condition(state)
+                set ok1 to set_in_contract(state and 1)
+                set ok2 to set_in_condition(state and 1)
+                set cond to parse_expr(state and 0) + 0
+                set ok3 to set_in_contract(state and prev_ic)
+                set ok4 to set_in_condition(state and prev_cond)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_ensures(cond and cln) + 0))
+                return 0
+            if lw equals "invariant" || lw equals "maintaining":
+                set d to advance_token(state)
+                if is_ident_word(state and "that") == 1:
+                    set d2 to advance_token(state)
+                set prev_ic to get_in_contract(state)
+                set prev_cond to get_in_condition(state)
+                set ok1 to set_in_contract(state and 1)
+                set ok2 to set_in_condition(state and 1)
+                set cond to parse_expr(state and 0) + 0
+                set ok3 to set_in_contract(state and prev_ic)
+                set ok4 to set_in_condition(state and prev_cond)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_invariant(cond and cln) + 0))
+                return 0
+            if lw equals "decreases" || lw equals "decreasing":
+                set d to advance_token(state)
+                set prev_ic to get_in_contract(state)
+                set ok1 to set_in_contract(state and 1)
+                set expr to parse_expr(state and 0) + 0
+                set ok3 to set_in_contract(state and prev_ic)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_decreases(expr and cln) + 0))
+                return 0
+            if lw equals "always" && (is_ident_word_at(state and 1 and "finishes") == 1 || is_ident_word_at(state and 1 and "terminates") == 1):
+                set d1 to advance_token(state)
+                set d2 to advance_token(state)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_total_marker() + 0))
+                return 0
+            if lw equals "never" && (is_ident_word_at(state and 1 and "crashes") == 1 || is_ident_word_at(state and 1 and "panics") == 1):
+                set d1 to advance_token(state)
+                set d2 to advance_token(state)
+                set ok to consume_stmt_end(state and inline_mode)
+                set ok to append_list(out and (make_node_total_marker() + 0))
+                return 0
+            if lw equals "it":
+                if is_ident_word_at(state and 1 and "requires") == 1:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    if is_ident_word(state and "that") == 1:
+                        set d3 to advance_token(state)
+                    set prev_ic to get_in_contract(state)
+                    set prev_cond to get_in_condition(state)
+                    set ok1 to set_in_contract(state and 1)
+                    set ok2 to set_in_condition(state and 1)
+                    set cond to parse_expr(state and 0) + 0
+                    set ok3 to set_in_contract(state and prev_ic)
+                    set ok4 to set_in_condition(state and prev_cond)
+                    set ok to consume_stmt_end(state and inline_mode)
+                    set ok to append_list(out and (make_node_requires(cond and cln) + 0))
+                    return 0
+                if is_ident_word_at(state and 1 and "ensures") == 1 || is_ident_word_at(state and 1 and "guarantees") == 1:
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    if is_ident_word(state and "that") == 1:
+                        set d3 to advance_token(state)
+                    set prev_ic to get_in_contract(state)
+                    set prev_cond to get_in_condition(state)
+                    set ok1 to set_in_contract(state and 1)
+                    set ok2 to set_in_condition(state and 1)
+                    set cond to parse_expr(state and 0) + 0
+                    set ok3 to set_in_contract(state and prev_ic)
+                    set ok4 to set_in_condition(state and prev_cond)
+                    set ok to consume_stmt_end(state and inline_mode)
+                    set ok to append_list(out and (make_node_ensures(cond and cln) + 0))
+                    return 0
+                if is_ident_word_at(state and 1 and "always") == 1 && (is_ident_word_at(state and 2 and "finishes") == 1 || is_ident_word_at(state and 2 and "terminates") == 1):
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    set d3 to advance_token(state)
+                    set ok to consume_stmt_end(state and inline_mode)
+                    set ok to append_list(out and (make_node_total_marker() + 0))
+                    return 0
+                if is_ident_word_at(state and 1 and "never") == 1 && (is_ident_word_at(state and 2 and "crashes") == 1 || is_ident_word_at(state and 2 and "panics") == 1):
+                    set d1 to advance_token(state)
+                    set d2 to advance_token(state)
+                    set d3 to advance_token(state)
+                    set ok to consume_stmt_end(state and inline_mode)
+                    set ok to append_list(out and (make_node_total_marker() + 0))
+                    return 0
             if lw equals "say" || lw equals "show" || lw equals "print":
                 set d to advance_token(state)
                 set expr to parse_expr(state and 0) + 0
@@ -3156,6 +3414,18 @@ define parse_prefix with state:
     if t == 77: # { (map literal)
         return parse_map_literal(state) + 0
 
+    if t == 90: # ? / ??? typed hole
+        set hline to get_token_line(tok)
+        repeat while get_token_type(peek_token(state)) == 90:
+            set dq to advance_token(state)
+        return make_node_hole("" and hline) + 0
+
+    if t == 3 && get_token_type(peek_token(state)) == 3 && is_ident_word_at(state and 1 and "decided") == 1: # to be decided
+        set hline to get_token_line(tok)
+        set d1 to advance_token(state)
+        set d2 to advance_token(state)
+        return make_node_hole("to be decided" and hline) + 0
+
     # Keyword tokens that double as variable names in expression position
     if t == 1 || t == 7 || t == 8 || t == 43 || t == 44 || t == 45 || t == 47 || t == 48 || t == 49 || t == 54 || t == 57 || t == 58 || t == 60 || t == 61 || t == 62:
         if t == 60 && get_token_type(peek_token(state)) == 23:
@@ -3183,10 +3453,36 @@ define parse_prefix with state:
         set name to get_token_value(tok)
         set next_tok to peek_token(state)
         set nt to get_token_type(next_tok)
+        set lw_id to string_lower(name)
+        set id_line to get_token_line(tok)
+
+        # Typed hole: `todo` or `todo("hint")`
+        if lw_id equals "todo":
+            set hint_s to ""
+            if nt == 23: # (
+                set dlp to advance_token(state)
+                if get_token_type(peek_token(state)) == 26: # string hint
+                    set hint_s to get_token_value(advance_token(state))
+                set okrp to expect_token_type(state and 24) # )
+            return make_node_hole(hint_s and id_line) + 0
+
+        # Contract `old(expr)` (only inside contract clauses so variables named `old` stay valid)
+        if get_in_contract(state) == 1 && lw_id equals "old" && nt == 23:
+            set dlp to advance_token(state)
+            set inner_old to parse_expr(state and 0) + 0
+            set okrp to expect_token_type(state and 24)
+            return make_node_old(inner_old) + 0
 
         # Contextual fluid-prose prefix phrases (never match before '(')
         if nt != 23:
-            set lw to string_lower(name)
+            set lw to lw_id
+            if get_in_contract(state) == 1 && lw equals "the" && is_ident_word(state and "old") == 1:
+                set do1 to advance_token(state)
+                set inner_old to parse_expr(state and 6) + 0
+                return make_node_old(inner_old) + 0
+            if get_in_contract(state) == 1 && lw equals "the" && is_ident_word(state and "result") == 1:
+                set dr1 to advance_token(state)
+                return make_node_ident("result") + 0
             if lw equals "yes":
                 return make_node_bool(1) + 0
             if lw equals "no":

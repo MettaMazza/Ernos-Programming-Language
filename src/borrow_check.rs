@@ -134,7 +134,12 @@ impl UseCollector {
                 self.collect_expr(iterable);
                 self.collect_stmts(body);
             }
-            StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
+            StmtNode::ExprStmt(expr)
+            | StmtNode::MatchGuard(expr)
+            | StmtNode::Requires(expr)
+            | StmtNode::Ensures(expr)
+            | StmtNode::Invariant(expr)
+            | StmtNode::Decreases(expr) => {
                 self.collect_expr(expr);
             }
             StmtNode::Break | StmtNode::Continue => {}
@@ -177,7 +182,12 @@ impl UseCollector {
                     self.collect_expr(arg);
                 }
             }
-            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
+            ExprNode::UnaryNot(inner)
+            | ExprNode::UnaryNeg(inner)
+            | ExprNode::TryExpr(inner)
+            | ExprNode::Await(inner)
+            | ExprNode::Receive(inner)
+            | ExprNode::Old(inner) => {
                 self.collect_expr(inner);
             }
             ExprNode::ListLiteral(items) => {
@@ -630,8 +640,15 @@ impl BorrowChecker {
 
             StmtNode::Break | StmtNode::Continue => {}
 
-            StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
+            StmtNode::ExprStmt(expr)
+            | StmtNode::MatchGuard(expr)
+            | StmtNode::Requires(expr)
+            | StmtNode::Invariant(expr)
+            | StmtNode::Decreases(expr) => {
                 self.check_expr_reads(expr);
+            }
+            StmtNode::Ensures(_) => {
+                // Postconditions run at return boundaries and reference `result`/`old(...)`
             }
         }
     }
@@ -714,7 +731,12 @@ impl BorrowChecker {
                 }
             }
 
-            ExprNode::UnaryNot(inner) | ExprNode::UnaryNeg(inner) | ExprNode::TryExpr(inner) | ExprNode::Await(inner) | ExprNode::Receive(inner) => {
+            ExprNode::UnaryNot(inner)
+            | ExprNode::UnaryNeg(inner)
+            | ExprNode::TryExpr(inner)
+            | ExprNode::Await(inner)
+            | ExprNode::Receive(inner)
+            | ExprNode::Old(inner) => {
                 self.check_expr_reads(inner);
             }
 

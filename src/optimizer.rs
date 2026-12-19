@@ -185,7 +185,15 @@ fn expr_contains_closure(expr: &ExprNode) -> bool {
 
 fn stmt_contains_closure(stmt: &StmtNode) -> bool {
     match stmt {
-        StmtNode::Set(_, e, _) | StmtNode::Return(e) | StmtNode::Display(e) | StmtNode::ExprStmt(e) | StmtNode::MatchGuard(e) => {
+        StmtNode::Set(_, e, _)
+        | StmtNode::Return(e)
+        | StmtNode::Display(e)
+        | StmtNode::ExprStmt(e)
+        | StmtNode::MatchGuard(e)
+        | StmtNode::Requires(e)
+        | StmtNode::Ensures(e)
+        | StmtNode::Invariant(e)
+        | StmtNode::Decreases(e) => {
             expr_contains_closure(&e.node)
         }
         StmtNode::If(c, tb, eb) => {
@@ -297,7 +305,14 @@ fn stmt_modifies_var(stmt: &StmtNode, var_name: &str) -> bool {
 fn stmt_reads_var(stmt: &Stmt, var_name: &str) -> bool {
     match &stmt.node {
         StmtNode::Set(_, expr, _) => reads_var(&expr.node, var_name),
-        StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
+        StmtNode::Return(expr)
+        | StmtNode::Display(expr)
+        | StmtNode::ExprStmt(expr)
+        | StmtNode::MatchGuard(expr)
+        | StmtNode::Requires(expr)
+        | StmtNode::Ensures(expr)
+        | StmtNode::Invariant(expr)
+        | StmtNode::Decreases(expr) => {
             reads_var(&expr.node, var_name)
         }
         StmtNode::If(cond, then_b, else_b) => {
@@ -376,6 +391,13 @@ impl Optimizer {
             if func.body.len() > 8 { continue; }
             // Skip recursive functions
             if self.is_recursive(&func.name, &func.body) { continue; }
+            // Skip functions with contracts so runtime requires/ensures/old checks stay at exact call boundaries
+            if func.body.iter().any(|s| matches!(
+                s.node,
+                StmtNode::Requires(_) | StmtNode::Ensures(_) | StmtNode::Invariant(_) | StmtNode::Decreases(_)
+            )) {
+                continue;
+            }
             // Must have at least one return (so we know the result)
             if !self.has_return(&func.body) { continue; }
             
@@ -1162,7 +1184,14 @@ impl Optimizer {
     fn substitute_var_in_stmt(&self, stmt: &mut Stmt, var_name: &str, value: i64) {
         match &mut stmt.node {
             StmtNode::Set(_, expr, _) => self.substitute_var_in_expr(expr, var_name, value),
-            StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
+            StmtNode::Return(expr)
+            | StmtNode::Display(expr)
+            | StmtNode::ExprStmt(expr)
+            | StmtNode::MatchGuard(expr)
+            | StmtNode::Requires(expr)
+            | StmtNode::Ensures(expr)
+            | StmtNode::Invariant(expr)
+            | StmtNode::Decreases(expr) => {
                 self.substitute_var_in_expr(expr, var_name, value);
             }
             StmtNode::If(cond, then_b, else_b) => {
@@ -1303,7 +1332,12 @@ impl Optimizer {
                 self.fold_expr(obj);
                 self.fold_expr(val);
             }
-            StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
+            StmtNode::ExprStmt(expr)
+            | StmtNode::MatchGuard(expr)
+            | StmtNode::Requires(expr)
+            | StmtNode::Ensures(expr)
+            | StmtNode::Invariant(expr)
+            | StmtNode::Decreases(expr) => {
                 self.fold_expr(expr);
             }
             _ => {}

@@ -467,7 +467,7 @@ impl<'a> Lexer<'a> {
                     });
                 }
             } else if c == ':' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == ',' || c == ';' || c == '+' || c == '-' || c == '*' || c == '/'
-                   || c == '<' || c == '>' || c == '&' || c == '|' || c == '=' || c == '!' || c == '.' || c == '%' {
+                   || c == '<' || c == '>' || c == '&' || c == '|' || c == '=' || c == '!' || c == '.' || c == '%' || c == '?' {
                 self.advance();
                 raw_tokens.push((RawToken::Symbol(c), span));
             } else {
@@ -669,6 +669,7 @@ impl<'a> Lexer<'a> {
                                 if is_period { Token::Period } else { Token::Dot }
                             }
                             '%' => Token::Modulo,
+                            '?' => Token::Question,
                             _ => {
                                 return Err(LexError {
                                     message: format!("Unexpected symbol character: '{}'", c),

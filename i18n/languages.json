@@ -131,7 +131,13 @@
         "article_a": "a",
         "article_an": "an",
         "use_english_articles": true,
-        "private": "Private"
+        "private": "Private",
+        "it_requires": "It requires",
+        "it_guarantees": "It guarantees",
+        "maintaining": "Maintaining",
+        "decreasing": "Decreasing",
+        "it_always_finishes": "It always finishes",
+        "trusted": "trusted"
       }
     },
     {
@@ -946,6 +952,56 @@
           "privada",
           "private",
           "stmt"
+        ],
+        [
+          "requiere que",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "requiere",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "garantiza que",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "garantiza",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "asegura que",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "manteniendo",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "invariante",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "disminuyendo",
+          "Decreasing",
+          "stmt"
+        ],
+        [
+          "siempre termina",
+          "It always finishes",
+          "stmt"
+        ],
+        [
+          "confiable",
+          "trusted",
+          "stmt"
         ]
       ],
       "emit": {
@@ -1060,7 +1116,13 @@
         "article_a": "",
         "article_an": "",
         "use_english_articles": false,
-        "private": "Privado"
+        "private": "Privado",
+        "it_requires": "Requiere que",
+        "it_guarantees": "Garantiza que",
+        "maintaining": "Manteniendo",
+        "decreasing": "Disminuyendo",
+        "it_always_finishes": "Siempre termina",
+        "trusted": "confiable"
       }
     },
     {
@@ -1738,6 +1800,51 @@
           "私密",
           "private",
           "stmt"
+        ],
+        [
+          "要求",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "需要满足",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "保证",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "确保",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "保持",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "不变式",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "递减",
+          "Decreasing",
+          "stmt"
+        ],
+        [
+          "总是终止",
+          "It always finishes",
+          "stmt"
+        ],
+        [
+          "受信任",
+          "trusted",
+          "stmt"
         ]
       ],
       "emit": {
@@ -1852,7 +1959,13 @@
         "article_a": "",
         "article_an": "",
         "use_english_articles": false,
-        "private": "私有"
+        "private": "私有",
+        "it_requires": "要求",
+        "it_guarantees": "保证",
+        "maintaining": "保持",
+        "decreasing": "递减",
+        "it_always_finishes": "总是终止",
+        "trusted": "受信任"
       }
     },
     {
@@ -2480,6 +2593,51 @@
           "निजी",
           "private",
           "stmt"
+        ],
+        [
+          "आवश्यक है कि",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "आवश्यक है",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "गारंटी है कि",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "सुनिश्चित करे कि",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "बनाए रखते हुए",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "अपरिवर्तनीय",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "घटते हुए",
+          "Decreasing",
+          "stmt"
+        ],
+        [
+          "हमेशा समाप्त होता है",
+          "It always finishes",
+          "stmt"
+        ],
+        [
+          "विश्वसनीय",
+          "trusted",
+          "stmt"
         ]
       ],
       "emit": {
@@ -2594,7 +2752,13 @@
         "article_a": "",
         "article_an": "",
         "use_english_articles": false,
-        "private": "निजी"
+        "private": "निजी",
+        "it_requires": "आवश्यक है कि",
+        "it_guarantees": "गारंटी है कि",
+        "maintaining": "बनाए रखते हुए",
+        "decreasing": "घटते हुए",
+        "it_always_finishes": "हमेशा समाप्त होता है",
+        "trusted": "विश्वसनीय"
       }
     },
     {
@@ -3319,6 +3483,56 @@
           "privada",
           "private",
           "stmt"
+        ],
+        [
+          "requer que",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "requer",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "garante que",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "garante",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "mantendo",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "invariante",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "diminuindo",
+          "Decreasing",
+          "stmt"
+        ],
+        [
+          "sempre termina",
+          "It always finishes",
+          "stmt"
+        ],
+        [
+          "confiável",
+          "trusted",
+          "stmt"
+        ],
+        [
+          "confiavel",
+          "trusted",
+          "stmt"
         ]
       ],
       "emit": {
@@ -3433,7 +3647,13 @@
         "article_a": "",
         "article_an": "",
         "use_english_articles": false,
-        "private": "Privado"
+        "private": "Privado",
+        "it_requires": "Requer que",
+        "it_guarantees": "Garante que",
+        "maintaining": "Mantendo",
+        "decreasing": "Diminuindo",
+        "it_always_finishes": "Sempre termina",
+        "trusted": "confiável"
       }
     },
     {
@@ -4147,6 +4367,51 @@
           "privée",
           "private",
           "stmt"
+        ],
+        [
+          "exige que",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "exige",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "garantit que",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "garantit",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "en maintenant",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "invariant",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "en diminuant",
+          "Decreasing",
+          "stmt"
+        ],
+        [
+          "termine toujours",
+          "It always finishes",
+          "stmt"
+        ],
+        [
+          "fiable",
+          "trusted",
+          "stmt"
         ]
       ],
       "emit": {
@@ -4261,7 +4526,13 @@
         "article_a": "",
         "article_an": "",
         "use_english_articles": false,
-        "private": "Privé"
+        "private": "Privé",
+        "it_requires": "Exige que",
+        "it_guarantees": "Garantit que",
+        "maintaining": "En maintenant",
+        "decreasing": "En diminuant",
+        "it_always_finishes": "Termine toujours",
+        "trusted": "fiable"
       }
     },
     {
@@ -5042,6 +5313,66 @@
           "خاصة",
           "private",
           "stmt"
+        ],
+        [
+          "يتطلب أن",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "يتطلب ان",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "يتطلب",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "يضمن أن",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "يضمن ان",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "يضمن",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "مع الحفاظ على",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "ثابت الحلقة",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "بتناقص",
+          "Decreasing",
+          "stmt"
+        ],
+        [
+          "ينتهي دائما",
+          "It always finishes",
+          "stmt"
+        ],
+        [
+          "ينتهي دائماً",
+          "It always finishes",
+          "stmt"
+        ],
+        [
+          "موثوق",
+          "trusted",
+          "stmt"
         ]
       ],
       "emit": {
@@ -5156,7 +5487,13 @@
         "article_a": "",
         "article_an": "",
         "use_english_articles": false,
-        "private": "خاص"
+        "private": "خاص",
+        "it_requires": "يتطلب أن",
+        "it_guarantees": "يضمن أن",
+        "maintaining": "مع الحفاظ على",
+        "decreasing": "بتناقص",
+        "it_always_finishes": "ينتهي دائما",
+        "trusted": "موثوق"
       }
     },
     {
@@ -5879,6 +6216,56 @@
           "privat",
           "private",
           "stmt"
+        ],
+        [
+          "erfordert dass",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "erfordert",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "garantiert dass",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "garantiert",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "beibehaltend",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "invariante",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "abnehmend",
+          "Decreasing",
+          "stmt"
+        ],
+        [
+          "endet immer",
+          "It always finishes",
+          "stmt"
+        ],
+        [
+          "vertrauenswürdig",
+          "trusted",
+          "stmt"
+        ],
+        [
+          "vertrauenswuerdig",
+          "trusted",
+          "stmt"
         ]
       ],
       "emit": {
@@ -5993,7 +6380,13 @@
         "article_a": "",
         "article_an": "",
         "use_english_articles": false,
-        "private": "Privat"
+        "private": "Privat",
+        "it_requires": "Erfordert dass",
+        "it_guarantees": "Garantiert dass",
+        "maintaining": "Beibehaltend",
+        "decreasing": "Abnehmend",
+        "it_always_finishes": "Endet immer",
+        "trusted": "vertrauenswürdig"
       }
     },
     {
@@ -6617,6 +7010,51 @@
           "非公開",
           "private",
           "stmt"
+        ],
+        [
+          "前提として",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "要件",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "保証として",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "保証",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "維持して",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "不変条件",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "減少して",
+          "Decreasing",
+          "stmt"
+        ],
+        [
+          "必ず終了する",
+          "It always finishes",
+          "stmt"
+        ],
+        [
+          "信頼済み",
+          "trusted",
+          "stmt"
         ]
       ],
       "emit": {
@@ -6731,7 +7169,13 @@
         "article_a": "",
         "article_an": "",
         "use_english_articles": false,
-        "private": "非公開"
+        "private": "非公開",
+        "it_requires": "前提として",
+        "it_guarantees": "保証として",
+        "maintaining": "維持して",
+        "decreasing": "減少して",
+        "it_always_finishes": "必ず終了する",
+        "trusted": "信頼済み"
       }
     },
     {
@@ -7363,6 +7807,56 @@
           "приватная",
           "private",
           "stmt"
+        ],
+        [
+          "требует что",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "требует",
+          "It requires",
+          "stmt"
+        ],
+        [
+          "гарантирует что",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "гарантирует",
+          "It guarantees",
+          "stmt"
+        ],
+        [
+          "сохраняя",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "инвариант",
+          "Maintaining",
+          "stmt"
+        ],
+        [
+          "убывая",
+          "Decreasing",
+          "stmt"
+        ],
+        [
+          "всегда завершается",
+          "It always finishes",
+          "stmt"
+        ],
+        [
+          "доверенная",
+          "trusted",
+          "stmt"
+        ],
+        [
+          "доверенный",
+          "trusted",
+          "stmt"
         ]
       ],
       "emit": {
@@ -7477,7 +7971,13 @@
         "article_a": "",
         "article_an": "",
         "use_english_articles": false,
-        "private": "Приватный"
+        "private": "Приватный",
+        "it_requires": "Требует что",
+        "it_guarantees": "Гарантирует что",
+        "maintaining": "Сохраняя",
+        "decreasing": "Убывая",
+        "it_always_finishes": "Всегда завершается",
+        "trusted": "доверенная"
       }
     }
   ]

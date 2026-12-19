@@ -902,6 +902,9 @@ define tokenize_source with source:
                                         if c == 44: # ,
                                             set sym_type to 71
                                             set sym_val to ","
+                                        if c == 63: # ?
+                                            set sym_type to 90
+                                            set sym_val to "?"
                                     
                                     if sym_type > 0:
                                         set tok to create_token(sym_type and sym_val and current_line and current_col) + 0

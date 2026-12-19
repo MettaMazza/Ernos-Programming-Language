@@ -100,6 +100,7 @@ pub enum Token {
     Period,
     Semicolon,
     Possessive,
+    Question,
 
     // Indentation & Layout
     Indent,

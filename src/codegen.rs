@@ -121,7 +121,14 @@ fn stmt_contains_non_primitive_usage(stmt: &Stmt, param_name: &str, prim_params:
             if !is_primitive_op_expr(iterable, param_name, prim_params) { return true; }
             body.iter().any(|s| stmt_contains_non_primitive_usage(s, param_name, prim_params))
         }
-        StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
+        StmtNode::Return(expr)
+        | StmtNode::Display(expr)
+        | StmtNode::ExprStmt(expr)
+        | StmtNode::MatchGuard(expr)
+        | StmtNode::Requires(expr)
+        | StmtNode::Ensures(expr)
+        | StmtNode::Invariant(expr)
+        | StmtNode::Decreases(expr) => {
             !is_primitive_op_expr(expr, param_name, prim_params)
         }
         StmtNode::Send(expr, body) => {
@@ -191,6 +198,18 @@ pub struct Codegen {
     await_counter: usize,
     match_counter: usize,
     trait_impls: std::collections::HashSet<(String, String)>,
+    /// Static verification proofs forwarded from `ContractVerifier`:
+    /// spans `(line, col)` where runtime bounds/contract/div checks can be elided.
+    pub proven_bounds_spans: std::collections::HashSet<(usize, usize)>,
+    pub proven_contract_spans: std::collections::HashSet<(usize, usize)>,
+    pub proven_div_spans: std::collections::HashSet<(usize, usize)>,
+    /// Active function metadata for runtime contract checks (`requires`/`ensures`/`old`).
+    current_fn_name: String,
+    current_fn_ensures: Vec<(Expr, crate::ast::Span)>,
+    old_bindings: HashMap<String, String>,
+    contract_counter: usize,
+    /// When evaluating an `ensures` clause at a `return`, maps `"result"` to C temp var.
+    ensures_result_var: Option<String>,
 }
 
 impl Codegen {
@@ -219,6 +238,14 @@ impl Codegen {
             await_counter: 0,
             match_counter: 0,
             trait_impls: std::collections::HashSet::new(),
+            proven_bounds_spans: std::collections::HashSet::new(),
+            proven_contract_spans: std::collections::HashSet::new(),
+            proven_div_spans: std::collections::HashSet::new(),
+            current_fn_name: String::new(),
+            current_fn_ensures: Vec::new(),
+            old_bindings: HashMap::new(),
+            contract_counter: 0,
+            ensures_result_var: None,
         }
     }
 
@@ -832,7 +859,14 @@ impl Codegen {
     fn collect_field_accesses_stmts(&self, param_name: &str, stmts: &[Stmt], fields: &mut Vec<String>) {
         for stmt in stmts {
             match &stmt.node {
-                StmtNode::Display(e) | StmtNode::ExprStmt(e) | StmtNode::Return(e) | StmtNode::MatchGuard(e) => {
+                StmtNode::Display(e)
+                | StmtNode::ExprStmt(e)
+                | StmtNode::Return(e)
+                | StmtNode::MatchGuard(e)
+                | StmtNode::Requires(e)
+                | StmtNode::Ensures(e)
+                | StmtNode::Invariant(e)
+                | StmtNode::Decreases(e) => {
                     self.collect_field_accesses_expr(param_name, e, fields);
                 }
                 StmtNode::Set(_, expr, _) => {
@@ -1273,6 +1307,8 @@ impl Codegen {
             ExprNode::Await(inner) => self.infer_type(inner, var_types),
             ExprNode::ListLiteral(_) => Type::List,
             ExprNode::MapLiteral(_) => Type::Map,
+            ExprNode::Old(inner) => self.infer_type(inner, var_types),
+            ExprNode::Hole(_) => Type::Int,
         }
     }
 
@@ -1369,10 +1405,11 @@ impl Codegen {
                 }
                 Ok(())
             }
-            ExprNode::Await(inner) => {
+            ExprNode::Await(inner) | ExprNode::Old(inner) => {
                 self.check_expr_reads(inner, var_types, owner_states)?;
                 Ok(())
             }
+            ExprNode::Hole(_) => Ok(()),
         }
     }
 
@@ -1391,7 +1428,14 @@ impl Codegen {
             let cur = *pos;
             match &stmt.node {
                 StmtNode::Set(_, expr, _) => Self::nll_collect_reads_expr(expr, cur, last_read),
-                StmtNode::Return(e) | StmtNode::Display(e) | StmtNode::ExprStmt(e) | StmtNode::MatchGuard(e) => {
+                StmtNode::Return(e)
+                | StmtNode::Display(e)
+                | StmtNode::ExprStmt(e)
+                | StmtNode::MatchGuard(e)
+                | StmtNode::Requires(e)
+                | StmtNode::Ensures(e)
+                | StmtNode::Invariant(e)
+                | StmtNode::Decreases(e) => {
                     Self::nll_collect_reads_expr(e, cur, last_read);
                 }
                 StmtNode::Send(c, v) => {
@@ -1786,9 +1830,14 @@ impl Codegen {
                     }
                 }
                 StmtNode::Break | StmtNode::Continue => {}
-                StmtNode::ExprStmt(expr) | StmtNode::MatchGuard(expr) => {
+                StmtNode::ExprStmt(expr)
+                | StmtNode::MatchGuard(expr)
+                | StmtNode::Requires(expr)
+                | StmtNode::Invariant(expr)
+                | StmtNode::Decreases(expr) => {
                     self.check_expr_reads(expr, var_types, owner_states)?;
                 }
+                StmtNode::Ensures(_) => {}
             }
         }
         Ok(())
@@ -1839,9 +1888,19 @@ impl Codegen {
             StmtNode::Return(expr) => {
                 let expr_str = self.gen_expr(expr, var_types)?;
                 if self.is_async_func {
-                    self.out.push_str(&format!("    return {};\n", expr_str));
+                    if !self.current_fn_ensures.is_empty() {
+                        let rid = self.contract_counter;
+                        self.contract_counter += 1;
+                        let rvar = format!("_ep_ret_{}", rid);
+                        self.out.push_str(&format!("    long long {} = {};\n", rvar, expr_str));
+                        self.emit_ensures_checks(&rvar, var_types)?;
+                        self.out.push_str(&format!("    return {};\n", rvar));
+                    } else {
+                        self.out.push_str(&format!("    return {};\n", expr_str));
+                    }
                 } else {
                     self.out.push_str(&format!("    ret_val = {};\n", expr_str));
+                    self.emit_ensures_checks("ret_val", var_types)?;
 
                     if let ExprNode::Identifier(name) = &expr.node {
                         let t = var_types.get(name);
@@ -1900,11 +1959,33 @@ impl Codegen {
             }
             StmtNode::RepeatWhile(cond, body) => {
                 let cond_str = self.gen_expr(cond, var_types)?;
-                self.out.push_str(&format!("    while ({}) {{\n", cond_str));
-                for s in body {
-                    self.gen_statement(s, var_types)?;
+                let loop_dec = body.iter().find_map(|s| match &s.node {
+                    StmtNode::Decreases(e) => Some((e, s.span)),
+                    _ => None,
+                });
+                if let Some((dec_expr, dec_span)) = loop_dec {
+                    let did = self.contract_counter;
+                    self.contract_counter += 1;
+                    self.out.push_str(&format!("    long long _ep_dec_has_{0} = 0, _ep_dec_prev_{0} = 0;\n", did));
+                    self.out.push_str(&format!("    while ({}) {{\n", cond_str));
+                    let dec_c = self.gen_expr(dec_expr, var_types)?;
+                    let fn_esc = Self::c_escape_str(&self.current_fn_name);
+                    let dec_esc = Self::c_escape_str(&crate::mir::fmt_expr(dec_expr));
+                    self.out.push_str(&format!(
+                        "        {{ long long _ep_dec_cur_{0} = ({1}); if (_ep_dec_cur_{0} < 0) ep_contract_fail(\"decreases (>= 0)\", \"{2}\", \"{3}\", {4}LL); if (_ep_dec_has_{0} && _ep_dec_cur_{0} >= _ep_dec_prev_{0}) ep_contract_fail(\"decreases (strictly decreasing)\", \"{2}\", \"{3}\", {4}LL); _ep_dec_prev_{0} = _ep_dec_cur_{0}; _ep_dec_has_{0} = 1; }}\n",
+                        did, dec_c, fn_esc, dec_esc, dec_span.line
+                    ));
+                    for s in body {
+                        self.gen_statement(s, var_types)?;
+                    }
+                    self.out.push_str("    }\n");
+                } else {
+                    self.out.push_str(&format!("    while ({}) {{\n", cond_str));
+                    for s in body {
+                        self.gen_statement(s, var_types)?;
+                    }
+                    self.out.push_str("    }\n");
                 }
-                self.out.push_str("    }\n");
             }
             StmtNode::Spawn(_func_name, args) => {
                 let idx = self.spawn_wrapper_index;
@@ -2284,7 +2365,23 @@ impl Codegen {
                     }
                 }
             }
-            StmtNode::MatchGuard(_) => {}
+            StmtNode::Invariant(cond) => {
+                if self.proven_contract_spans.contains(&(stmt.span.line, stmt.span.col)) {
+                    self.out.push_str("    /* invariant proven statically */\n");
+                } else {
+                    let cond_c = self.gen_expr(cond, var_types)?;
+                    let fn_esc = Self::c_escape_str(&self.current_fn_name);
+                    let expr_esc = Self::c_escape_str(&crate::mir::fmt_expr(cond));
+                    self.out.push_str(&format!(
+                        "    if (!({})) ep_contract_fail(\"invariant\", \"{}\", \"{}\", {}LL);\n",
+                        cond_c, fn_esc, expr_esc, stmt.span.line
+                    ));
+                }
+            }
+            StmtNode::MatchGuard(_)
+            | StmtNode::Requires(_)
+            | StmtNode::Ensures(_)
+            | StmtNode::Decreases(_) => {}
         }
         Ok(())
     }
@@ -2310,6 +2407,11 @@ impl Codegen {
                 Ok(format!("(long long)\"{}\"", escaped))
             }
             ExprNode::Identifier(name) => {
+                if name == "result" {
+                    if let Some(ref rv) = self.ensures_result_var {
+                        return Ok(rv.clone());
+                    }
+                }
                 // Check if this is a bare enum variant (no data); local variables shadow variant names
                 if !var_types.contains_key(name) {
                     if let Some(enum_name) = self.variant_to_enum.get(name) {
@@ -2358,8 +2460,20 @@ impl Codegen {
                         Op::Add => Ok(format!("({} + {})", left_str, right_str)),
                         Op::Sub => Ok(format!("({} - {})", left_str, right_str)),
                         Op::Mul => Ok(format!("({} * {})", left_str, right_str)),
-                        Op::Div => Ok(format!("ep_div({}, {})", left_str, right_str)),
-                        Op::Mod => Ok(format!("ep_mod({}, {})", left_str, right_str)),
+                        Op::Div => {
+                            if self.proven_div_spans.contains(&(expr.span.line, expr.span.col)) {
+                                Ok(format!("(/* nonzero proven statically */ ep_div_nonzero({}, {}))", left_str, right_str))
+                            } else {
+                                Ok(format!("ep_div({}, {})", left_str, right_str))
+                            }
+                        }
+                        Op::Mod => {
+                            if self.proven_div_spans.contains(&(expr.span.line, expr.span.col)) {
+                                Ok(format!("(/* nonzero proven statically */ ep_mod_nonzero({}, {}))", left_str, right_str))
+                            } else {
+                                Ok(format!("ep_mod({}, {})", left_str, right_str))
+                            }
+                        }
                     }
                 }
             }
@@ -2459,6 +2573,41 @@ impl Codegen {
                 Ok(format!("({} {} {})", left_str, op_str, right_str))
             }
             ExprNode::Call(name, args) => {
+                // Static bounds-check elimination: proven in-bounds `get_list` / `set_list`
+                if self.proven_bounds_spans.contains(&(expr.span.line, expr.span.col)) {
+                    if name == "get_list" && args.len() == 2 {
+                        let lst_c = self.gen_expr(&args[0], var_types)?;
+                        let idx_c = self.gen_expr(&args[1], var_types)?;
+                        let idx_simple = matches!(
+                            args[1].node,
+                            ExprNode::Identifier(_) | ExprNode::Integer(_) | ExprNode::Binary(_, _, _)
+                        );
+                        if idx_simple {
+                            return Ok(format!(
+                                "(/* bounds proven statically */ ((EpList*)({}))->data[{}])",
+                                lst_c, idx_c
+                            ));
+                        } else {
+                            let bid = self.contract_counter;
+                            self.contract_counter += 1;
+                            return Ok(format!(
+                                "({{ /* bounds proven statically */ long long _bp_l_{id} = {lst}; ep_gc_push_root(&_bp_l_{id}); long long _bp_i_{id} = {idx}; long long _bp_r_{id} = ((EpList*)_bp_l_{id})->data[_bp_i_{id}]; ep_gc_pop_roots(1); _bp_r_{id}; }})",
+                                id = bid, lst = lst_c, idx = idx_c
+                            ));
+                        }
+                    } else if name == "set_list" && args.len() == 3 {
+                        let lst_c = self.gen_expr(&args[0], var_types)?;
+                        let idx_c = self.gen_expr(&args[1], var_types)?;
+                        let val_c = self.gen_expr(&args[2], var_types)?;
+                        let bid = self.contract_counter;
+                        self.contract_counter += 1;
+                        return Ok(format!(
+                            "({{ /* bounds proven statically */ long long _bp_l_{id} = {lst}; ep_gc_push_root(&_bp_l_{id}); long long _bp_i_{id} = {idx}; long long _bp_v_{id} = {val}; ((EpList*)_bp_l_{id})->data[_bp_i_{id}] = _bp_v_{id}; ep_gc_write_barrier((void*)_bp_l_{id}, _bp_v_{id}); ep_gc_pop_roots(1); _bp_v_{id}; }})",
+                            id = bid, lst = lst_c, idx = idx_c, val = val_c
+                        ));
+                    }
+                }
+
                 // F-string interpolation of a Float: ep_auto_to_string would print
                 // the double's raw bits as an integer, so route to the float
                 // formatter (same %.15g as `display`).
@@ -2975,6 +3124,15 @@ impl Codegen {
                 parts.push(format!(" ep_gc_pop_roots(1); _ml_{}; }})", ml_id));
                 Ok(parts.join(""))
             }
+            ExprNode::Old(inner) => {
+                let key = crate::mir::fmt_expr(inner);
+                if let Some(c_var) = self.old_bindings.get(&key).cloned() {
+                    Ok(c_var)
+                } else {
+                    self.gen_expr(inner, var_types)
+                }
+            }
+            ExprNode::Hole(_) => Ok("0LL".to_string()),
         }
     }
 }
@@ -2986,7 +3144,15 @@ impl Codegen {
     fn collect_identifiers_in_stmts(stmts: &[Stmt], callback: &mut dyn FnMut(&String)) {
         for stmt in stmts {
             match &stmt.node {
-                StmtNode::Set(_, expr, _) | StmtNode::ExprStmt(expr) | StmtNode::Return(expr) | StmtNode::Display(expr) | StmtNode::MatchGuard(expr) => {
+                StmtNode::Set(_, expr, _)
+                | StmtNode::ExprStmt(expr)
+                | StmtNode::Return(expr)
+                | StmtNode::Display(expr)
+                | StmtNode::MatchGuard(expr)
+                | StmtNode::Requires(expr)
+                | StmtNode::Ensures(expr)
+                | StmtNode::Invariant(expr)
+                | StmtNode::Decreases(expr) => {
                     Self::collect_identifiers_in_expr(expr, callback);
                 }
                 StmtNode::FieldSet(obj, _, val) => {
@@ -3166,6 +3332,7 @@ impl Codegen {
                 body: Vec::new(),
                 is_async: false,
                 is_private: false,
+                is_total: md.is_total,
                 doc_comment: None,
             };
             let mut borrows = HashMap::new();
@@ -3946,6 +4113,7 @@ impl Codegen {
                     params: m.params.clone(),
                     return_type: m.return_type.clone(),
                     body: m.body.clone(),
+                    is_total: m.is_total,
                     doc_comment: m.doc_comment.clone(),
                 };
                 self.gen_method(&md)?;
@@ -4164,6 +4332,8 @@ int main(int argc, char** argv) {{
                 self.current_async_func_locals.insert(k.clone());
             }
 
+            self.setup_fn_contracts(&func.name, &func.body, &var_types)?;
+
             for stmt in &func.body {
                 let saved_await_counter = self.await_counter;
                 self.emit_yields_for_statement(stmt, &var_types)?;
@@ -4342,6 +4512,8 @@ int main(int argc, char** argv) {{
             self.out.push_str("    ep_gc_maybe_collect();\n\n");
         }
 
+        self.setup_fn_contracts(&func.name, &func.body, &var_types)?;
+
         for stmt in &func.body {
             self.gen_statement(stmt, &var_types)?;
         }
@@ -4353,6 +4525,10 @@ int main(int argc, char** argv) {{
         self.out.push_str("    if (ep_gc_root_sp != _ep_saved_root_sp) ep_gc_restore_root_sp(_ep_saved_root_sp);\n");
         let _ = &borrowed_vars;
         self.out.push_str("    return ret_val;\n}\n\n");
+
+        self.current_fn_ensures.clear();
+        self.old_bindings.clear();
+        self.ensures_result_var = None;
 
         Ok(())
     }
@@ -4594,6 +4770,9 @@ int main(int argc, char** argv) {{
             self.out.push_str("    ep_gc_maybe_collect();\n\n");
         }
 
+        let method_label = format!("{}.{}", md.struct_name, md.name);
+        self.setup_fn_contracts(&method_label, &md.body, &var_types)?;
+
         for stmt in &md.body {
             self.gen_statement(stmt, &var_types)?;
         }
@@ -4603,6 +4782,148 @@ int main(int argc, char** argv) {{
         self.out.push_str("    if (ep_gc_root_sp != _ep_saved_root_sp) ep_gc_restore_root_sp(_ep_saved_root_sp);\n");
         self.out.push_str("    return ret_val;\n}\n\n");
 
+        self.current_fn_ensures.clear();
+        self.old_bindings.clear();
+        self.ensures_result_var = None;
+
+        Ok(())
+    }
+
+    fn c_escape_str(s: &str) -> String {
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t")
+    }
+
+    fn collect_old_exprs(expr: &Expr, seen: &mut std::collections::HashSet<String>, out: &mut Vec<(String, Expr)>) {
+        match &expr.node {
+            ExprNode::Old(inner) => {
+                let key = crate::mir::fmt_expr(inner);
+                if seen.insert(key.clone()) {
+                    out.push((key, (**inner).clone()));
+                }
+            }
+            ExprNode::Binary(l, _, r) | ExprNode::Comparison(l, _, r) | ExprNode::Logical(l, _, r) => {
+                Self::collect_old_exprs(l, seen, out);
+                Self::collect_old_exprs(r, seen, out);
+            }
+            ExprNode::UnaryNot(i)
+            | ExprNode::UnaryNeg(i)
+            | ExprNode::Borrow(i)
+            | ExprNode::Receive(i)
+            | ExprNode::FieldAccess(i, _)
+            | ExprNode::TryExpr(i)
+            | ExprNode::Await(i) => Self::collect_old_exprs(i, seen, out),
+            ExprNode::Call(_, args) | ExprNode::EnumCreate(_, _, args) | ExprNode::ListLiteral(args) => {
+                for a in args {
+                    Self::collect_old_exprs(a, seen, out);
+                }
+            }
+            ExprNode::MethodCall(o, _, args) => {
+                Self::collect_old_exprs(o, seen, out);
+                for a in args {
+                    Self::collect_old_exprs(a, seen, out);
+                }
+            }
+            ExprNode::StructCreate(_, fs) => {
+                for (_, v) in fs {
+                    Self::collect_old_exprs(v, seen, out);
+                }
+            }
+            ExprNode::MapLiteral(es) => {
+                for (k, v) in es {
+                    Self::collect_old_exprs(k, seen, out);
+                    Self::collect_old_exprs(v, seen, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn setup_fn_contracts(
+        &mut self,
+        fn_name: &str,
+        body: &[Stmt],
+        var_types: &HashMap<String, Type>,
+    ) -> Result<(), String> {
+        self.current_fn_name = fn_name.to_string();
+        self.current_fn_ensures.clear();
+        self.old_bindings.clear();
+        self.ensures_result_var = None;
+
+        let mut reqs: Vec<(Expr, crate::ast::Span)> = Vec::new();
+        let mut enss: Vec<(Expr, crate::ast::Span)> = Vec::new();
+        for s in body {
+            match &s.node {
+                StmtNode::Requires(e) => reqs.push((e.clone(), s.span)),
+                StmtNode::Ensures(e) => enss.push((e.clone(), s.span)),
+                _ => {}
+            }
+        }
+        if reqs.is_empty() && enss.is_empty() {
+            return Ok(());
+        }
+
+        let fn_esc = Self::c_escape_str(fn_name);
+        for (req_expr, sp) in &reqs {
+            let cond_c = self.gen_expr(req_expr, var_types)?;
+            let expr_esc = Self::c_escape_str(&crate::mir::fmt_expr(req_expr));
+            self.out.push_str(&format!(
+                "    if (!({})) ep_contract_fail(\"requires\", \"{}\", \"{}\", {}LL);\n",
+                cond_c, fn_esc, expr_esc, sp.line
+            ));
+        }
+
+        // Snapshot all `old(...)` expressions referenced in `ensures` at function entry
+        let mut seen_old = std::collections::HashSet::new();
+        let mut old_exprs = Vec::new();
+        for (ens_expr, sp) in &enss {
+            if !self.proven_contract_spans.contains(&(sp.line, sp.col)) {
+                Self::collect_old_exprs(ens_expr, &mut seen_old, &mut old_exprs);
+            }
+        }
+        for (key, inner_expr) in old_exprs {
+            let oid = self.contract_counter;
+            self.contract_counter += 1;
+            let ovar = format!("_ep_old_{}", oid);
+            let val_c = self.gen_expr(&inner_expr, var_types)?;
+            self.out.push_str(&format!("    long long {} = {};\n", ovar, val_c));
+            self.old_bindings.insert(key, ovar);
+        }
+
+        self.current_fn_ensures = enss;
+        Ok(())
+    }
+
+    fn emit_ensures_checks(
+        &mut self,
+        ret_var: &str,
+        var_types: &HashMap<String, Type>,
+    ) -> Result<(), String> {
+        if self.current_fn_ensures.is_empty() {
+            return Ok(());
+        }
+        let ensures = self.current_fn_ensures.clone();
+        let fn_esc = Self::c_escape_str(&self.current_fn_name);
+        let prev_ret = self.ensures_result_var.replace(ret_var.to_string());
+        for (ens_expr, sp) in ensures {
+            if self.proven_contract_spans.contains(&(sp.line, sp.col)) {
+                self.out.push_str(&format!(
+                    "    /* ensures proven statically: {} */\n",
+                    crate::mir::fmt_expr(&ens_expr).replace("*/", "* /")
+                ));
+            } else {
+                let cond_c = self.gen_expr(&ens_expr, var_types)?;
+                let expr_esc = Self::c_escape_str(&crate::mir::fmt_expr(&ens_expr));
+                self.out.push_str(&format!(
+                    "    if (!({})) ep_contract_fail(\"ensures\", \"{}\", \"{}\", {}LL);\n",
+                    cond_c, fn_esc, expr_esc, sp.line
+                ));
+            }
+        }
+        self.ensures_result_var = prev_ret;
         Ok(())
     }
 }

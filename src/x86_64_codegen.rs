@@ -362,7 +362,11 @@ impl X86_64Codegen {
             StmtNode::ExprStmt(expr) => {
                 self.gen_expr(expr, "rax", frame_size)?;
             }
-            StmtNode::MatchGuard(_) => {}
+            StmtNode::MatchGuard(_)
+            | StmtNode::Requires(_)
+            | StmtNode::Ensures(_)
+            | StmtNode::Invariant(_)
+            | StmtNode::Decreases(_) => {}
 
             StmtNode::Break => {
                 if let Some(ref lbl) = self.loop_break_label {
@@ -641,6 +645,14 @@ impl X86_64Codegen {
                 // Encode the float as a 64-bit integer (bit-cast)
                 let bits = f.to_bits() as i64;
                 self.emit(&format!("    movabs {}, {}", dest, bits));
+            }
+
+            ExprNode::Old(inner) => {
+                self.gen_expr(inner, dest, frame_size)?;
+            }
+
+            ExprNode::Hole(_) => {
+                self.emit(&format!("    xor {}, {}", dest, dest));
             }
 
             _ => {
